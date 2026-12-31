@@ -1,10 +1,11 @@
 //! The whole map on one screen.
 
 use crate::{
-    mapgen::{columns, hash},
+    layers::{Scale, along},
+    mapgen::{Planet, Scene, columns, hash},
     player::Player,
-    view::{GOLD, INK, WHITE, dpi, label, surface_color},
-    world::{Block, Cell, HIGH, LOW, TOP, Terrain, World},
+    view::{FRESH, GOLD, INK, WHITE, crown, dpi, label, region_color, surface_color},
+    world::{Block, Cell, HIGH, LOW, Province, TOP, Terrain, World},
 };
 use macroquad::prelude::{
     Color, DrawTextureParams, FilterMode, Texture2D, clear_background, draw_circle, draw_rectangle,
@@ -12,6 +13,9 @@ use macroquad::prelude::{
 };
 
 const SIDE: u16 = 512;
+const TROPICS: Scale = [0x5c_c0_c4, 0x3d_a4_ba, 0x2b_86_aa, 0x23_6c_92, 0x1c_54_7c];
+/// The sea from the coast to the deep.
+const DEPTHS: Scale = [0x45_98_ba, 0x35_84_ab, 0x2a_6f_9a, 0x22_5e_89, 0x1b_4d_76];
 
 pub struct Overview(Texture2D);
 
@@ -24,8 +28,17 @@ pub fn pixels(world: &World) -> Vec<u8> {
                 return [0; 4];
             };
             let [shade, ..] = hash(x, y, world.seed);
-            let color = Color::from_hex(match block {
+            let trees = match block {
+                Block::Floor(Terrain::Oak) => 0x4a_7a_3a,
                 Block::Floor(Terrain::Pine) => 0x2f_6a_4a,
+                Block::Floor(Terrain::Palm) => 0x1f_66_38,
+                Block::Floor(Terrain::Acacia) => 0x86_8f_3f,
+                Block::Floor(Terrain::Cactus) => 0x5d_8f_58,
+                Block::Floor(Terrain::Mangrove) => 0x2c_5c_44,
+                _ => 0,
+            };
+            let color = Color::from_hex(match block {
+                Block::Floor(kind) if kind.tree() => crown(world, cell, kind, shade, trees),
                 Block::Floor(Terrain::Boulder) => 0x86_84_7a,
                 Block::Ramp(_)
                     if cell.2 < 0 || world.block(Cell(x, y, cell.2)) == Some(Block::Air) =>
@@ -35,15 +48,77 @@ pub fn pixels(world: &World) -> Vec<u8> {
                 _ => surface_color(world, cell, block, shade),
             });
             // Light comes from the north-west, and high ground is brighter.
-            let slope = cell
-                .2
-                .saturating_sub(height(x.saturating_sub(1), y.saturating_sub(1)));
-            let light =
-                f32::from(slope.clamp(-2, 2)).mul_add(0.13, f32::from(cell.2).mul_add(0.035, 0.84));
+            let slope = height(x.saturating_add(2), y.saturating_add(2))
+                .saturating_sub(height(x.saturating_sub(2), y.saturating_sub(2)));
+            let light = f32::from(slope.clamp(-5, 5)).mul_add(0.07, 0.94);
             let lit = |v: f32| (v * light).clamp(0.0, 1.0);
             Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0).into()
         })
         .collect()
+}
+
+/// The color of one tile of a planet.
+pub fn tile_color(planet: &Planet, x: i16, y: i16) -> Color {
+    let height = |x, y| planet.tile(x, y).map_or(0.0, |t| t.height);
+    let Some(tile) = planet.tile(x, y) else {
+        return INK;
+    };
+    if tile.ice {
+        return Color::from_hex(0xcf_e4_ee);
+    }
+    if tile.region.ocean() {
+        // The deeper, the darker, and the warmer, the greener.
+        let ground = planet.ground.get(x, y).unwrap_or(0.0);
+        let depth = (ground + 2.0) / -7.0;
+        let warm = (planet.warmth.get(x, y).unwrap_or(0.0) - 14.0) / 10.0;
+        let warm = warm.clamp(0.0, 1.0);
+        let (cool, warmer) = (along(DEPTHS, depth), along(TROPICS, depth));
+        let blend = |from: f32, to: f32| (to - from).mul_add(warm, from);
+        return Color::new(
+            blend(cool.r, warmer.r),
+            blend(cool.g, warmer.g),
+            blend(cool.b, warmer.b),
+            1.0,
+        );
+    }
+    if tile.lake {
+        return Color::from_hex(region_color(tile.region, tile.province, 0));
+    }
+    if tile.river {
+        return Color::from_hex(FRESH);
+    }
+    let [shade, ..] = hash(x, y, planet.seed);
+    let color = Color::from_hex(region_color(tile.region, tile.province, shade));
+    // Light comes from the north-west.
+    let slope = tile.height - height(x.saturating_sub(1), y.saturating_sub(1));
+    let light = slope
+        .clamp(-1.5, 1.5)
+        .mul_add(0.18, tile.height.mul_add(0.02, 0.92));
+    let lit = |v: f32| (v * light).clamp(0.0, 1.0);
+    Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0)
+}
+
+/// The color of a cell of a region or of a district.
+pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16), shade: u8) -> Color {
+    if view.salt(x, y) {
+        if view.ice(planet, x, y) {
+            return Color::from_hex(0xcf_e4_ee);
+        }
+        let ground = view.ground.get(x, y).unwrap_or(0.0);
+        return along(DEPTHS, ground / -900.0);
+    }
+    if view.wet.get(x, y) == Some(true) {
+        return Color::from_hex(FRESH);
+    }
+    let province = view.province.get(x, y).unwrap_or(Province::Basin);
+    let (region, _) = view.biome(planet, x, y);
+    let color = Color::from_hex(region_color(region, province, shade));
+    if region.lake() {
+        return color;
+    }
+    let light = 1.0 + view.light(x, y);
+    let lit = |v: f32| (v * light).clamp(0.0, 1.0);
+    Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0)
 }
 
 impl Overview {
@@ -99,10 +174,20 @@ impl Overview {
         let (x, y) = place(player.cell);
         draw_circle(x, y, 7.0 * d, INK);
         draw_circle(x, y, 5.0 * d, GOLD);
-        label(&format!("World map {:05}", world.seed), 16.0, 31.0, GOLD);
+        let crate::mapgen::Place {
+            tile,
+            region,
+            district,
+        } = world.place;
+        let place = [tile, region, district].map(|(x, y)| format!("{x},{y}"));
+        label(&format!("Area {}", place.join(",")), 16.0, 31.0, GOLD);
         label(
-            "Circle: you  ·  Square: start  ·  Tab to close",
-            190.0,
+            &format!(
+                "{}  ·  {}  ·  1 km across  ·  T Faster  ·  Tab Close",
+                world.sky.calendar(),
+                world.sky.season(),
+            ),
+            330.0,
             31.0,
             WHITE,
         );

@@ -1,30 +1,88 @@
 # Swarm
 
-A native Rust prototype for exploring a map as a lone survivor. Each game creates a different map of 512 × 512 tiles on 16 levels, from −8 to +7. Macroquad handles the window, rendering and input. The world, map generation and movement modules run independently of the graphics context, so another view could be added without touching the rules. No browser or web runtime is needed.
+A native Rust prototype for exploring a world as a lone survivor. Each game creates a different planet, with continents, seas and climates. The player picks a place on it and explores an area of 1 km at human scale: one tile is 2 m wide, one level is 2 m high, and the heights and slopes are the true ones. Macroquad handles the window, rendering and input. The world, map generation and movement modules run independently of the graphics context, so another view could be added without touching the rules. No browser or web runtime is needed.
 
-At 1280 × 800 logical pixels the starting view spans about 40 columns, and `Tab` shows the whole map. Trees, boulders and open water block movement. Digging, gathering, factories and combat are outside this milestone.
+At 1280 × 800 logical pixels the starting view spans about 40 columns, and `Tab` shows the whole area. Trees, boulders and open water block movement. Digging, gathering, factories and combat are outside this milestone.
 
-## World
+## Planet
 
-A seed from 0 to 65535 decides everything, and the same seed gives the same map on every computer. The top left corner shows it. Start with `cargo run --release --locked -- --seed 263` to play a map again.
+A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same area, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 162,-132` to play near a tile directly. The map of the area (`Tab`) shows its full address, such as `--area 102,114,-200,110,-120,-10`, which opens exactly that area again.
 
-- **Plates:** nine plates carry the land, each with its own movement. Where two meet, a long mountain range folds up. Where they part, a valley sinks and its rivers fill lakes. A hot spot pours out lava, and ranges that stopped growing long ago are worn down to round hills. Sets of plates that would leave a map without one of these are drawn again.
-- **Relief and water:** the generator then follows the order that Dwarf Fortress uses. Height comes first, then rain. Rivers wear the land down several times, start at mountain springs and run downhill to the edge of the map, through lakes. The rain is then set again: wind from the west leaves it on rising ground and keeps the far side dry. One edge of the map, north or south, is colder.
-- **Regions:** they follow from height, rain, temperature and drainage. High or steep ground is bare rock, under snow where it is cold. Marshes, with reeds and clay, only lie on the lowest flat ground, next to water. Forests grow where it is wet and meadows where it is dry.
-- **Underground:** the plates also decide the rock, in four kinds of large province on a base of granite: sandstone and limestone under quiet lowlands, slate and gneiss under the young ranges, basalt over sandstone around the hot spot and the sunken valleys, and bare granite under the old worn ranges. Bare mountain ground shows the color of its rock. Caves cover levels −2, −5 and −8, and sloped tunnels join them to the surface.
-- **Ore:** it lies in veins inside the rock and never on open ground, and shows in caves and in cliffs that cut a vein. Lowlands have the most coal, mountains the most copper, and bare granite the most gold. Coal only occurs in sandstone and limestone, and gold only in granite.
-- **Start:** a meadow or a light wood with trees, berries, water and a cave within a short walk. That cave has iron, copper and coal.
-- **Distance:** deposits grow larger and richer away from the start. A deposit is poor, fair or rich, and shows more pieces when richer.
+The planet is a map of 512 × 512 tiles of about 80 km, as wide as the Earth. Each step follows from the ones before it:
 
-The generator is in `src/mapgen`. The map is stored in pieces of 32 × 32 columns, so that it can be extended later. The size, the number of levels and the amounts are first guesses to adjust by playing.
+- **Plates:** twelve plates carry the continents and the sea bed for three ages, and each age breaks the crust along other lines. Sea bed is born where plates part, sinks deeper as it ages, and dives under its neighbor where they meet, which raises coastal ranges and arcs of volcanoes. Continents that collide slow each other down and fold into high ranges. Ranges of the first ages end up far from any border, worn down to round hills. Hot spots stay in place and leave rows of islands behind them. The largest continent is beginning to break along a sunken valley. Planets that lack one of these are drawn again. The sea surrounds the map.
+- **Winds:** they are computed for July and for January from the pressure of the air, which sinks around 30 degrees and rises near the equator and around 60. The belts move toward the air that holds the most heat and moisture, which lies far inland in summer over a wide continent. Land is hotter than the sea in summer and colder in winter, and rain heats the air above it. The air answers to this heat over thousands of kilometers, which bends the winds and makes monsoons, and rain and winds are computed three times in turn. The rotation of the planet turns them aside, and the air goes around mountains. The map shows one day of each season, with its storms.
+- **Currents:** the winds push the water, and the equation of its vorticity is followed step by step on a grid of 256 × 256. Wide circles form in each ocean, with narrow and fast currents along its western side that bend and shed eddies. The water carries its heat along, so currents warm or cool the coasts, and cold water rises where the wind pushes the surface away from the land.
+- **Temperature:** it follows the latitude, the height, the currents and the way the air has come. West coasts have mild winters and the east of a continent has harsh ones.
+- **Rain:** the air takes up water over the sea, more over warm water, and carries it with the winds of each season. It falls where the air rises, meets cold air or climbs a mountain, and air that comes down on the far side stays dry for a while. High pressure, cold water and air that flows toward the equator hold it back.
+- **Water:** rivers rise on high ground, wear the land down several times and run downhill to the sea, through lakes. Part of the rain dries up first, most of all in hot and dry land.
+- **Climates:** each place gets one of the 30 climates of Köppen, from the temperature and the rain of its summer and its winter.
+- **Biomes:** they are those of [Dwarf Fortress](https://dwarffortresswiki.org/index.php/Biome), without its good, evil and savage surroundings. The climate comes first, and height, drainage and salt choose among the biomes that it allows. The limits are those of Dwarf Fortress on its own scales of rain, drainage and temperature. The way from millimeters and degrees to these scales is ours, so that its deserts and grasslands end where those of Köppen do. A glacier also needs a summer that cannot melt it. Mountains under snow and beaches are added.
+
+Simplified: there are two seasons and no months in between, the pressure of the air is a formula and not a full simulation of the atmosphere, the currents have one depth and do not change with the seasons, and the storms on the maps of the wind are drawn from noise and do not move the rain. The map is flat, so land near the poles looks as wide as at the equator. Ideas such as evaporation and dry air on the way down come from reading [Azgaar's Fantasy Map Generator](https://github.com/Azgaar/Fantasy-Map-Generator) (MIT license), and the exact limits of the biomes from reading [DFHack](https://github.com/DFHack/dfhack) (Zlib license). None of their code is used.
+
+## Earth
+
+`E` on the planet, or `cargo run --release --locked -- --earth`, opens the real Earth. Only its relief, its sea bed and its plates are given. Winds, currents, temperature, rain, climates, rivers and biomes come from the same rules as everywhere else, with no special case. The constants of these rules were adjusted on it, so the results below show how well the rules can fit. To test the rules on ground that they had not seen, the constants were also adjusted from a random start on Europe, Africa, Asia and Oceania alone. They reached 80 % there, and then 72 % on the two Americas (61 % before). That is the better guess for another planet. With two seasons only, the real temperature and rain would themselves give 92 %.
+
+| Compared with measurements | Result |
+| --- | --- |
+| Main group of Köppen, without Antarctica | right on 77 % of the land |
+| Exact climate among 30, without Antarctica | right on 47 % of the land |
+| Temperature of the year | 2.3 °C off on average |
+| Rain of the year | 855 mm on average for 795 mm measured, 427 mm off in a given place |
+| Wind over the sea, where it blows over 3 m/s | within 45 degrees on 83 % of the sea in July and in January |
+| Strong currents away from the equator | within 45 degrees on 74 % of their surface |
+| Family of biomes | right on 49 % of the land |
+
+Known faults: Somalia, northern China and Patagonia are too wet, the summer rain of India stops too far south, summers are too wet and winters too dry in eastern North America and southern China, the Mediterranean lacks its dry summer, and the sea off Peru, California and Namibia is not cold enough. Great rivers often take another way than the real ones, because one tile is up to 78 km wide. Rock is guessed from the relief. The movement of plates cannot be tested from the Earth of today. Instead, four planets of our own were compared with it: they have about the same share of land and of high ground, but no plateau as high as Tibet.
+
+The relief in `src/mapgen/earth.png` is a mean of ETOPO1 (NOAA, public domain), and its plates come from PB2002 (Bird, 2003). The measurements are not in the repository: temperature and rain from CRU CL 2.0 (New et al., 2002), climates from Beck et al. (2023, CC BY 4.0), winds from QuikSCAT, sea temperature from ERSST v5, currents from OSCAR, rivers from Natural Earth, and biomes from Ecoregions 2017 (Resolve, CC BY 4.0).
+
+## From the planet to the ground
+
+The player goes closer in three steps, and each map is drawn from the one before, with what was too small to show there:
+
+| Map | Width | One cell | What it adds |
+| --- | --- | --- | --- |
+| Region | 330 km | 640 m | ranges, valleys, coasts, rivers |
+| District | 20 km | 40 m | hills, streams, small lakes |
+| Area | 1 km | 2 m | slopes, banks, beaches, pools |
+
+- **Relief and water:** the height of the ground is counted in meters all the way down. Rivers keep their course and their water from one map to the next, and their width follows their water: a river that carries a hundred times more is ten times as wide. Water never climbs. Steep ground breaks into ridges, and flat ground stays flat.
+- **Climate:** temperature falls with the height of each cell. Biomes change along the slopes, and the ground close to fresh water is greener. Marshes only form on flat ground next to water.
+- **Start:** a place is suggested on every map, with water, slopes, woods and open land close together. Any land can be chosen. An area is only 1 km wide, so most of them show a single landscape and not a sample of everything.
+- **Underground:** the plates decide the rock, in four kinds of large province on a base of granite: sandstone and limestone under quiet lowlands, slate and gneiss under the young ranges, basalt over sandstone around the volcanoes and the sunken valleys, and bare granite under the old worn ranges. The layers are 15 to 40 levels thick, and valleys cut into the lower ones.
+- **Caves:** there is a floor of caves every 10 levels. Sloped tunnels join them to each other and to the surface, and some open straight into a hillside. Limestone has the most. Deep caves may have no way in.
+- **Ore:** it lies inside the rock and never on open ground, and shows in caves. Copper is found from 2 levels below the ground, coal from 6, iron from 12 and gold from 30. Coal only occurs in sandstone and limestone, and gold only in granite. Deposits grow larger and richer with depth and away from the start.
+- **What the suggested place offers:** trees, berries, fresh water and a cave with a little copper within a walk of about 160 m. Iron, coal and gold must be looked for in depth, or in another area. Harsh places may lack water, trees or a cave.
+
+The generator is in `src/mapgen`. The map is stored in pieces of 32 × 32 columns and slices of 8 levels, and a slice that is all rock or all air takes no room. The amounts are first guesses to adjust by playing.
+
+## Seasons
+
+The time passes while the player walks. A day takes 20 minutes, a month 8 days and a year 96 days, and a game starts on the first morning of spring, in March north of the equator and in September south of it. `T` makes the time pass 60, 240 and then 960 times faster. The last one shows a whole year in two minutes. On the map of the area (`Tab`), the seasons then pass over the whole kilometer.
+
+Everything follows from the summer and the winter that the planet computed for the place:
+
+- **Temperature:** it swings between the winter and the summer of the place, with milder and colder spells of a few days, and between the day and the night. High ground is colder, by 2.7 degrees for each 490 m.
+- **Rain and snow:** the rain of a year is the one of the climate. The wet season has more wet days, and water falls as snow below 1 degree. The wind turns from the one of July to the one of January.
+- **Snow:** it piles up on the ground in patches and then everywhere, and melts by a few millimeters for each warm day.
+- **Ice:** it thickens on still and running water when it freezes for long. From 8 cm it carries the player, who goes back to the shore when it melts. The sea needs a harder cold.
+- **Plants:** grass turns green with warmth and rain. Oaks lose their leaves in autumn, after these turn yellow and red. In the tropics leaves fall in the dry season. Pines and palms stay green.
+- **Light:** the days are long in summer and short in winter, and more so toward the poles. Nights are only a little darker for now, and are not drawn when the time runs faster than 60 times.
+
+Below the equator the seasons are the other way around. Where no month is cold, the screen names a dry and a rainy season instead. The length of the year and of the day, and the speeds of snow, ice and leaves, are first guesses to adjust by playing. Rivers do not flood or dry up, there are no storms, and cold does not hurt the player yet.
 
 ## Levels
+
+There are 400 levels of 2 m: 64 below the lowest ground of the area and 335 above it. This holds the steepest square kilometers of the Himalayas, which climb by 600 m. Most areas climb by 20 to 150 m, and use 10 to 75 of these levels. `BOTTOM` and `TOP` in `src/world.rs` set these limits, and relief, caves and ores follow them. An area takes about 2 s to create and 90 MB of memory.
 
 Every cell of every level holds air, solid rock, a floor or a ramp, so a cave can lie under walkable ground. Ramps are the only way to change level. Their arrows point uphill.
 
 The map is seen from above at a slight tilt. Outdoors the whole landscape shows, hills included, and high ground turns transparent where it hides the player. Under a roof the ground is cut at the player's level, so that the cave is visible.
 
-`R` and `F` cut the ground at a chosen level. Solid ground there appears as a dark cut that hides what is above it. Lower levels stay visible through open air and look much dimmer with depth. The list on the right lights the viewed level and puts a dot next to the player's.
+`R` and `F` cut the ground at a chosen level. Solid ground there appears as a dark cut that hides what is above it. Lower levels stay visible through open air and look dimmer with depth. The list on the right lights the viewed level and puts a dot next to the player's, and the bar at the bottom gives the height above the sea.
 
 ## Run
 
@@ -33,6 +91,8 @@ Install Rust through rustup. In this directory run `cargo run --release --locked
 On Apple Silicon, run `bash build-mac.command` to create the app and reveal it in Finder. The archive is saved as `dist/Swarm-macOS-arm64.zip`. The **Swarm native** workflow produces a **Swarm-macOS-arm64.zip** artifact. Extract the ZIP to get Swarm.app. The app is ad hoc signed for local testing and has no Apple notarization.
 
 ## Controls
+
+On the planet, click or use the arrow keys to move the frame, then press Enter or click **Look closer**. Do the same on the region and on the district, where the button becomes **Play here**. Esc goes back to the wider map. `V` changes the map: biomes, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates.
 
 | Input | Action |
 | --- | --- |
@@ -44,8 +104,12 @@ On Apple Silicon, run `bash build-mac.command` to create the app and reveal it i
 | 0 / Space | Restore initial zoom / follow the player |
 | G / H | Toggle the grid / pause and display controls |
 | Esc | Finish the current step and clear the route |
-| Tab | Show or hide the world map |
-| N | Generate the next seed and reset the player |
+| Tab | Show or hide the map of the area |
+| V | On the planet, show another map |
+| P | Show the planet, to choose another area. This starts over there. Esc returns to the game. |
+| T | Make the time pass faster, then at its normal pace again |
+| N | Create the next planet |
+| E | On the planet, open the real Earth |
 
 ## Checks
 
@@ -57,7 +121,7 @@ cargo test --workspace --locked
 cargo build --release --locked
 ```
 
-After a change to the generator, also run `cargo test --locked many_maps -- --ignored`, which checks the start of 200 maps.
+After a change to the generator, also run `cargo test --locked many_maps -- --ignored`, which checks the suggested start on 200 planets.
 
 All first-party targets, including tests, inherit the lint rules in Cargo.toml. Warnings, unsafe code, Clippy all, pedantic, nursery, unchecked integer arithmetic, unchecked indexing, panic-prone shortcuts, unfinished code and debugging macros are denied. Keep changes formatted and test new simulation behavior with deterministic seeds. Document any necessary exception at the narrowest scope with a reason. Do not disable lint groups.
 

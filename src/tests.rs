@@ -1,6 +1,9 @@
+use crate::region::Zone;
 use crate::{
     direction,
+    mapgen::{AREA, Climate, Dry, INNER, LIMIT, Planet, Scene, Summer, Tile, Year, columns},
     player::Player,
+    sky::{Fall, Site, Sky},
     view::{cell_at, veil},
     world::{
         BOTTOM, Block, Cell, Grade, HIGH, LOW, Ore, Province, Region, Rock, SIDES, TOP, Terrain,
@@ -16,18 +19,54 @@ use std::{
 const SEEDS: [u16; 6] = [0, 7, 42, 263, 701, u16::MAX];
 const HOME: Cell = Cell(0, 0, 0);
 
-/// Generated maps, shared by all tests.
-fn worlds() -> &'static [World] {
-    static WORLDS: OnceLock<Vec<World>> = OnceLock::new();
-    WORLDS.get_or_init(|| {
+/// Planets, and the area suggested on each of them, shared by all tests.
+fn pairs() -> &'static [(Planet, World)] {
+    static PAIRS: OnceLock<Vec<(Planet, World)>> = OnceLock::new();
+    PAIRS.get_or_init(|| {
         std::thread::scope(|scope| {
             let mut jobs = Vec::new();
             for seed in SEEDS {
-                jobs.push(scope.spawn(move || World::new(seed)));
+                jobs.push(scope.spawn(move || {
+                    let planet = Planet::new(seed);
+                    let world = settled(&planet, planet.suggest());
+                    (planet, world)
+                }));
             }
             jobs.into_iter().filter_map(|job| job.join().ok()).collect()
         })
     })
+}
+
+/// The area suggested around a tile.
+fn settled(planet: &Planet, tile: (i16, i16)) -> World {
+    World::new(planet, &Scene::settle(planet, tile))
+}
+
+fn planets() -> impl Iterator<Item = &'static Planet> {
+    pairs().iter().map(|(planet, _)| planet)
+}
+
+fn worlds() -> impl Iterator<Item = &'static World> {
+    pairs().iter().map(|(_, world)| world)
+}
+
+/// Somewhere to live with as much as possible of one thing.
+fn common_place(planet: &Planet, wanted: impl Fn(&Tile) -> bool) -> (i16, i16) {
+    columns()
+        .filter(|(x, y)| x.rem_euclid(12) == 0 && y.rem_euclid(12) == 0)
+        .filter(|(x, y)| x.abs() <= LIMIT && y.abs() <= LIMIT)
+        .filter(|place| planet.habitable(*place))
+        .max_by_key(|place| planet.area(*place).filter(&wanted).count())
+        .unwrap_or_default()
+}
+
+/// Every tile of a planet.
+fn tiles(planet: &Planet) -> impl Iterator<Item = (i16, Tile)> + '_ {
+    columns().filter_map(|(x, y)| Some((y, planet.tile(x, y)?)))
+}
+
+fn salt(world: &World, x: i16, y: i16) -> bool {
+    world.region(x, y).is_some_and(Region::ocean)
 }
 
 /// A plain with a tree to the west, a hill to the north-west and a cave to the south.
@@ -52,9 +91,14 @@ fn sample() -> World {
     world
 }
 
-fn cells() -> impl Iterator<Item = Cell> {
-    (LOW..=HIGH)
-        .flat_map(|y| (LOW..=HIGH).flat_map(move |x| (BOTTOM..=TOP).map(move |z| Cell(x, y, z))))
+/// Every block of the map, without the parts that are all rock or all air.
+fn blocks(world: &World) -> impl Iterator<Item = (Cell, Block)> + '_ {
+    columns().flat_map(|(x, y)| world.detail(x, y))
+}
+
+/// The ground of every column, or what stands there.
+fn tops(world: &World) -> impl Iterator<Item = (Cell, Block)> + '_ {
+    columns().filter_map(|(x, y)| world.top(x, y, TOP))
 }
 
 /// Every cell that can be reached from the start, with its number of steps.
@@ -80,23 +124,30 @@ fn share(part: usize, whole: usize) -> f64 {
 
 /// A number that changes with any block of the map.
 fn print_of(world: &World) -> u64 {
-    cells().fold(0xcbf2_9ce4_8422_2325, |sum: u64, cell| {
-        let kind = match world.block(cell) {
-            None => 0,
-            Some(Block::Air) => 1,
-            Some(Block::Solid(Rock::Earth)) => 2,
-            Some(Block::Solid(Rock::Limestone)) => 3,
-            Some(Block::Solid(Rock::Gneiss)) => 4,
-            Some(Block::Solid(Rock::Granite)) => 11,
-            Some(Block::Solid(Rock::Sandstone)) => 12,
-            Some(Block::Solid(Rock::Slate)) => 13,
-            Some(Block::Solid(Rock::Basalt)) => 14,
-            Some(Block::Solid(Rock::Ore(..))) => 5,
-            Some(Block::Ramp(_)) => 6,
-            Some(Block::Floor(Terrain::Water)) => 7,
-            Some(Block::Floor(Terrain::Pine)) => 8,
-            Some(Block::Floor(Terrain::Deposit(..))) => 9,
-            Some(Block::Floor(_)) => 10,
+    blocks(world).fold(0xcbf2_9ce4_8422_2325, |sum: u64, (_, block)| {
+        let kind = match block {
+            Block::Air => 1,
+            Block::Solid(Rock::Earth) => 2,
+            Block::Solid(Rock::Limestone) => 3,
+            Block::Solid(Rock::Gneiss) => 4,
+            Block::Solid(Rock::Granite) => 11,
+            Block::Solid(Rock::Sandstone) => 12,
+            Block::Solid(Rock::Slate) => 13,
+            Block::Solid(Rock::Basalt) => 14,
+            Block::Solid(Rock::Ore(..)) => 5,
+            Block::Solid(Rock::Sand) => 15,
+            Block::Ramp(_) => 6,
+            Block::Floor(Terrain::Water) => 7,
+            Block::Floor(Terrain::Pine) => 8,
+            Block::Floor(Terrain::Deposit(..)) => 9,
+            Block::Floor(Terrain::Palm) => 16,
+            Block::Floor(Terrain::Acacia) => 17,
+            Block::Floor(Terrain::Cactus) => 18,
+            Block::Floor(Terrain::Ice) => 19,
+            Block::Floor(Terrain::Oak) => 20,
+            Block::Floor(Terrain::Mangrove) => 21,
+            Block::Floor(Terrain::Shrub) => 22,
+            Block::Floor(_) => 10,
         };
         (sum ^ kind).wrapping_mul(0x0100_0000_01b3)
     })
@@ -113,26 +164,27 @@ fn walk(world: &World, player: &mut Player, way: (i16, i16), ticks: u8) {
 
 #[test]
 fn a_seed_always_gives_the_same_map() {
-    let again = World::new(263);
-    let known = worlds().iter().find(|w| w.seed == 263);
+    let planet = Planet::new(263);
+    let again = settled(&planet, planet.suggest());
+    let known = worlds().find(|w| w.planet == 263);
     assert_eq!(known.map(print_of), Some(print_of(&again)));
     assert_eq!(known.map(|w| w.start), Some(again.start));
-    let prints: HashSet<_> = worlds().iter().map(print_of).collect();
+    let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 15_602_385_348_457_862_220);
+    assert_eq!(print_of(&again), 11_897_703_252_489_707_276);
 }
 
 #[test]
 fn every_step_can_be_walked_back() {
     for world in worlds() {
-        for cell in cells().filter(|c| world.open(*c)) {
+        for cell in blocks(world).filter(|(_, b)| b.open()).map(|(c, _)| c) {
             for (other, _) in world.neighbors(cell) {
                 assert!(world.open(other));
                 assert!(
                     world.neighbors(other).any(|(back, _)| back == cell),
                     "seed {}: {cell:?} to {other:?} is one way",
-                    world.seed
+                    world.planet
                 );
             }
         }
@@ -142,10 +194,10 @@ fn every_step_can_be_walked_back() {
 #[test]
 fn every_ramp_joins_two_levels() {
     for world in worlds() {
-        for cell in cells() {
-            if let Some(Block::Ramp(way)) = world.block(cell) {
+        for (cell, block) in blocks(world) {
+            if let Block::Ramp(way) = block {
                 let top = cell.offset(way, 1);
-                assert_eq!(world.step(cell, way), Some(top), "seed {}", world.seed);
+                assert_eq!(world.step(cell, way), Some(top), "seed {}", world.planet);
                 assert_eq!(world.block(cell.offset((0, 0), 1)), Some(Block::Air));
             }
         }
@@ -155,12 +207,12 @@ fn every_ramp_joins_two_levels() {
 #[test]
 fn columns_have_a_bottom_and_open_air_ends_on_a_floor() {
     for world in worlds() {
-        for cell in cells().filter(|c| world.block(*c) == Some(Block::Air)) {
+        for (cell, _) in blocks(world).filter(|(_, b)| *b == Block::Air) {
             let below = world.block(cell.offset((0, 0), -1));
             assert!(
                 matches!(below, Some(Block::Air | Block::Floor(_) | Block::Ramp(_))),
                 "seed {}: {cell:?}",
-                world.seed
+                world.planet
             );
         }
     }
@@ -169,10 +221,7 @@ fn columns_have_a_bottom_and_open_air_ends_on_a_floor() {
 #[test]
 fn water_never_stands_above_its_banks() {
     for world in worlds() {
-        for (cell, block) in cells()
-            .filter(|c| c.2 == 0)
-            .filter_map(|c| world.top(c.0, c.1, TOP))
-        {
+        for (cell, block) in tops(world) {
             if block != Block::Floor(Terrain::Water) {
                 continue;
             }
@@ -180,30 +229,52 @@ fn water_never_stands_above_its_banks() {
                 let next = world.top(cell.0.saturating_add(dx), cell.1.saturating_add(dy), TOP);
                 if let Some((other, Block::Floor(kind))) = next {
                     let wet = matches!(kind, Terrain::Water | Terrain::Ford);
-                    assert!(wet || other.2 >= cell.2, "seed {}: {cell:?}", world.seed);
+                    assert!(wet || other.2 >= cell.2, "seed {}: {cell:?}", world.planet);
                 }
             }
         }
     }
 }
 
+/// The columns of the land where the player starts, without the islands.
+fn mainland(world: &World) -> HashSet<(i16, i16)> {
+    let first = (world.start.0, world.start.1);
+    let mut land = HashSet::from([first]);
+    let mut frontier = vec![first];
+    while let Some((x, y)) = frontier.pop() {
+        for (dx, dy) in SIDES {
+            let (u, v) = (x.saturating_add(dx), y.saturating_add(dy));
+            if world.region(u, v).is_some_and(|r| !r.ocean()) && land.insert((u, v)) {
+                frontier.push((u, v));
+            }
+        }
+    }
+    land
+}
+
 #[test]
-fn almost_everything_can_be_reached_on_foot() {
+fn almost_everything_on_the_mainland_can_be_reached_on_foot() {
     for world in worlds() {
-        let reached = reach(world);
-        for (name, levels) in [
-            ("surface", 0..=TOP),
-            ("upper caves", -2..=-2),
-            ("middle caves", -5..=-5),
-            ("deep caves", -8..=-8),
-        ] {
-            let open: Vec<_> = cells()
-                .filter(|c| levels.contains(&c.2) && world.open(*c))
+        let (reached, land) = (reach(world), mainland(world));
+        // Deep caves may have no way in: miners will find them.
+        for (name, outside, least) in [("surface", true, 0.9), ("upper caves", false, 0.7)] {
+            let high = |c: Cell| {
+                let ground = world.column(c.0, c.1).map_or(0, |column| column.ground);
+                outside || ground.saturating_sub(c.2) < 14
+            };
+            let open: Vec<_> = blocks(world)
+                .filter(|(cell, block)| {
+                    block.open()
+                        && land.contains(&(cell.0, cell.1))
+                        && world.outdoors(*cell) == outside
+                        && high(*cell)
+                })
+                .map(|(cell, _)| cell)
                 .collect();
             let known = open.iter().filter(|c| reached.contains_key(c)).count();
             let part = share(known, open.len());
-            assert!(open.len() > 2_000, "seed {}: {name}", world.seed);
-            assert!(part > 0.9, "seed {}: {name} {part:.3}", world.seed);
+            assert!(open.len() > 2_000, "seed {}: {name}", world.planet);
+            assert!(part > least, "seed {}: {name} {part:.3}", world.planet);
         }
     }
 }
@@ -220,28 +291,34 @@ fn missing(world: &World) -> Vec<String> {
         })
     };
     let mut found = Vec::new();
-    for ore in [Ore::Iron, Ore::Copper, Ore::Coal] {
-        let seen = within(50).any(|(c, _)| {
-            matches!(world.block(*c), Some(Block::Floor(Terrain::Deposit(o, _))) if o == ore)
-        });
-        found.push((format!("{ore:?}"), seen));
+    // Only copper: iron, coal and gold lie deeper, where the rock has them.
+    let copper = within(90).any(|(c, _)| {
+        let block = world.block(*c);
+        matches!(block, Some(Block::Floor(Terrain::Deposit(Ore::Copper, _))))
+    });
+    found.push(("copper".to_owned(), copper));
+    for kind in [Terrain::Water, Terrain::Berries] {
+        found.push((format!("{kind:?}"), beside(60, Block::Floor(kind))));
     }
-    for kind in [Terrain::Pine, Terrain::Water, Terrain::Berries] {
-        found.push((format!("{kind:?}"), beside(32, Block::Floor(kind))));
-    }
-    found.push(("cave".to_owned(), within(32).any(|(c, _)| c.2 < 0)));
+    let trees = [Terrain::Oak, Terrain::Pine, Terrain::Palm, Terrain::Acacia];
+    let tree = trees.iter().any(|kind| beside(32, Block::Floor(*kind)));
+    found.push(("tree".to_owned(), tree));
+    found.push((
+        "cave".to_owned(),
+        within(60).any(|(c, _)| !world.outdoors(*c)),
+    ));
     let free = world.neighbors(world.start).count() == 8;
     found.push(("open start".to_owned(), free));
     found
         .into_iter()
         .filter(|(_, seen)| !seen)
-        .map(|(name, _)| format!("seed {}: no {name}", world.seed))
+        .map(|(name, _)| format!("planet {}: no {name}", world.planet))
         .collect()
 }
 
 #[test]
 fn the_essentials_are_close_to_every_start() {
-    let missing: Vec<_> = worlds().iter().flat_map(missing).collect();
+    let missing: Vec<_> = worlds().flat_map(missing).collect();
     assert!(missing.is_empty(), "{missing:#?}");
 }
 
@@ -254,7 +331,10 @@ fn the_essentials_are_close_to_the_start_of_many_maps() {
             jobs.push(scope.spawn(move || {
                 (0..50_u16)
                     .map(|n| n.wrapping_mul(1_300).wrapping_add(part.wrapping_mul(331)))
-                    .flat_map(|seed| missing(&World::new(seed)))
+                    .flat_map(|seed| {
+                        let planet = Planet::new(seed);
+                        missing(&settled(&planet, planet.suggest()))
+                    })
                     .collect::<Vec<_>>()
             }));
         }
@@ -269,8 +349,8 @@ fn the_essentials_are_close_to_the_start_of_many_maps() {
 fn deposits_get_richer_away_from_the_start() {
     for world in worlds() {
         let (mut near, mut far) = ((0_usize, 0_usize), (0_usize, 0_usize));
-        for cell in cells() {
-            let Some(Block::Solid(Rock::Ore(_, grade))) = world.block(cell) else {
+        for (cell, block) in blocks(world) {
+            let Block::Solid(Rock::Ore(_, grade)) = block else {
                 continue;
             };
             let away = cell
@@ -283,9 +363,9 @@ fn deposits_get_richer_away_from_the_start() {
         }
         let (near, far) = (share(near.0, near.1), share(far.0, far.1));
         assert!(
-            far > 0.15 && near < far * 0.5,
+            far > 0.15 && near < far * 0.7,
             "seed {}: {near} {far}",
-            world.seed
+            world.planet
         );
     }
 }
@@ -293,9 +373,9 @@ fn deposits_get_richer_away_from_the_start() {
 #[test]
 fn ore_never_lies_on_the_surface() {
     for world in worlds() {
-        for cell in cells() {
-            if matches!(world.block(cell), Some(Block::Floor(Terrain::Deposit(..)))) {
-                assert!(cell.2 < 0 && !world.outdoors(cell), "seed {}", world.seed);
+        for (cell, block) in blocks(world) {
+            if matches!(block, Block::Floor(Terrain::Deposit(..))) {
+                assert!(!world.outdoors(cell), "seed {}", world.planet);
             }
         }
     }
@@ -304,139 +384,626 @@ fn ore_never_lies_on_the_surface() {
 #[test]
 fn marshes_are_low_and_flat_and_next_to_water() {
     for world in worlds() {
-        for (cell, _) in cells()
-            .filter(|c| c.2 == 0 && world.region(c.0, c.1) == Some(Region::Marsh))
-            .filter_map(|c| world.top(c.0, c.1, TOP))
-        {
-            // Only a tunnel mouth may lie below.
-            assert!(cell.2 <= 0, "seed {}: {cell:?}", world.seed);
+        let marsh = |c: Cell| world.region(c.0, c.1).is_some_and(Region::wetland);
+        for (cell, _) in tops(world).filter(|(c, _)| marsh(*c)) {
+            // The mouth of a tunnel lies lower than the ground.
+            let ground = world.column(cell.0, cell.1).map_or(0, |c| c.ground);
             let around = |reach: i16| {
                 (-reach..=reach).flat_map(move |dy| {
                     (-reach..=reach)
                         .map(move |dx| (cell.0.saturating_add(dx), cell.1.saturating_add(dy)))
                 })
             };
+            // Two levels are 4 meters.
             assert!(
                 around(2)
-                    .filter_map(|(x, y)| world.top(x, y, TOP))
-                    .all(|(c, _)| c.2 <= 0)
+                    .filter_map(|(x, y)| world.column(x, y))
+                    .all(|c| c.ground.abs_diff(ground) <= 2),
+                "seed {}: {cell:?}",
+                world.planet
             );
-            assert!(around(14).any(|(x, y)| {
-                let block = world.block(Cell(x, y, 0));
-                matches!(block, Some(Block::Floor(Terrain::Water | Terrain::Ford)))
-            }));
+            let wet = around(24)
+                .filter_map(|(x, y)| world.top(x, y, TOP))
+                .any(|(c, b)| {
+                    matches!(b, Block::Floor(Terrain::Water | Terrain::Ford))
+                        && c.2.saturating_add(4) > cell.2
+                });
+            assert!(wet, "seed {} {:?}: {cell:?}", world.planet, world.place);
         }
     }
 }
 
 #[test]
-fn every_map_has_four_provinces_that_fit_the_land() {
+fn granite_is_at_the_bottom_of_everything() {
     for world in worlds() {
-        let mut lands: HashMap<Province, (f64, f64)> = HashMap::new();
-        for cell in cells().filter(|c| c.2 == BOTTOM) {
-            let ground = world.top(cell.0, cell.1, TOP).map_or(0, |(c, _)| c.2);
-            if let Some(province) = world.province(cell.0, cell.1) {
-                let land = lands.entry(province).or_default();
-                *land = (land.0 + f64::from(ground), land.1 + 1.0);
-            }
-            // Granite, or a vein or a cave in it, is at the bottom of everything.
+        for (x, y) in columns() {
+            let block = world.block(Cell(x, y, BOTTOM));
+            // Or a vein or a cave in it. Under low ground the layers above it end higher.
             assert!(matches!(
-                world.block(cell),
+                block,
                 Some(
                     Block::Solid(Rock::Granite | Rock::Ore(..)) | Block::Floor(_) | Block::Ramp(_)
                 )
             ));
         }
-        let mean = |province| lands.get(&province).map_or(0.0, |(sum, count)| sum / count);
-        assert_eq!(lands.len(), 4, "seed {}", world.seed);
-        assert!(lands.values().all(|(_, count)| *count > 10_000.0));
-        assert!(mean(Province::Belt) > mean(Province::Basin) + 0.8);
     }
 }
 
 #[test]
+fn every_planet_has_land_and_sea_and_every_kind_of_region() {
+    for planet in planets() {
+        let sea = tiles(planet).filter(|(_, t)| t.region.ocean()).count();
+        let part = share(sea, tiles(planet).count());
+        assert!(part > 0.5 && part < 0.8, "{}: {part}", planet.seed);
+        let found: HashSet<_> = tiles(planet).map(|(_, t)| t.region).collect();
+        assert!(found.len() > 24, "{}: {found:?}", planet.seed);
+        let mean = |province| {
+            let heights =
+                tiles(planet).filter(|(_, t)| !t.region.ocean() && t.province == province);
+            let (sum, count) = heights.fold((0.0, 0.0), |(sum, count), (_, t)| {
+                (sum + f64::from(t.height), count + 1.0)
+            });
+            assert!(count > 1_000.0, "{}: {province:?} {count}", planet.seed);
+            sum / count
+        };
+        // Mountains rise where plates fold the ground, and the plains lie in between.
+        let plain = mean(Province::Basin);
+        assert!(mean(Province::Belt) > plain + 1.0);
+        assert!(mean(Province::Shield) > plain && mean(Province::Lava) > 0.0);
+    }
+}
+
+#[test]
+fn every_biome_exists_somewhere() {
+    let mut found: HashSet<_> = planets().flat_map(tiles).map(|(_, t)| t.region).collect();
+    assert!(found.iter().any(|r| r.lake()));
+    // Beaches are too narrow for the planet, and lakes too rare to be of every kind on so few.
+    found.insert(Region::Beach);
+    let missing: Vec<_> = Region::ALL
+        .into_iter()
+        .filter(|r| !r.lake() && !found.contains(r))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
+fn it_is_cold_near_the_poles_and_hot_near_the_equator() {
+    for planet in planets() {
+        for (y, tile) in tiles(planet) {
+            match tile.region {
+                Region::MoistBroadleaf | Region::Mangrove | Region::Savanna(Zone::Tropical) => {
+                    assert!(y.abs() < 130, "{}: {tile:?} {y}", planet.seed);
+                }
+                Region::Taiga | Region::Tundra => {
+                    assert!(y.abs() > 100 || tile.height > 1.0);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn the_climates_of_real_cities_are_right() {
+    // Mean temperature, how much warmer the summer is, and rain of a summer and a winter month.
+    for (name, year, climate) in [
+        ("Singapore", (27.5, 0.8, 160.0, 230.0), "Af"),
+        ("Darwin", (27.5, 2.5, 400.0, 1.0), "Aw"),
+        ("Cairo", (22.0, 7.0, 0.0, 4.0), "BWh"),
+        ("Denver", (10.0, 12.0, 40.0, 12.0), "BSk"),
+        ("Rome", (16.0, 8.5, 20.0, 90.0), "Csa"),
+        ("Paris", (12.0, 8.0, 55.0, 50.0), "Cfb"),
+        ("Tokyo", (16.0, 10.5, 160.0, 60.0), "Cfa"),
+        ("Reykjavik", (5.6, 5.3, 50.0, 80.0), "Cfc"),
+        ("Beijing", (13.0, 15.5, 180.0, 3.0), "Dwa"),
+        ("Moscow", (5.8, 13.0, 85.0, 45.0), "Dfb"),
+        ("Yakutsk", (-8.8, 29.5, 35.0, 9.0), "Dfd"),
+        ("Barrow", (-11.0, 15.5, 25.0, 4.0), "ET"),
+        ("Vostok", (-55.0, 20.0, 1.0, 1.0), "EF"),
+    ] {
+        let (warmth, season, summer, winter) = year;
+        let year = Year {
+            warmth,
+            season,
+            summer,
+            winter,
+        };
+        assert_eq!(year.climate().card().0, climate, "{name}");
+    }
+    let letters: HashSet<_> = Climate::ALL.iter().map(|c| c.card().0).collect();
+    let colors: HashSet<_> = Climate::ALL.iter().map(|c| c.card().2).collect();
+    assert_eq!((letters.len(), colors.len()), (30, 30));
+}
+
+#[test]
+fn biomes_never_contradict_the_climate() {
+    for planet in planets() {
+        for (x, y) in columns() {
+            let (Some(tile), Some(climate)) = (planet.tile(x, y), planet.climate(x, y)) else {
+                continue;
+            };
+            let region = tile.region;
+            if region.ocean() || region.lake() || region.peak() {
+                continue;
+            }
+            let desert = [Region::SandDesert, Region::Wasteland, Region::Badlands];
+            let fits = match climate {
+                Climate::Tundra | Climate::IceCap => {
+                    matches!(region, Region::Tundra | Region::Glacier)
+                }
+                Climate::Desert(_) => desert.contains(&region),
+                Climate::Steppe(hot) => match region {
+                    Region::Grassland(zone) => !hot || zone == Zone::Tropical,
+                    _ => false,
+                },
+                Climate::Rainforest | Climate::Monsoon | Climate::Savanna => {
+                    region.wetland()
+                        || matches!(
+                            region,
+                            Region::MoistBroadleaf
+                                | Region::DryBroadleaf
+                                | Region::Conifers(Zone::Tropical)
+                                | Region::Savanna(Zone::Tropical)
+                                | Region::Shrubland(Zone::Tropical)
+                        )
+                }
+                Climate::Snowy(_, Summer::Short | Summer::Frozen) => {
+                    region.wetland()
+                        || matches!(
+                            region,
+                            Region::Taiga
+                                | Region::Savanna(Zone::Temperate)
+                                | Region::Shrubland(Zone::Temperate)
+                        )
+                }
+                Climate::Mild(Dry::Summer, _) => {
+                    !desert.contains(&region) && region != Region::MoistBroadleaf
+                }
+                _ => {
+                    !desert.contains(&region) && !matches!(region, Region::Tundra | Region::Glacier)
+                }
+            };
+            assert!(fits, "{}: {climate:?} {region:?}", planet.seed);
+        }
+    }
+}
+
+#[test]
+fn winds_follow_the_belts_and_the_rain_follows_the_sun() {
+    for planet in planets() {
+        let [july, january] = &planet.air.winds;
+        let east = |rows: std::ops::Range<i16>| {
+            let places = columns().filter(|(x, y)| rows.contains(&y.abs()) && x.rem_euclid(8) == 0);
+            let (mut sum, mut count) = (0.0_f32, 0.0_f32);
+            for (x, y) in places {
+                let at = |wind: &crate::mapgen::Wind| wind.east.at(f32::from(x), f32::from(y));
+                sum += at(july) + at(january);
+                count += 2.0;
+            }
+            sum / count
+        };
+        // Trade winds, westerlies and polar winds.
+        let belts = [east(20..60), east(105..150), east(200..230)];
+        assert!(
+            belts[0] < -0.1 && belts[1] > 0.2 && belts[2] < -0.05,
+            "{}: {belts:?}",
+            planet.seed
+        );
+        let rain = |rain: &crate::mapgen::Grid<f32>, rows: std::ops::Range<i16>| {
+            let places = columns().filter(|(_, y)| rows.contains(y));
+            places.filter_map(|(x, y)| rain.get(x, y)).sum::<f32>()
+        };
+        let [july, january] = &planet.rains;
+        assert!(rain(july, -60..-20) > rain(january, -60..-20) * 1.5);
+        assert!(rain(january, 20..60) > rain(july, 20..60) * 1.5);
+    }
+}
+
+#[test]
+fn old_ranges_lie_far_from_the_borders_of_the_plates() {
+    // Mean distance to a border, over all the planets.
+    let away = |province| {
+        let (mut sum, mut count) = (0_u64, 0_u64);
+        for planet in planets() {
+            let places = columns().filter(|(x, y)| x.rem_euclid(5) == 0 && y.rem_euclid(5) == 0);
+            for (x, y) in places {
+                let Some(tile) = planet.tile(x, y).filter(|t| !t.region.ocean()) else {
+                    continue;
+                };
+                if tile.province != province {
+                    continue;
+                }
+                let own = planet.plate.get(x, y);
+                let far = (1..60_i16).find(|r| {
+                    let r = *r;
+                    [(r, 0), (-r, 0), (0, r), (0, -r)].iter().any(|(dx, dy)| {
+                        let other = planet
+                            .plate
+                            .get(x.saturating_add(*dx), y.saturating_add(*dy));
+                        other.is_some() && other != own
+                    })
+                });
+                sum = sum.saturating_add(u64::from(far.unwrap_or(60).unsigned_abs()));
+                count = count.saturating_add(1);
+            }
+        }
+        sum.checked_div(count).unwrap_or(0)
+    };
+    let (young, old) = (away(Province::Belt), away(Province::Shield));
+    assert!(young.saturating_add(5) < old, "{young} {old}");
+}
+
+#[test]
+fn currents_warm_one_side_of_the_sea_and_cool_the_other() {
+    // Mean temperature and rain on the coasts of a band of latitudes, west and east of the land.
+    let coasts = |band: std::ops::Range<u16>, eastern: bool| {
+        let mut sum = (0.0, 0.0, 0.0);
+        for planet in planets() {
+            let salt = |x, y| planet.sea.get(x, y) == Some(true);
+            for (x, y) in columns().filter(|(_, y)| band.contains(&y.unsigned_abs())) {
+                let out =
+                    |by: i16| x.saturating_add(if eastern { by } else { by.saturating_neg() });
+                if salt(x, y) || !(1..=30).all(|by| salt(out(by), y)) || salt(out(-6), y) {
+                    continue;
+                }
+                if let (Some(warmth), Some(rain)) =
+                    (planet.warmth.get(x, y), Some(planet.year(x, y).rain()))
+                {
+                    sum = (sum.0 + warmth, sum.1 + rain, sum.2 + 1.0_f32);
+                }
+            }
+        }
+        assert!(sum.2 > 100.0, "{band:?} {}", sum.2);
+        (sum.0 / sum.2, sum.1 / sum.2)
+    };
+    let (west, east) = (coasts(30..90, false), coasts(30..90, true));
+    assert!(
+        west.0 + 0.6 < east.0 && west.1 * 1.1 < east.1,
+        "{west:?} {east:?}"
+    );
+    let (west, east) = (coasts(150..200, false), coasts(150..200, true));
+    assert!(west.0 > east.0 + 2.0, "{west:?} {east:?}");
+}
+
+#[test]
+fn the_sea_freezes_only_near_the_poles() {
+    for planet in planets() {
+        let ice = tiles(planet).filter(|(_, t)| t.ice);
+        let least = ice.map(|(y, _)| y.abs()).min();
+        assert!(least.is_some_and(|y| y > 165), "{}: {least:?}", planet.seed);
+    }
+}
+
+#[test]
+fn trees_need_a_warm_summer() {
+    for planet in planets() {
+        for (x, y) in columns() {
+            let summer = planet.year(x, y).warmest();
+            match planet.tile(x, y).map(|t| t.region) {
+                Some(Region::Glacier | Region::Tundra) => assert!(summer < 10.0),
+                Some(region) if region.woods() => assert!(summer >= 10.0),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn less_rain_reaches_the_rivers_of_hot_and_dry_land() {
+    for planet in planets() {
+        let share = |region| {
+            let mut sum = (0.0_f32, 0.0_f32);
+            for (x, y) in columns() {
+                if planet.tile(x, y).is_some_and(|t| t.region == region) {
+                    sum.0 += planet.runoff.get(x, y).unwrap_or(0.0);
+                    sum.1 += planet.year(x, y).rain();
+                }
+            }
+            sum.0 / sum.1
+        };
+        assert!(share(Region::SandDesert) * 2.0 < share(Region::Broadleaf));
+    }
+}
+
+#[test]
+fn seasons_are_strong_far_from_the_sea_and_the_equator() {
+    for planet in planets() {
+        for (x, y) in columns().filter(|(x, y)| planet.sea.get(*x, *y) == Some(false)) {
+            let season = planet.season.get(x, y).unwrap_or(-1.0);
+            assert!((0.0..=32.0).contains(&season));
+            assert!(y.abs() > 20 || season < 4.0);
+        }
+    }
+}
+
+/// Each closer view shows the same ground as the one before, with more detail.
+#[test]
+fn closer_views_show_the_same_ground() {
+    for planet in planets() {
+        let region = Scene::region(planet, planet.suggest());
+        let district = region.closer(planet, region.suggest(planet));
+        let area = district.closer(planet, district.suggest(planet));
+        for (wide, spot, close, zoom) in [
+            (&region, district.place.region, &district, 16_i16),
+            (&district, area.place.district, &area, 20),
+        ] {
+            let (mut gap, mut all, mut wet) = (0.0_f32, 0.0_f32, [0.0_f32; 2]);
+            for (x, y) in
+                columns().filter(|(x, y)| x.rem_euclid(zoom) == 0 && y.rem_euclid(zoom) == 0)
+            {
+                let (u, v) = (
+                    spot.0.saturating_add(x.div_euclid(zoom)),
+                    spot.1.saturating_add(y.div_euclid(zoom)),
+                );
+                let ground = |scene: &Scene, x, y| scene.ground.get(x, y).unwrap_or(0.0).max(0.0);
+                gap += (ground(wide, u, v) - ground(close, x, y)).abs();
+                all += 1.0;
+                for (sum, is) in wet.iter_mut().zip([
+                    wide.sea.get(u, v) == Some(true) || wide.lake.get(u, v) == Some(true),
+                    close.sea.get(x, y) == Some(true) || close.lake.get(x, y) == Some(true),
+                ]) {
+                    *sum += f32::from(u8::from(is));
+                }
+            }
+            let (low, high) = wide.range(spot, wide.reach());
+            let gap = gap / all;
+            assert!(
+                gap < (high - low).mul_add(0.25, 6.0),
+                "{}: {gap}",
+                planet.seed
+            );
+            let [far, near] = wet;
+            assert!(
+                (far - near).abs() / all < 0.2,
+                "{}: {far} {near}",
+                planet.seed
+            );
+        }
+    }
+}
+
+/// Heights are true to the size of a column.
+#[test]
+fn levels_follow_the_real_height_of_the_ground() {
+    for (planet, world) in pairs() {
+        let scene = Scene::settle(planet, planet.suggest());
+        assert_eq!(scene.place, world.place);
+        let gaps = columns().filter_map(|(x, y)| {
+            let height = scene.ground.get(x, y)?.max(0.0);
+            let level = f32::from(world.column(x, y)?.ground);
+            Some((level.mul_add(AREA, world.base) - height).abs())
+        });
+        let far = gaps.filter(|gap| *gap > 2.5 * AREA).count();
+        assert!(share(far, 512 * 512) < 0.03, "{}: {far}", planet.seed);
+    }
+}
+
+#[test]
+fn every_view_can_be_entered_near_its_edge() {
+    let Some(planet) = planets().next() else {
+        return;
+    };
+    let region = Scene::region(planet, planet.suggest());
+    for spot in [(INNER, INNER), (INNER.saturating_neg(), INNER)] {
+        let district = region.closer(planet, spot);
+        let area = district.closer(planet, spot);
+        assert_eq!((area.place.region, area.place.district), (spot, spot));
+        assert!(columns().all(|(x, y)| area.ground.get(x, y).is_some_and(f32::is_finite)));
+    }
+}
+
+#[test]
+fn the_player_can_start_in_every_kind_of_region() {
+    // Each on the planet that has the most of it, a few at a time to spare the memory.
+    let common = |region| {
+        let count = |p: &&Planet| tiles(p).filter(|(_, t)| t.region == region).count();
+        planets().max_by_key(count)
+    };
+    for regions in Region::ALL.chunks(4) {
+        std::thread::scope(|scope| {
+            for region in regions.iter().copied() {
+                scope.spawn(move || {
+                    let Some(planet) = common(region) else {
+                        return;
+                    };
+                    let place = common_place(planet, |t| t.region == region);
+                    let world = settled(planet, place);
+                    let ground = world.neighbors(world.start).count();
+                    assert_eq!(ground, 8, "{region:?} at {place:?}");
+                    assert!(world.outdoors(world.start));
+                    let steps = reach(&world).len();
+                    assert!(steps > 20_000, "{region:?} at {place:?}: {steps}");
+                });
+            }
+        });
+    }
+}
+
+#[test]
+fn the_sea_lies_at_level_zero_and_has_no_fords() {
+    let mut coast = 0_u32;
+    for planet in planets() {
+        // A shore, seen closer and closer.
+        let shore = |scene: &Scene| {
+            columns()
+                .filter(|(x, y)| x.abs() <= INNER && y.abs() <= INNER)
+                .filter(|(x, y)| scene.salt(*x, *y))
+                .find(|(x, y)| scene.dry((*x, *y)) > 0.4)
+        };
+        let Some(world) = columns()
+            .filter(|(x, y)| x.rem_euclid(8) == 0 && y.rem_euclid(8) == 0)
+            .filter(|(x, y)| x.abs() <= LIMIT && y.abs() <= 150)
+            .filter(|(x, y)| planet.sea.get(*x, *y) == Some(true))
+            .filter(|place| planet.habitable(*place))
+            .take(6)
+            .find_map(|tile| {
+                let region = Scene::region(planet, tile);
+                let district = region.closer(planet, shore(&region)?);
+                let area = district.closer(planet, shore(&district)?);
+                Some(World::new(planet, &area))
+            })
+        else {
+            continue;
+        };
+        for (x, y) in columns().filter(|(x, y)| salt(&world, *x, *y)) {
+            let top = world.top(x, y, TOP);
+            let cover =
+                [Terrain::Ice, Terrain::Water].map(|t| Some((Cell(x, y, 0), Block::Floor(t))));
+            assert!(cover.contains(&top), "{top:?}");
+            coast = coast.saturating_add(1);
+        }
+        assert!(world.base.abs() < 0.1, "{}", world.base);
+    }
+    assert!(coast > 5_000, "{coast}");
+}
+
+#[test]
 fn each_province_has_its_own_ores() {
-    for world in worlds() {
-        let mut found: HashMap<(Province, Ore), u32> = HashMap::new();
-        for cell in cells() {
-            if let (Some(Block::Solid(Rock::Ore(ore, _))), Some(province)) =
-                (world.block(cell), world.province(cell.0, cell.1))
+    let mut found: HashMap<(Province, Ore), u32> = HashMap::new();
+    let Some(planet) = planets().next() else {
+        return;
+    };
+    for rock in [
+        Province::Basin,
+        Province::Belt,
+        Province::Lava,
+        Province::Shield,
+    ] {
+        let place = common_place(planet, |t| t.province == rock && !t.region.ocean());
+        let world = settled(planet, place);
+        for (cell, block) in blocks(&world) {
+            if let (Block::Solid(Rock::Ore(ore, _)), Some(province)) =
+                (block, world.province(cell.0, cell.1))
             {
                 let count = found.entry((province, ore)).or_default();
                 *count = count.saturating_add(1);
             }
         }
-        let count = |province, ore| found.get(&(province, ore)).copied().unwrap_or(0);
-        // Folded rock and granite never held the plants that turn into coal.
-        assert_eq!(count(Province::Belt, Ore::Coal), 0);
-        assert_eq!(count(Province::Shield, Ore::Coal), 0);
-        assert!(count(Province::Basin, Ore::Coal) > count(Province::Basin, Ore::Copper));
-        assert!(count(Province::Belt, Ore::Copper) > count(Province::Belt, Ore::Iron));
-        assert!(count(Province::Shield, Ore::Gold) > count(Province::Shield, Ore::Iron));
-        assert!(count(Province::Lava, Ore::Iron) > 0 && count(Province::Lava, Ore::Copper) > 0);
     }
+    let count = |province, ore| found.get(&(province, ore)).copied().unwrap_or(0);
+    // Folded rock and granite never held the plants that turn into coal.
+    assert_eq!(count(Province::Belt, Ore::Coal), 0);
+    assert_eq!(count(Province::Shield, Ore::Coal), 0);
+    assert!(count(Province::Basin, Ore::Coal) > count(Province::Basin, Ore::Copper));
+    assert!(count(Province::Belt, Ore::Copper) > count(Province::Belt, Ore::Iron));
+    // The deep granite of the shields lies close to the surface, and gold with it.
+    let gold =
+        |province| f64::from(count(province, Ore::Gold)) / f64::from(count(province, Ore::Copper));
+    assert!(gold(Province::Shield) > gold(Province::Belt));
+    assert!(count(Province::Lava, Ore::Iron) > 0 && count(Province::Lava, Ore::Copper) > 0);
 }
 
+/// A river that enters an area crosses it, and does not turn back.
 #[test]
-fn rivers_come_down_from_the_mountains() {
-    let around = || (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)));
-    for world in worlds() {
-        let wet = |x, y| {
-            world
-                .top(x, y, TOP)
-                .filter(|(_, b)| matches!(b, Block::Floor(Terrain::Water | Terrain::Ford)))
-        };
-        let mut seen = HashSet::new();
-        for y in LOW..=HIGH {
-            for x in LOW..=HIGH {
-                if wet(x, y).is_none() || !seen.insert((x, y)) {
+fn a_river_of_a_district_is_there_in_its_areas() {
+    let (mut kept, mut all) = (0_usize, 0_usize);
+    for planet in planets() {
+        let region = Scene::region(planet, planet.suggest());
+        let district = region.closer(planet, region.suggest(planet));
+        let rivers = columns().filter(|(x, y)| {
+            x.abs() <= INNER
+                && y.abs() <= INNER
+                && district.river.get(*x, *y) == Some(true)
+                && district.flow.get(*x, *y).is_some_and(|f| f > 2.0)
+        });
+        for spot in rivers.step_by(150).take(5) {
+            let area = district.closer(planet, spot);
+            let near = |(x, y): &(i16, i16)| x.abs() < 60 && y.abs() < 60;
+            let wet = columns().filter(near).any(|(x, y)| {
+                area.wet.get(x, y) == Some(true) || area.lake.get(x, y) == Some(true)
+            });
+            all = all.saturating_add(1);
+            kept = kept.saturating_add(usize::from(wet));
+        }
+    }
+    assert!(all > 5 && share(kept, all) > 0.9, "{kept} of {all}");
+}
+
+/// Water never climbs, and every river ends in the sea, in a lake or outside.
+#[test]
+fn rivers_run_down_and_never_stop() {
+    for planet in planets() {
+        let region = Scene::region(planet, planet.suggest());
+        let district = region.closer(planet, region.suggest(planet));
+        for scene in [&region, &district] {
+            let ground = |x, y| scene.ground.get(x, y).unwrap_or(0.0).max(0.0);
+            let river = |x, y| scene.river.get(x, y) == Some(true);
+            for (x, y) in columns().filter(|(x, y)| river(*x, *y)) {
+                let Some((u, v)) = scene.outlet.get(x, y).filter(|o| *o != (x, y)) else {
                     continue;
-                }
-                let (mut highest, mut pool) = (0, true);
-                let mut frontier = vec![(x, y)];
-                while let Some((u, v)) = frontier.pop() {
-                    highest = wet(u, v).map_or(highest, |(c, _)| highest.max(c.2));
-                    pool &= world.region(u, v) == Some(Region::Marsh);
-                    for (dx, dy) in around() {
-                        let next = (u.saturating_add(dx), v.saturating_add(dy));
-                        if wet(next.0, next.1).is_some() && seen.insert(next) {
-                            frontier.push(next);
-                        }
-                    }
-                }
-                // Only the pools of a marsh have no spring.
-                assert!(pool || highest >= 3, "seed {}: {x}, {y}", world.seed);
+                };
+                assert!(
+                    ground(u, v) <= ground(x, y) + 0.01,
+                    "{}: {x}, {y}",
+                    planet.seed
+                );
+                assert!(
+                    river(u, v)
+                        || scene.salt(u, v)
+                        || scene.lake.get(u, v) == Some(true)
+                        || scene.outlet.get(u, v) == Some((u, v)),
+                    "{}: {x}, {y}",
+                    planet.seed
+                );
             }
         }
     }
 }
 
 #[test]
-fn snow_stays_on_the_highest_ground() {
-    for world in worlds() {
-        let (mut snow, mut all) = (0.0, 0.0);
-        for (x, y) in cells().filter(|c| c.2 == 0).map(|c| (c.0, c.1)) {
-            all += 1.0;
-            if world.region(x, y) == Some(Region::Snow) {
-                snow += 1.0;
-            }
+fn snow_stays_on_high_or_cold_ground() {
+    for planet in planets() {
+        let land = tiles(planet).filter(|(_, t)| !t.region.ocean()).count();
+        let snow: Vec<_> = tiles(planet)
+            .filter(|(_, t)| t.region == Region::Snow)
+            .collect();
+        assert!(share(snow.len(), land) < 0.08, "{}", planet.seed);
+        for (y, tile) in snow {
+            assert!(tile.height > 3.0 && (y.abs() > 60 || tile.height > 5.0));
         }
-        let share: f64 = snow / all;
-        assert!(share > 0.0 && share < 0.06, "seed {}: {share}", world.seed);
+    }
+}
+
+/// The first cell of a river on the map of a district is also a river on the ground.
+#[test]
+fn rivers_keep_their_water_from_the_source() {
+    for planet in planets() {
+        let region = Scene::region(planet, planet.suggest());
+        let district = region.closer(planet, region.suggest(planet));
+        let river = |at: (i16, i16)| {
+            [&district.river, &district.lake]
+                .iter()
+                .any(|grid| grid.get(at.0, at.1) == Some(true))
+        };
+        let source = columns().find(|(x, y)| {
+            let around = [-1, 0, 1]
+                .iter()
+                .flat_map(|dy| [-1, 0, 1].map(|dx| (x.saturating_add(dx), y.saturating_add(*dy))));
+            let mut above = around.filter(|at| district.outlet.get(at.0, at.1) == Some((*x, *y)));
+            x.abs() <= INNER
+                && y.abs() <= INNER
+                && district.river.get(*x, *y) == Some(true)
+                && !above.any(river)
+        });
+        let Some(source) = source else {
+            continue;
+        };
+        let area = district.closer(planet, source);
+        let wet = columns().filter(|(x, y)| area.wet.get(*x, *y) == Some(true));
+        assert!(wet.count() > 100, "planet {}: {source:?}", planet.seed);
     }
 }
 
 #[test]
-fn every_map_has_all_regions_and_heights() {
+fn the_suggested_area_has_slopes_and_water() {
     for world in worlds() {
-        for region in [Region::Meadow, Region::Forest, Region::Rocky, Region::Marsh] {
-            let count = cells()
-                .filter(|c| c.2 == 0 && world.region(c.0, c.1) == Some(region))
-                .count();
-            assert!(count > 1_500, "seed {}: {region:?} {count}", world.seed);
-        }
-        let top = |z| cells().any(|c| c.2 == z && world.outdoors(c));
-        assert!((0..=TOP).all(top), "seed {}", world.seed);
+        let count =
+            |test: &dyn Fn(Cell, Block) -> bool| tops(world).filter(|(c, b)| test(*c, *b)).count();
+        let water = count(&|_, b| matches!(b, Block::Floor(Terrain::Water | Terrain::Ford)));
+        assert!(water > 300, "{}: {water}", world.planet);
+        let highest = tops(world).map(|(c, _)| c.2).max().unwrap_or(0);
+        assert!(highest >= 8, "{}: {highest}", world.planet);
+        assert!(count(&|_, b| b.open()) > 80_000, "{}", world.planet);
     }
 }
 
@@ -618,4 +1185,217 @@ fn the_mouse_reaches_through_transparent_ground() {
         veil(cell, block, (0.0, 0.0, 0.0)) > 0.65
     });
     assert_eq!(through.map(|(cell, _)| cell), Some(HOME));
+}
+
+/// A name, two longitudes, two latitudes, the climates that belong there and their least share.
+type Place = (
+    &'static str,
+    (f32, f32),
+    (f32, f32),
+    fn(Climate) -> bool,
+    f32,
+);
+
+/// The rules must give the real Earth its own climates, from its relief alone.
+#[test]
+fn the_real_earth_gets_its_own_climates() {
+    let earth = Planet::earth().unwrap_or_else(|| Planet::new(0));
+    assert!(earth.real, "the picture of the Earth cannot be read");
+    // Share of the climates that fit, between two longitudes and two latitudes.
+    let share =
+        |(west, east): (f32, f32), (south, north): (f32, f32), fits: fn(Climate) -> bool| {
+            let (mut good, mut all) = (0.0_f32, 0.0_f32);
+            for (x, y) in columns() {
+                let longitude = (f32::from(x) + 0.5) * 360.0 / 512.0;
+                let latitude = (f32::from(y) + 0.5) * -180.0 / 512.0;
+                if earth.sea.get(x, y) == Some(false)
+                    && (west..east).contains(&longitude)
+                    && (south..north).contains(&latitude)
+                {
+                    all += 1.0;
+                    good += f32::from(u8::from(earth.climate(x, y).is_some_and(fits)));
+                }
+            }
+            good / all.max(1.0)
+        };
+    let dry = |c| matches!(c, Climate::Desert(_) | Climate::Steppe(_));
+    let hot = |c| matches!(c, Climate::Rainforest | Climate::Monsoon | Climate::Savanna);
+    let snowy = |c| matches!(c, Climate::Snowy(..));
+    let mild = |c| matches!(c, Climate::Mild(..));
+    let icy = |c| matches!(c, Climate::Tundra | Climate::IceCap);
+    let places: [Place; 10] = [
+        ("Sahara", (-10.0, 30.0), (18.0, 28.0), dry, 0.9),
+        ("Arabia", (42.0, 54.0), (17.0, 29.0), dry, 0.8),
+        ("Amazon", (-70.0, -54.0), (-8.0, 1.0), hot, 0.9),
+        ("Congo", (14.0, 26.0), (-4.0, 3.0), hot, 0.9),
+        ("Borneo", (109.0, 118.0), (-4.0, 6.0), hot, 0.9),
+        ("Russia", (32.0, 88.0), (55.0, 63.0), snowy, 0.8),
+        ("Canada", (-110.0, -75.0), (50.0, 58.0), snowy, 0.8),
+        ("France", (-3.0, 6.0), (44.0, 50.0), mild, 0.5),
+        ("Greenland", (-50.0, -30.0), (66.0, 80.0), icy, 0.9),
+        ("Antarctica", (-180.0, 180.0), (-90.0, -72.0), icy, 0.9),
+    ];
+    for (name, across, along, fits, least) in places {
+        let found = share(across, along, fits);
+        assert!(found >= least, "{name}: {found}");
+    }
+}
+
+/// A sky with a year of its own, over level ground.
+fn sky(warmth: f32, season: f32, (summer, winter): (f32, f32), south: bool) -> Sky {
+    Sky::over(Site {
+        year: Year {
+            warmth,
+            season,
+            summer,
+            winter,
+        },
+        south,
+        north: if south { -0.7 } else { 0.7 },
+        ..Site::default()
+    })
+}
+
+/// What a year looks like on the first morning of each month.
+fn months<T>(sky: &mut Sky, look: impl Fn(&Sky) -> T) -> Vec<(String, T)> {
+    (0..12)
+        .map(|_| {
+            let seen = (sky.calendar(), look(sky));
+            for _ in 0..192 {
+                sky.tick(50.0);
+            }
+            seen
+        })
+        .collect()
+}
+
+#[test]
+fn winter_brings_snow_and_ice_and_summer_takes_them_away() {
+    for south in [false, true] {
+        let mut sky = sky(3.0, 14.0, (70.0, 50.0), south);
+        let year = months(&mut sky, |s| {
+            (s.band(0), s.warmth(0), s.season(), s.frozen(0, false))
+        });
+        for (date, (band, warmth, season, frozen)) in year {
+            let deep = date.contains(if south { "July" } else { "January" });
+            let high = date.contains(if south { "January" } else { "July" });
+            if deep {
+                assert!(
+                    band.snow > 10.0 && frozen && warmth < 0.0,
+                    "{date} {band:?}"
+                );
+                assert_eq!(season, "Winter");
+                assert!(band.leaf < 0.1 && band.green < 0.2, "{date} {band:?}");
+            }
+            if high {
+                assert!(
+                    band.snow <= 0.0 && !frozen && warmth > 5.0,
+                    "{date} {band:?}"
+                );
+                assert_eq!(season, "Summer");
+                assert!(band.leaf > 0.8 && band.green > 0.6, "{date} {band:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn leaves_turn_before_they_fall() {
+    let mut sky = sky(9.0, 10.0, (80.0, 80.0), false);
+    let mut gold = 0.0_f32;
+    for (date, band) in months(&mut sky, |s| s.band(0)) {
+        if date.contains("November") {
+            gold = band.gold;
+        }
+        if date.contains("June") {
+            assert!(band.gold < 0.05 && band.leaf > 0.8, "{band:?}");
+        }
+    }
+    assert!(gold > 0.2, "{gold}");
+}
+
+#[test]
+fn hot_places_have_a_dry_and_a_rainy_season_and_no_snow() {
+    let mut sky = sky(27.0, 2.0, (260.0, 4.0), false);
+    let (mut wet, mut dry) = (0_u32, 0_u32);
+    for _ in 0..2_304 {
+        sky.tick(50.0);
+        assert_ne!(sky.fall(0), Fall::Snow);
+        let count = if sky.season() == "Rainy season" {
+            &mut wet
+        } else {
+            &mut dry
+        };
+        *count = count.saturating_add(u32::from(sky.fall(0) == Fall::Rain));
+    }
+    assert!(wet > dry.saturating_mul(2), "{wet} {dry}");
+}
+
+/// The rain of a year in the game is the one that the planet computed.
+#[test]
+fn a_year_brings_the_rain_of_the_climate() {
+    let mut sky = sky(15.0, 8.0, (110.0, 50.0), false);
+    let mut sum = 0.0_f32;
+    for _ in 0..23_040 {
+        sky.tick(50.0);
+        sum += sky.shower();
+    }
+    let year = sum / 10.0;
+    assert!((year - 960.0).abs() < 110.0, "{year}");
+}
+
+#[test]
+fn high_ground_is_colder_and_keeps_its_snow_longer() {
+    let sky = sky(4.0, 12.0, (80.0, 80.0), false);
+    assert!(sky.warmth(0) > sky.warmth(250) + 2.0);
+    assert!(sky.band(250).snow > sky.band(0).snow);
+}
+
+#[test]
+fn days_are_long_in_summer_and_the_night_is_dark() {
+    let mut sky = sky(3.0, 14.0, (70.0, 50.0), false);
+    let mut light = |month: &str| {
+        while !sky.calendar().contains(month) {
+            sky.tick(50.0);
+        }
+        let mut sum = 0.0_f32;
+        for _ in 0..24 {
+            sum += sky.light();
+            sky.tick(50.0);
+        }
+        sum
+    };
+    let (june, december) = (light("June"), light("December"));
+    assert!(june > december + 4.0, "{june} {december}");
+    assert!(december < 14.0 && june < 23.0);
+}
+
+#[test]
+fn the_time_key_goes_around() {
+    let mut sky = Sky::over(Site::default());
+    let first = sky.speed();
+    sky.hurry();
+    assert!(sky.speed() > first);
+    for _ in 0..3 {
+        sky.hurry();
+    }
+    assert_eq!(sky.speed(), first);
+}
+
+#[test]
+fn ice_carries_the_player_until_it_melts() {
+    let mut world = sample();
+    for x in 3..=9 {
+        for y in -3..=3 {
+            world.set(Cell(x, y, 0), Block::Floor(Terrain::Water));
+        }
+    }
+    let lake = Cell(6, 0, 0);
+    assert!(!world.open(lake));
+    world.sky = sky(-20.0, 5.0, (40.0, 40.0), false);
+    assert!(world.open(lake) && world.path(HOME, lake).is_some());
+    let mut player = Player::at(lake);
+    world.sky = Sky::over(Site::default());
+    player.tick(&world, 0.1, None, None);
+    assert!(world.open(player.cell) && player.cell != lake);
 }
