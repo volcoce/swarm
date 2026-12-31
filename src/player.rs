@@ -11,6 +11,13 @@ pub struct Player {
 }
 
 impl Player {
+    pub fn at(cell: Cell) -> Self {
+        Self {
+            cell,
+            ..Self::default()
+        }
+    }
+
     pub fn stop(&mut self) {
         self.path.truncate(usize::from(self.progress > 0.0));
         self.queued = None;
