@@ -4,7 +4,7 @@ use crate::{
     mapgen::{columns, hash},
     player::Player,
     view::{GOLD, INK, WHITE, dpi, label, surface_color},
-    world::{Block, Cell, HIGH, LOW, Ore, TOP, Terrain, World},
+    world::{Block, Cell, HIGH, LOW, TOP, Terrain, World},
 };
 use macroquad::prelude::{
     Color, DrawTextureParams, FilterMode, Texture2D, clear_background, draw_circle, draw_rectangle,
@@ -27,10 +27,6 @@ pub fn pixels(world: &World) -> Vec<u8> {
             let color = Color::from_hex(match block {
                 Block::Floor(Terrain::Pine) => 0x2f_6a_4a,
                 Block::Floor(Terrain::Boulder) => 0x86_84_7a,
-                Block::Floor(Terrain::Deposit(Ore::Coal, _)) => 0x22_24_28,
-                Block::Floor(Terrain::Deposit(Ore::Copper, _)) => 0xe2_6a_2c,
-                Block::Floor(Terrain::Deposit(Ore::Iron, _)) => 0x3f_7f_c4,
-                Block::Floor(Terrain::Deposit(Ore::Gold, _)) => 0xf2_c1_3a,
                 Block::Ramp(_)
                     if cell.2 < 0 || world.block(Cell(x, y, cell.2)) == Some(Block::Air) =>
                 {

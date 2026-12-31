@@ -84,6 +84,7 @@ pub enum Region {
     Meadow,
     Forest,
     Rocky,
+    Snow,
     Marsh,
 }
 
@@ -92,7 +93,8 @@ impl Region {
         match self {
             Self::Meadow => "Meadow",
             Self::Forest => "Forest",
-            Self::Rocky => "Rocky hills",
+            Self::Rocky => "Mountain",
+            Self::Snow => "Snowy peaks",
             Self::Marsh => "Marsh",
         }
     }
@@ -102,9 +104,12 @@ impl Region {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rock {
     Earth,
-    Stone,
-    /// The harder stone of the deepest levels.
-    Basalt,
+    /// Laid down by old seas. The only rock with coal.
+    Limestone,
+    /// Changed by heat and weight.
+    Gneiss,
+    /// The deepest rock. The only one with gold.
+    Granite,
     Ore(Ore, Grade),
 }
 
@@ -163,8 +168,9 @@ impl Block {
         match self {
             Self::Air => "Open air".to_owned(),
             Self::Solid(Rock::Earth) => "Earth".to_owned(),
-            Self::Solid(Rock::Stone) => "Solid stone".to_owned(),
-            Self::Solid(Rock::Basalt) => "Basalt".to_owned(),
+            Self::Solid(Rock::Limestone) => "Limestone".to_owned(),
+            Self::Solid(Rock::Gneiss) => "Gneiss".to_owned(),
+            Self::Solid(Rock::Granite) => "Granite".to_owned(),
             Self::Solid(Rock::Ore(ore, grade)) => Terrain::Deposit(ore, grade).name(),
             Self::Floor(terrain) => terrain.name(),
             Self::Ramp(_) => "Ramp".to_owned(),

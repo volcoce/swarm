@@ -144,6 +144,18 @@ fn far_bank(world: &World, cell: Cell, way: Direction) -> Option<Cell> {
     None
 }
 
+/// Whether a line of water runs across a river rather than along its bank.
+fn crosses(world: &World, cell: Cell, way: Direction, bank: Cell) -> bool {
+    let width = cell.0.abs_diff(bank.0).max(cell.1.abs_diff(bank.1));
+    let half = i16::try_from(width).unwrap_or(0).div_euclid(2);
+    let middle = cell.offset((way.0.saturating_mul(half), way.1.saturating_mul(half)), 0);
+    let side = (way.1, way.0);
+    width < 4
+        || [side, back(side)]
+            .iter()
+            .all(|side| world.block(middle.offset(*side, 0)) == Some(Block::Floor(Terrain::Water)))
+}
+
 /// Adds ramps to slopes and fords to rivers. Some are scattered at random, and the others
 /// go wherever two places would stay apart.
 pub fn join_surface(world: &mut World, zones: &mut Zones) {
@@ -184,7 +196,7 @@ pub fn join_surface(world: &mut World, zones: &mut Zones) {
         }
         for (cell, way, bank) in &waters {
             let wanted = if scattered {
-                chance(cell.0, cell.1, 14, seed) < 0.015
+                chance(cell.0, cell.1, 14, seed) < 0.015 && crosses(world, *cell, *way, *bank)
             } else {
                 !zones.joined(*cell, *bank)
             };

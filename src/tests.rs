@@ -35,7 +35,7 @@ fn sample() -> World {
             let hill = (-17..=-13).contains(&x) && (-11..=-7).contains(&y);
             let ground = if hill { 2 } else { 0 };
             for z in BOTTOM..ground {
-                world.set(Cell(x, y, z), Block::Solid(Rock::Stone));
+                world.set(Cell(x, y, z), Block::Solid(Rock::Limestone));
             }
             world.set(Cell(x, y, ground), Block::Floor(Terrain::Ground));
             if (-3..=3).contains(&x) && (9..=15).contains(&y) {
@@ -82,8 +82,9 @@ fn print_of(world: &World) -> u64 {
             None => 0,
             Some(Block::Air) => 1,
             Some(Block::Solid(Rock::Earth)) => 2,
-            Some(Block::Solid(Rock::Stone)) => 3,
-            Some(Block::Solid(Rock::Basalt)) => 4,
+            Some(Block::Solid(Rock::Limestone)) => 3,
+            Some(Block::Solid(Rock::Gneiss)) => 4,
+            Some(Block::Solid(Rock::Granite)) => 11,
             Some(Block::Solid(Rock::Ore(..))) => 5,
             Some(Block::Ramp(_)) => 6,
             Some(Block::Floor(Terrain::Water)) => 7,
@@ -113,7 +114,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().iter().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 3_901_235_276_453_838_655);
+    assert_eq!(print_of(&again), 4_360_831_065_996_324_242);
 }
 
 #[test]
@@ -203,32 +204,33 @@ fn almost_everything_can_be_reached_on_foot() {
 
 /// Everything missing around the start of a map.
 fn missing(world: &World) -> Vec<String> {
-    let near: Vec<_> = reach(world).into_iter().filter(|(_, n)| *n <= 32).collect();
-    let mut missing = Vec::new();
-    let mut need = |name: &str, found: bool| {
-        if !found {
-            missing.push(format!("seed {}: no {name}", world.seed));
-        }
-    };
-    for ore in [Ore::Iron, Ore::Copper, Ore::Coal] {
-        let found = near.iter().any(|(c, _)| {
-            matches!(world.block(*c), Some(Block::Floor(Terrain::Deposit(o, _))) if o == ore)
-        });
-        need(&format!("{ore:?}"), found);
-    }
-    for kind in [Terrain::Pine, Terrain::Boulder, Terrain::Water] {
-        let found = near.iter().any(|(c, _)| {
+    let steps = reach(world);
+    let within = |limit: u32| steps.iter().filter(move |(_, n)| **n <= limit);
+    let beside = |limit, kind: Block| {
+        within(limit).any(|(c, _)| {
             SIDES
                 .iter()
-                .any(|way| world.block(c.offset(*way, 0)) == Some(Block::Floor(kind)))
+                .any(|way| world.block(c.offset(*way, 0)) == Some(kind))
+        })
+    };
+    let mut found = Vec::new();
+    for ore in [Ore::Iron, Ore::Copper, Ore::Coal] {
+        let seen = within(50).any(|(c, _)| {
+            matches!(world.block(*c), Some(Block::Floor(Terrain::Deposit(o, _))) if o == ore)
         });
-        need(&format!("{kind:?}"), found);
+        found.push((format!("{ore:?}"), seen));
     }
-    let berries = |(c, _): &(Cell, u32)| world.block(*c) == Some(Block::Floor(Terrain::Berries));
-    need("berries", near.iter().any(berries));
-    need("cave", near.iter().any(|(c, _)| c.2 < 0));
-    need("open start", world.neighbors(world.start).count() == 8);
-    missing
+    for kind in [Terrain::Pine, Terrain::Water, Terrain::Berries] {
+        found.push((format!("{kind:?}"), beside(32, Block::Floor(kind))));
+    }
+    found.push(("cave".to_owned(), within(32).any(|(c, _)| c.2 < 0)));
+    let free = world.neighbors(world.start).count() == 8;
+    found.push(("open start".to_owned(), free));
+    found
+        .into_iter()
+        .filter(|(_, seen)| !seen)
+        .map(|(name, _)| format!("seed {}: no {name}", world.seed))
+        .collect()
 }
 
 #[test]
@@ -261,41 +263,113 @@ fn the_essentials_are_close_to_the_start_of_many_maps() {
 fn deposits_get_richer_away_from_the_start() {
     for world in worlds() {
         let (mut near, mut far) = ((0_usize, 0_usize), (0_usize, 0_usize));
-        for cell in cells().filter(|c| c.2 >= 0) {
-            let Some(Block::Floor(Terrain::Deposit(_, grade))) = world.block(cell) else {
+        for cell in cells() {
+            let Some(Block::Solid(Rock::Ore(_, grade))) = world.block(cell) else {
                 continue;
             };
             let away = cell
                 .0
                 .abs_diff(world.start.0)
                 .max(cell.1.abs_diff(world.start.1));
-            let count = if away < 60 { &mut near } else { &mut far };
+            let count = if away < 80 { &mut near } else { &mut far };
             count.0 = count.0.saturating_add(usize::from(grade == Grade::Rich));
             count.1 = count.1.saturating_add(1);
         }
-        assert_eq!(near.0, 0, "seed {}", world.seed);
-        assert!(share(far.0, far.1) > 0.15, "seed {}", world.seed);
+        let (near, far) = (share(near.0, near.1), share(far.0, far.1));
+        assert!(
+            far > 0.15 && near < far * 0.5,
+            "seed {}: {near} {far}",
+            world.seed
+        );
     }
 }
 
 #[test]
-fn each_ore_keeps_to_its_depth() {
+fn ore_never_lies_on_the_surface() {
+    for world in worlds() {
+        for cell in cells() {
+            if matches!(world.block(cell), Some(Block::Floor(Terrain::Deposit(..)))) {
+                assert!(cell.2 < 0 && !world.outdoors(cell), "seed {}", world.seed);
+            }
+        }
+    }
+}
+
+#[test]
+fn marshes_are_low_and_flat_and_next_to_water() {
+    for world in worlds() {
+        for (cell, _) in cells()
+            .filter(|c| c.2 == 0 && world.region(c.0, c.1) == Some(Region::Marsh))
+            .filter_map(|c| world.top(c.0, c.1, TOP))
+        {
+            // Only a tunnel mouth may lie below.
+            assert!(cell.2 <= 0, "seed {}: {cell:?}", world.seed);
+            let around = |reach: i16| {
+                (-reach..=reach).flat_map(move |dy| {
+                    (-reach..=reach)
+                        .map(move |dx| (cell.0.saturating_add(dx), cell.1.saturating_add(dy)))
+                })
+            };
+            assert!(
+                around(2)
+                    .filter_map(|(x, y)| world.top(x, y, TOP))
+                    .all(|(c, _)| c.2 <= 0)
+            );
+            assert!(around(14).any(|(x, y)| {
+                let block = world.block(Cell(x, y, 0));
+                matches!(block, Some(Block::Floor(Terrain::Water | Terrain::Ford)))
+            }));
+        }
+    }
+}
+
+#[test]
+fn coal_is_shallow_and_gold_is_deep() {
     for world in worlds() {
         let mut found: HashMap<Ore, HashSet<i16>> = HashMap::new();
-        for cell in cells().filter(|c| c.2 < 0) {
-            if let Some(Block::Solid(Rock::Ore(ore, _)) | Block::Floor(Terrain::Deposit(ore, _))) =
-                world.block(cell)
-            {
+        for cell in cells() {
+            if let Some(Block::Solid(Rock::Ore(ore, _))) = world.block(cell) {
                 found.entry(ore).or_default().insert(cell.2);
             }
         }
         let levels = |ore| found.get(&ore).cloned().unwrap_or_default();
-        // Veins may reach one level above their own.
-        assert!(levels(Ore::Coal).iter().all(|z| *z >= -4));
-        assert!(levels(Ore::Copper).iter().all(|z| *z >= -5));
-        assert!(levels(Ore::Gold).iter().all(|z| *z <= -5));
-        assert!(levels(Ore::Iron).contains(&BOTTOM));
+        assert!(levels(Ore::Coal).iter().all(|z| *z >= -5));
+        assert!(levels(Ore::Gold).iter().all(|z| *z <= -3));
         assert_eq!(found.len(), 4);
+    }
+}
+
+#[test]
+fn rivers_come_down_from_the_mountains() {
+    let around = || (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)));
+    for world in worlds() {
+        let wet = |x, y| {
+            world
+                .top(x, y, TOP)
+                .filter(|(_, b)| matches!(b, Block::Floor(Terrain::Water | Terrain::Ford)))
+        };
+        let mut seen = HashSet::new();
+        for y in LOW..=HIGH {
+            for x in LOW..=HIGH {
+                if wet(x, y).is_none() || !seen.insert((x, y)) {
+                    continue;
+                }
+                let (mut highest, mut pool) = (0, true);
+                let mut frontier = vec![(x, y)];
+                while let Some((u, v)) = frontier.pop() {
+                    highest = wet(u, v).map_or(highest, |(c, _)| highest.max(c.2));
+                    pool &= world.region(u, v) == Some(Region::Marsh);
+                    for (dx, dy) in around() {
+                        let next = (u.saturating_add(dx), v.saturating_add(dy));
+                        if wet(next.0, next.1).is_some() && seen.insert(next) {
+                            frontier.push(next);
+                        }
+                    }
+                }
+                // Only the pools of a marsh have no spring.
+                assert!(pool || highest >= 3, "seed {}: {x}, {y}", world.seed);
+            }
+        }
     }
 }
 
@@ -306,7 +380,7 @@ fn every_map_has_all_regions_and_heights() {
             let count = cells()
                 .filter(|c| c.2 == 0 && world.region(c.0, c.1) == Some(region))
                 .count();
-            assert!(count > 2_000, "seed {}: {region:?} {count}", world.seed);
+            assert!(count > 1_500, "seed {}: {region:?} {count}", world.seed);
         }
         let top = |z| cells().any(|c| c.2 == z && world.outdoors(c));
         assert!((0..=TOP).all(top), "seed {}", world.seed);
@@ -377,7 +451,7 @@ fn the_mouse_finds_tiles_on_the_viewed_level() {
     // The hill is a wall at ground level and a floor from its summit.
     assert_eq!(
         cell_at(&world, 0, (-15.0, -9.5), |_, _| true),
-        Some((Cell(-15, -9, 0), Block::Solid(Rock::Stone)))
+        Some((Cell(-15, -9, 0), Block::Solid(Rock::Limestone)))
     );
     assert_eq!(pick(TOP, -15.0, -10.0), Some(Cell(-15, -9, 2)));
 }
@@ -414,7 +488,7 @@ fn open_ground_has_eight_neighbors() {
 #[test]
 fn diagonals_never_cut_corners_and_slide_along_walls() {
     let mut world = sample();
-    world.set(Cell(1, 0, 0), Block::Solid(Rock::Stone));
+    world.set(Cell(1, 0, 0), Block::Solid(Rock::Limestone));
     assert_eq!(world.step(HOME, (1, 1)), None);
     let mut p = Player::default();
     p.tick(&world, 0.1, None, Some((1, 1)));
@@ -482,7 +556,7 @@ fn high_ground_turns_transparent_only_where_it_hides_the_player() {
 #[test]
 fn the_mouse_reaches_through_transparent_ground() {
     let mut world = sample();
-    world.set(Cell(0, 1, 0), Block::Solid(Rock::Stone));
+    world.set(Cell(0, 1, 0), Block::Solid(Rock::Limestone));
     world.set(Cell(0, 1, 1), Block::Floor(Terrain::Ground));
     let point = (0.0, 0.2);
     let wall = cell_at(&world, TOP, point, |_, _| true).map(|(cell, _)| cell);
