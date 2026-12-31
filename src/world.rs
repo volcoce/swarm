@@ -149,6 +149,12 @@ impl World {
         })
     }
 
+    /// Whether nothing but air stands above a cell.
+    pub fn outdoors(&self, cell: Cell) -> bool {
+        self.top(cell.0, cell.1, TOP)
+            .is_some_and(|(top, _)| top == cell)
+    }
+
     /// The height on which somebody in this cell stands.
     pub fn footing(&self, cell: Cell) -> f32 {
         let half = matches!(self.block(cell), Some(Block::Ramp(_)));

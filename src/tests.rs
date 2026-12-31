@@ -1,7 +1,7 @@
 use crate::{
     direction,
     player::Player,
-    view::cell_at,
+    view::{cell_at, veil},
     world::{BOTTOM, Block, Cell, EDGE, TOP, Terrain, World},
 };
 use macroquad::prelude::KeyCode;
@@ -239,7 +239,7 @@ fn cannot_walk_into_trees_water_or_rock() {
 #[test]
 fn the_mouse_finds_tiles_on_the_viewed_level() {
     let world = World::new(263);
-    let pick = |level, x, y| cell_at(&world, level, x, y).map(|(cell, _)| cell);
+    let pick = |level, x, y| cell_at(&world, level, (x, y), |_, _| true).map(|(cell, _)| cell);
     assert_eq!(pick(0, 3.2, 0.3), Some(Cell(3, 0, 0)));
     // The pit shows the cave floor from above, half a tile lower on screen.
     assert_eq!(pick(0, 1.0, 9.5), Some(Cell(1, 9, -1)));
@@ -248,8 +248,50 @@ fn the_mouse_finds_tiles_on_the_viewed_level() {
     assert_eq!(pick(-1, 0.0, 13.5), Some(Cell(0, 13, -1)));
     // The hill is a wall at ground level and a floor from its summit.
     assert_eq!(
-        cell_at(&world, 0, -15.0, -9.5),
+        cell_at(&world, 0, (-15.0, -9.5), |_, _| true),
         Some((Cell(-15, -9, 0), Block::Solid))
     );
     assert_eq!(pick(TOP, -15.0, -11.0), Some(Cell(-15, -9, TOP)));
+}
+
+#[test]
+fn only_a_roof_ends_the_outdoors() {
+    let world = World::new(263);
+    // The start, the open pit and the summit are outdoors, unlike the cave.
+    for cell in [HOME, Cell(1, 9, -1), Cell(-15, -9, TOP)] {
+        assert!(world.open(cell) && world.outdoors(cell), "{cell:?}");
+    }
+    for cell in [Cell(0, 13, -1), Cell(-14, 10, -3)] {
+        assert!(world.open(cell) && !world.outdoors(cell), "{cell:?}");
+    }
+}
+
+#[test]
+fn high_ground_turns_transparent_only_where_it_hides_the_player() {
+    let grass = Block::Floor(Terrain::Grass);
+    let position = (0.0, 0.0, 0.0);
+    assert!(veil(Cell(0, 1, 1), grass, position) < 0.5);
+    assert!(veil(Cell(0, 2, 4), grass, position) < 0.5);
+    for (cell, reason) in [
+        (Cell(0, 1, 0), "same height"),
+        (Cell(0, -1, 4), "behind the player"),
+        (Cell(3, 1, 4), "aside"),
+        (Cell(0, 5, 4), "too far to hide them"),
+    ] {
+        assert!(veil(cell, grass, position) >= 1.0, "{reason}");
+    }
+}
+
+#[test]
+fn the_mouse_reaches_through_transparent_ground() {
+    let mut world = World::new(263);
+    world.set(Cell(0, 1, 0), Block::Solid);
+    world.set(Cell(0, 1, 1), Block::Floor(Terrain::Grass));
+    let point = (0.0, 0.2);
+    let wall = cell_at(&world, TOP, point, |_, _| true).map(|(cell, _)| cell);
+    assert_eq!(wall, Some(Cell(0, 1, 1)));
+    let through = cell_at(&world, TOP, point, |cell, block| {
+        veil(cell, block, (0.0, 0.0, 0.0)) > 0.65
+    });
+    assert_eq!(through.map(|(cell, _)| cell), Some(HOME));
 }

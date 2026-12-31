@@ -80,7 +80,7 @@ async fn main() {
             let held = direction(is_key_down);
             let pressed = direction(is_key_pressed).map(|d| held.unwrap_or(d));
             if is_mouse_button_pressed(MouseButton::Left) {
-                if let Some((cell, _)) = view.pick(&world, mouse) {
+                if let Some((cell, _)) = view.pick(&world, &player, mouse) {
                     if player.go_to(&world, cell) {
                         view.follow = true;
                     } else {

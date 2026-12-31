@@ -8,7 +8,9 @@ At 1280 × 800 logical pixels the starting view spans about 40 columns. The clea
 
 The start is on level 0. Hills rise up to level +4, and a pit south of the start leads to connected caves on levels −1 to −3. Every cell of every level holds air, solid rock, a floor or a ramp, so a cave can lie under walkable ground. Ramps are the only way to change level. Their arrows point uphill.
 
-One level is shown at a time, from above at a slight tilt. Solid ground at the viewed level appears as a dark cut that hides what is above it. Lower levels stay visible through open air and look dimmer with depth. The list on the right lights the viewed level and puts a dot next to the player's.
+The map is seen from above at a slight tilt. Outdoors the whole landscape shows, hills included, and high ground turns transparent where it hides the player. Under a roof the ground is cut at the player's level, so that the cave is visible.
+
+`R` and `F` cut the ground at a chosen level. Solid ground there appears as a dark cut that hides what is above it. Lower levels stay visible through open air and look much dimmer with depth. The list on the right lights the viewed level and puts a dot next to the player's.
 
 ## Run
 
@@ -22,7 +24,7 @@ On Apple Silicon, run `bash build-mac.command` to create the app and reveal it i
 | --- | --- |
 | Arrow keys | Tap for one step or hold to walk. Combine horizontal and vertical keys for diagonals. Walk toward a ramp's arrows to climb. |
 | Left click | Walk to a tile along a shortest accessible path, on any level. An arrow takes over after the current step. |
-| R / F, or Page Up / Page Down | View one level up / down. Walking or Space returns to the player's level. |
+| R / F, or Page Up / Page Down | Cut the view one level up / down. Walking or Space returns to the player's view. |
 | Right drag | Pan |
 | Scroll or + / − | Zoom |
 | 0 / Space | Restore initial zoom / follow the player |
