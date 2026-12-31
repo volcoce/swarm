@@ -150,19 +150,16 @@ impl View {
         draw_rectangle(14.0 * d, 14.0 * d, 242.0 * d, 43.0 * d, INK);
         label("SWARM", 27.0, 41.0, GOLD);
         label(
-            &format!("Carte {seed:04}   {:.0} %", self.zoom * 100.0),
+            &format!("Map {seed:04}   {:.0} %", self.zoom * 100.0),
             105.0,
             41.0,
             WHITE,
         );
-        draw_rectangle(14.0 * d, (bottom - 41.0) * d, 315.0 * d, 41.0 * d, INK);
+        draw_rectangle(14.0 * d, (bottom - 41.0) * d, 360.0 * d, 41.0 * d, INK);
         let Cell(col, row) = player.cell;
         let terrain = hover.map_or("", |t| t.kind.name());
         label(
-            &format!(
-                "{col}, {row}    ·    {} pas    ·    {terrain}",
-                player.steps
-            ),
+            &format!("{col}, {row}  ·  {} steps  ·  {terrain}", player.steps),
             26.0,
             bottom - 14.0,
             WHITE,
@@ -170,15 +167,10 @@ impl View {
         if screen_width() / d > 680.0 {
             let x = screen_width() / d - 303.0;
             draw_rectangle(x * d, 14.0 * d, 289.0 * d, 43.0 * d, INK);
-            label(
-                "Flèches ou clic    ·    H  Commandes",
-                x + 12.0,
-                41.0,
-                WHITE,
-            );
+            label("Arrows or click  ·  H Controls", x + 12.0, 41.0, WHITE);
         }
         if self.blocked > 0.0 {
-            label("Passage bloqué", 28.0, bottom - 54.0, INK);
+            label("Path blocked", 28.0, bottom - 54.0, INK);
         }
         if self.help {
             let x = (screen_width() / d).mul_add(0.5, -174.0);
@@ -186,15 +178,15 @@ impl View {
             draw_rectangle(x * d, y * d, 348.0 * d, 312.0 * d, INK);
             let mut line = y + 32.0;
             for text in [
-                "COMMANDES    ·    H pour fermer",
-                "Flèches    Marcher ou maintenir",
-                "Deux flèches    Diagonale",
-                "Clic gauche    Choisir un chemin",
-                "Clic droit maintenu    Déplacer la vue",
-                "Molette ou + / -    Zoom",
-                "0    Zoom initial     Espace    Recentrer",
-                "G    Grille     Échap    Arrêter",
-                "N    Nouvelle carte et remise à zéro",
+                "CONTROLS    ·    H to close",
+                "Arrows    Tap to step or hold to walk",
+                "Two arrows    Diagonal",
+                "Left click    Choose a path",
+                "Right drag    Pan the view",
+                "Scroll or + / -    Zoom",
+                "0    Reset zoom     Space    Recenter",
+                "G    Grid     Esc    Stop",
+                "N    New map and reset",
             ] {
                 label(text, x + 17.0, line, WHITE);
                 line += 32.0;

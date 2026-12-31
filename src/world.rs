@@ -45,14 +45,14 @@ pub enum Terrain {
 impl Terrain {
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Grass => "Prairie",
-            Self::Pine => "Forêt",
-            Self::Rock => "Roche",
-            Self::River => "Rivière",
-            Self::Bridge => "Pont",
-            Self::Iron => "Fer",
-            Self::Copper => "Cuivre",
-            Self::Coal => "Charbon",
+            Self::Grass => "Grassland",
+            Self::Pine => "Forest",
+            Self::Rock => "Rock",
+            Self::River => "River",
+            Self::Bridge => "Bridge",
+            Self::Iron => "Iron",
+            Self::Copper => "Copper",
+            Self::Coal => "Coal",
         }
     }
 
