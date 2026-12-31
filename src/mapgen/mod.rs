@@ -17,7 +17,7 @@ pub use planet::{HALF, LIMIT, Planet, Tile};
 
 use crate::world::{BOTTOM, Block, Cell, Province, Region, Rock, Terrain, World};
 use links::Zones;
-use noise::{chance, rough};
+use noise::{chance, rough, smooth};
 use relief::Relief;
 
 pub fn fill(world: &mut World, planet: &Planet) {
@@ -41,14 +41,20 @@ fn raise(world: &mut World, relief: &Relief) {
         let province = relief.province.get(x, y).unwrap_or(Province::Basin);
         world.set_province(x, y, province);
         let (soil, ground) = match region {
-            Region::Rocky | Region::Snow | Region::Sea | Region::Shallows | Region::Ice => {
-                (0, Rock::Earth)
-            }
+            Region::Rocky
+            | Region::Snow
+            | Region::Glacier
+            | Region::Sea
+            | Region::Shallows
+            | Region::Ice => (0, Rock::Earth),
             Region::Marsh | Region::Jungle => (2, Rock::Earth),
             Region::Desert | Region::Beach => (2, Rock::Sand),
-            Region::Meadow | Region::Forest | Region::Taiga | Region::Tundra | Region::Savanna => {
-                (1, Rock::Earth)
-            }
+            Region::Steppe
+            | Region::Meadow
+            | Region::Forest
+            | Region::Taiga
+            | Region::Tundra
+            | Region::Savanna => (1, Rock::Earth),
         };
         for z in BOTTOM..level {
             let rock = if z >= level.saturating_sub(soil) {
@@ -87,8 +93,10 @@ fn growth(x: i16, y: i16, region: Region, water: f32, seed: u16) -> Terrain {
             0.0,
         ),
         Region::Desert => (grove.mul_add(0.03, 0.01).clamp(0.0, 0.04), 0.008, 0.0, 0.0),
+        Region::Steppe => (0.004, 0.006, 0.004, 0.0),
         Region::Tundra => (0.004, 0.02, 0.005, 0.0),
         Region::Rocky => (0.025, grove.mul_add(0.12, 0.05).clamp(0.01, 0.13), 0.0, 0.0),
+        Region::Glacier => (0.0, 0.004, 0.0, 0.0),
         Region::Snow => (0.0, 0.03, 0.0, 0.0),
         Region::Beach => (0.0, 0.006, 0.0, 0.0),
         Region::Sea | Region::Shallows | Region::Ice => (0.0, 0.0, 0.0, 0.0),
@@ -103,10 +111,17 @@ fn growth(x: i16, y: i16, region: Region, water: f32, seed: u16) -> Terrain {
             },
         ),
     };
+    // Some of the woods are pines.
+    let pines = smooth(f32::from(x), f32::from(y), 24.0, 63, seed) > 0.32;
+    let tree = if region == Region::Forest && pines {
+        Terrain::Pine
+    } else {
+        region.tree()
+    };
     let pick = chance(x, y, 10, seed);
     let mut limit = 0.0;
     for (share, kind) in [
-        (trees, region.tree()),
+        (trees, tree),
         (boulders, Terrain::Boulder),
         (berries, Terrain::Berries),
         (reeds, Terrain::Reeds),

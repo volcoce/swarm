@@ -1,6 +1,6 @@
 use crate::{
     direction,
-    mapgen::{LIMIT, Planet, Tile, columns},
+    mapgen::{LIMIT, Planet, Tile, columns, cooled},
     player::Player,
     view::{cell_at, veil},
     world::{
@@ -133,6 +133,7 @@ fn print_of(world: &World) -> u64 {
             Some(Block::Floor(Terrain::Acacia)) => 17,
             Some(Block::Floor(Terrain::Cactus)) => 18,
             Some(Block::Floor(Terrain::Ice)) => 19,
+            Some(Block::Floor(Terrain::Oak)) => 20,
             Some(Block::Floor(_)) => 10,
         };
         (sum ^ kind).wrapping_mul(0x0100_0000_01b3)
@@ -158,7 +159,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 17_379_215_665_631_772_765);
+    assert_eq!(print_of(&again), 12_017_325_673_305_559_251);
 }
 
 #[test]
@@ -281,9 +282,12 @@ fn missing(world: &World) -> Vec<String> {
         });
         found.push((format!("{ore:?}"), seen));
     }
-    for kind in [Terrain::Pine, Terrain::Water, Terrain::Berries] {
+    for kind in [Terrain::Water, Terrain::Berries] {
         found.push((format!("{kind:?}"), beside(32, Block::Floor(kind))));
     }
+    let trees = [Terrain::Oak, Terrain::Pine, Terrain::Palm, Terrain::Acacia];
+    let tree = trees.iter().any(|kind| beside(32, Block::Floor(*kind)));
+    found.push(("tree".to_owned(), tree));
     found.push(("cave".to_owned(), within(32).any(|(c, _)| c.2 < 0)));
     let free = world.neighbors(world.start).count() == 8;
     found.push(("open start".to_owned(), free));
@@ -481,10 +485,44 @@ fn the_sea_freezes_only_near_the_poles() {
 }
 
 #[test]
+fn ice_covers_only_land_whose_summers_are_cold() {
+    for planet in planets() {
+        for (x, y) in columns() {
+            let summer = |tile: Tile| {
+                let warmth = planet.warmth.get(x, y).unwrap_or(0.0);
+                cooled(warmth, tile.height) + planet.season.get(x, y).unwrap_or(0.0)
+            };
+            match planet.tile(x, y).map(|t| (t.region, summer(t))) {
+                Some((Region::Glacier, summer)) => assert!(summer < 3.0 && y.abs() > 60),
+                Some((Region::Forest | Region::Taiga, summer)) => assert!(summer > 3.0),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn less_rain_reaches_the_rivers_of_hot_and_dry_land() {
+    for planet in planets() {
+        let share = |region| {
+            let mut sum = (0.0_f32, 0.0_f32);
+            for (x, y) in columns() {
+                if planet.tile(x, y).is_some_and(|t| t.region == region) {
+                    sum.0 += planet.runoff.get(x, y).unwrap_or(0.0);
+                    sum.1 += planet.rain.get(x, y).unwrap_or(0.0);
+                }
+            }
+            sum.0 / sum.1
+        };
+        assert!(share(Region::Desert) + 0.2 < share(Region::Forest));
+    }
+}
+
+#[test]
 fn seasons_are_strong_far_from_the_sea_and_the_equator() {
     for planet in planets() {
         for (x, y) in columns().filter(|(x, y)| planet.sea.get(*x, *y) == Some(false)) {
-            let season = planet.season((x, y));
+            let season = planet.season.get(x, y).unwrap_or(-1.0);
             assert!((0.0..=30.0).contains(&season));
             assert!(y.abs() > 20 || season < 3.0);
         }
@@ -507,7 +545,12 @@ fn an_area_looks_like_its_place_on_the_planet() {
             ),
             (
                 "mild",
-                count(&|r| matches!(r, Region::Meadow | Region::Forest | Region::Marsh)),
+                count(&|r| {
+                    matches!(
+                        r,
+                        Region::Meadow | Region::Forest | Region::Marsh | Region::Steppe
+                    )
+                }),
             ),
         ] {
             let gap = (far - near).abs();

@@ -173,7 +173,7 @@ impl Picker {
     fn arrows(&self, planet: &Planet, (left, top): (f32, f32), tile: f32) {
         let d = dpi();
         for (x, y) in columns().filter(|(x, y)| {
-            x.abs() < 240
+            x.abs().max(y.abs()) < 240
                 && x.rem_euclid(ARROWS) == ARROWS.div_euclid(2)
                 && y.rem_euclid(ARROWS) == ARROWS.div_euclid(2)
         }) {
@@ -271,7 +271,7 @@ fn facts(planet: &Planet, spot: (i16, i16)) -> Vec<String> {
     }
     lines.push(String::new());
     let (warmth, rain) = planet.weather(spot);
-    let season = planet.season(spot);
+    let season = planet.season.get(spot.0, spot.1).unwrap_or(0.0);
     // Adding zero turns -0 into 0.
     let degrees = |warmth: f32| warmth.round() + 0.0;
     lines.push(format!(

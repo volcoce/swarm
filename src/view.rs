@@ -649,12 +649,24 @@ fn level_name(level: i16) -> String {
     }
 }
 
-fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color) {
+fn tree(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color) {
     let (x, y) = (at.x, at.y);
     let block = |u: f32, v: f32, w: f32, h: f32, c| {
         draw_rectangle(u.mul_add(s, x), v.mul_add(s, y), w * s, h * s, color(c));
     };
     match kind {
+        Terrain::Oak => {
+            block(-0.06, -0.05, 0.13, 0.36, 0x6f_50_38);
+            for (u, v, r, c) in [
+                (-0.18_f32, -0.22_f32, 0.2_f32, 0x3f_7a_3a),
+                (0.19, -0.2, 0.2, 0x35_6b_34),
+                (0.0, -0.4, 0.23, 0x57_94_45),
+                (0.02, -0.16, 0.18, 0x49_86_3f),
+            ] {
+                let r = f32::from(shade).mul_add(0.000_2, r);
+                draw_circle(u.mul_add(s, x), v.mul_add(s, y), r * s, color(c));
+            }
+        }
         Terrain::Pine => {
             let height = 0.7 + f32::from(shade) / 1100.0;
             block(-0.06, 0.0, 0.13, 0.3, 0x76_51_3a);
@@ -701,6 +713,16 @@ fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) ->
             block(0.18, -0.28, 0.1, 0.24, 0x3b_74_45);
             block(0.06, -0.1, 0.22, 0.09, 0x3b_74_45);
         }
+        _ => {}
+    }
+}
+
+fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color) {
+    let (x, y) = (at.x, at.y);
+    let block = |u: f32, v: f32, w: f32, h: f32, c| {
+        draw_rectangle(u.mul_add(s, x), v.mul_add(s, y), w * s, h * s, color(c));
+    };
+    match kind {
         Terrain::Water => block(-0.18, -0.05, 0.37, 0.05, 0x77_c8_cb),
         Terrain::Ford => {
             for (u, v, w) in [
@@ -748,6 +770,9 @@ fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) ->
             block(0.0, 0.08, 0.3, 0.12, 0x9c_5f_47);
         }
         Terrain::Boulder => nuggets(0xa2_ab_a3, Grade::Rich, at, s, color),
+        Terrain::Oak | Terrain::Pine | Terrain::Palm | Terrain::Acacia | Terrain::Cactus => {
+            tree(kind, shade, at, s, color);
+        }
         Terrain::Deposit(ore, grade) => nuggets(ore_color(ore), grade, at, s, color),
     }
 }
@@ -832,6 +857,8 @@ pub const fn region_color(region: Region, province: Province, shade: u8) -> u32 
         Region::Snow => [0xe2_e8_ec, 0xea_ef_f2, 0xdb_e3_e8],
         Region::Marsh => [0x7a_84_56, 0x72_7c_52, 0x80_89_59],
         Region::Taiga => [0x6d_8f_72, 0x74_96_78, 0x68_8a_6d],
+        Region::Glacier => [0xe4_f0_f7, 0xec_f5_fa, 0xda_e9_f2],
+        Region::Steppe => [0xbd_c0_86, 0xc4_c7_8d, 0xb6_b9_7f],
         Region::Tundra => [0xa8_ab_8c, 0xb0_b3_94, 0xa1_a3_86],
         Region::Savanna => [0xc4_b9_62, 0xcb_c0_69, 0xbd_b1_5d],
         Region::Desert => [0xe0_c8_8a, 0xe6_cf_92, 0xda_c1_83],

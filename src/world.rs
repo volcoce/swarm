@@ -90,6 +90,10 @@ pub enum Region {
     /// Cold woods.
     Taiga,
     Tundra,
+    /// Land under ice all year.
+    Glacier,
+    /// Dry grass where winters are cold.
+    Steppe,
     Savanna,
     Desert,
     Jungle,
@@ -101,7 +105,7 @@ pub enum Region {
 }
 
 impl Region {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::Meadow,
         Self::Forest,
         Self::Rocky,
@@ -109,6 +113,8 @@ impl Region {
         Self::Marsh,
         Self::Taiga,
         Self::Tundra,
+        Self::Glacier,
+        Self::Steppe,
         Self::Savanna,
         Self::Desert,
         Self::Jungle,
@@ -121,6 +127,7 @@ impl Region {
     /// The tree that grows there.
     pub const fn tree(self) -> Terrain {
         match self {
+            Self::Forest | Self::Meadow | Self::Marsh => Terrain::Oak,
             Self::Jungle | Self::Beach => Terrain::Palm,
             Self::Savanna => Terrain::Acacia,
             Self::Desert => Terrain::Cactus,
@@ -137,6 +144,8 @@ impl Region {
             Self::Marsh => "Marsh",
             Self::Taiga => "Taiga",
             Self::Tundra => "Tundra",
+            Self::Glacier => "Ice cap",
+            Self::Steppe => "Steppe",
             Self::Savanna => "Savanna",
             Self::Desert => "Desert",
             Self::Jungle => "Jungle",
@@ -193,6 +202,7 @@ pub enum Terrain {
     Ground,
     /// The floor of a cave.
     Stone,
+    Oak,
     Pine,
     Palm,
     Acacia,
@@ -214,6 +224,7 @@ impl Terrain {
         match self {
             Self::Ground => "Open ground",
             Self::Stone => "Stone floor",
+            Self::Oak => "Oak",
             Self::Pine => "Pine",
             Self::Palm => "Palm",
             Self::Acacia => "Acacia",
@@ -235,7 +246,10 @@ impl Terrain {
     }
 
     pub const fn tree(self) -> bool {
-        matches!(self, Self::Pine | Self::Palm | Self::Acacia | Self::Cactus)
+        matches!(
+            self,
+            Self::Oak | Self::Pine | Self::Palm | Self::Acacia | Self::Cactus
+        )
     }
 }
 

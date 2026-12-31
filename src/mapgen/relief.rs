@@ -410,6 +410,7 @@ fn regions(relief: &Relief, height: &Grid<f32>, given: &Given, area: &Area) -> G
             beach: level == 0 && coast.get(x, y).is_some_and(|c| c.far <= sand),
             soaked: low && drainage(u, v, seed) + blur < 50.0,
             warmth: blur.mul_add(0.3, area.read(&area.planet.warmth, x, y)),
+            season: area.read(&area.planet.season, x, y),
             moisture: close.mul_add(14.0, area.read(&area.planet.rain, x, y) + clouds + blur),
         }
         .region()
@@ -442,7 +443,7 @@ pub fn shape(planet: &Planet, spot: (i16, i16)) -> Relief {
             || given.lake.get(x, y) == Some(true)
             || given.course.get(x, y).flatten().is_some()
     });
-    let rain = Grid::from_fn(|x, y| area.read(&planet.rain, x, y));
+    let rain = Grid::from_fn(|x, y| area.read(&planet.runoff, x, y));
     let height = std::mem::replace(&mut given.height, Grid::new(0.0));
     let height = water::erode(height, &rain, &still);
     // Small bumps make the streams wind instead of running straight down even slopes.

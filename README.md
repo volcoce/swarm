@@ -6,15 +6,15 @@ At 1280 × 800 logical pixels the starting view spans about 40 columns, and `Tab
 
 ## Planet
 
-A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same area, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 90,66` to play in one place directly.
+A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same area, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 162,-132` to play in one place directly.
 
 The planet is a map of 512 × 512 tiles. One of its tiles stands for 32 × 32 columns of an area, so an area covers 16 × 16 tiles. The generator follows the order that Dwarf Fortress uses:
 
 - **Plates:** 49 plates carry the continents and the sea, each with its own movement. Where two meet, a long mountain range or a row of islands folds up. Where they part, a valley sinks. Hot spots pour out lava on land and leave rows of volcanic islands in the sea. Ranges that stopped growing long ago are worn down to round hills. Sets of plates that would leave a planet without one of these are drawn again. The sea surrounds the land.
 - **Water:** rivers start at mountain springs, wear the land down several times and run downhill to the sea, through lakes.
-- **Climate:** it is hot at the equator, in the middle of the map, and cold at the poles and with height. The wind comes from the east or the west depending on the latitude. It fills with rain over the sea, loses it where the ground rises and leaves the far side of the mountains dry.
+- **Climate:** it is hot at the equator, in the middle of the map, and cold at the poles and with height. The wind comes from the east or the west depending on the latitude. It fills with rain over the sea, loses it where the ground rises and leaves the far side of the mountains dry. It holds its rain on the way down. Part of the rain dries up before it reaches a river, most of all in hot and dry land.
 - **Currents:** the water of the seas turns in circles. In the subtropics it cools and dries the west coasts of the land and warms the east coasts. Closer to the poles it is the other way round. The sea stays frozen near the poles, and the ice can be walked on. Seasons are strong far from the sea and from the equator. For now they are only given as numbers on the planet screen.
-- **Regions:** meadow, forest, marsh, taiga, tundra, savanna, desert, jungle, mountain and snowy peaks follow from height, temperature, rain and drainage.
+- **Regions:** meadow, forest, marsh, steppe, taiga, tundra, ice cap, savanna, desert, jungle, mountain and snowy peaks follow from height, temperature, the warmth of the summer, rain and drainage. Several of these ideas, such as evaporation and dry air on the way down, come from reading [Azgaar's Fantasy Map Generator](https://github.com/Azgaar/Fantasy-Map-Generator) (MIT license). None of its code is used.
 
 ## Area
 

@@ -19,7 +19,7 @@ pub enum Layer {
 }
 
 /// Colors at even steps from the least to the most.
-type Scale = [u32; 5];
+pub type Scale = [u32; 5];
 
 const HEAT: Scale = [0x2b_3f_8c, 0x5a_9b_d4, 0xe8_e6_d0, 0xf0_a0_4b, 0xb8_32_2e];
 /// Temperatures at both ends of the scale.

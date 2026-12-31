@@ -1,10 +1,11 @@
 //! The whole map on one screen.
 
 use crate::{
+    layers::{Scale, along},
     mapgen::{Planet, columns, hash},
     player::Player,
     view::{FRESH, GOLD, INK, WHITE, dpi, label, region_color, surface_color},
-    world::{Block, Cell, HIGH, LOW, TOP, Terrain, World},
+    world::{Block, Cell, HIGH, LOW, Region, TOP, Terrain, World},
 };
 use macroquad::prelude::{
     Color, DrawTextureParams, FilterMode, Texture2D, clear_background, draw_circle, draw_rectangle,
@@ -12,6 +13,8 @@ use macroquad::prelude::{
 };
 
 const SIDE: u16 = 512;
+/// The sea from the coast to the deep.
+const DEPTHS: Scale = [0x45_98_ba, 0x35_84_ab, 0x2a_6f_9a, 0x22_5e_89, 0x1b_4d_76];
 
 pub struct Overview(Texture2D);
 
@@ -25,6 +28,7 @@ pub fn pixels(world: &World) -> Vec<u8> {
             };
             let [shade, ..] = hash(x, y, world.seed);
             let color = Color::from_hex(match block {
+                Block::Floor(Terrain::Oak) => 0x4a_7a_3a,
                 Block::Floor(Terrain::Pine) => 0x2f_6a_4a,
                 Block::Floor(Terrain::Palm) => 0x1f_66_38,
                 Block::Floor(Terrain::Acacia) => 0x86_8f_3f,
@@ -56,8 +60,13 @@ pub fn tile_color(planet: &Planet, x: i16, y: i16) -> Color {
         return INK;
     };
     if tile.region.salt() || tile.river || tile.lake {
-        let salt = region_color(tile.region, tile.province, 0);
-        return Color::from_hex(if tile.region.salt() { salt } else { FRESH });
+        if matches!(tile.region, Region::Shallows | Region::Sea) {
+            // The deeper, the darker.
+            let ground = planet.ground.get(x, y).unwrap_or(0.0);
+            return along(DEPTHS, (ground + 2.0) / -7.0);
+        }
+        let ice = region_color(tile.region, tile.province, 0);
+        return Color::from_hex(if tile.region.salt() { ice } else { FRESH });
     }
     let [shade, ..] = hash(x, y, planet.seed);
     let color = Color::from_hex(region_color(tile.region, tile.province, shade));
