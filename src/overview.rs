@@ -1,9 +1,9 @@
 //! The whole map on one screen.
 
 use crate::{
-    mapgen::{columns, hash},
+    mapgen::{Planet, columns, hash},
     player::Player,
-    view::{GOLD, INK, WHITE, dpi, label, surface_color},
+    view::{FRESH, GOLD, INK, WHITE, dpi, label, region_color, surface_color},
     world::{Block, Cell, HIGH, LOW, TOP, Terrain, World},
 };
 use macroquad::prelude::{
@@ -26,6 +26,9 @@ pub fn pixels(world: &World) -> Vec<u8> {
             let [shade, ..] = hash(x, y, world.seed);
             let color = Color::from_hex(match block {
                 Block::Floor(Terrain::Pine) => 0x2f_6a_4a,
+                Block::Floor(Terrain::Palm) => 0x1f_66_38,
+                Block::Floor(Terrain::Acacia) => 0x86_8f_3f,
+                Block::Floor(Terrain::Cactus) => 0x5d_8f_58,
                 Block::Floor(Terrain::Boulder) => 0x86_84_7a,
                 Block::Ramp(_)
                     if cell.2 < 0 || world.block(Cell(x, y, cell.2)) == Some(Block::Air) =>
@@ -44,6 +47,27 @@ pub fn pixels(world: &World) -> Vec<u8> {
             Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0).into()
         })
         .collect()
+}
+
+/// The color of one tile of a planet.
+pub fn tile_color(planet: &Planet, x: i16, y: i16) -> Color {
+    let height = |x, y| planet.tile(x, y).map_or(0.0, |t| t.height);
+    let Some(tile) = planet.tile(x, y) else {
+        return INK;
+    };
+    if tile.region.salt() || tile.river || tile.lake {
+        let salt = region_color(tile.region, tile.province, 0);
+        return Color::from_hex(if tile.region.salt() { salt } else { FRESH });
+    }
+    let [shade, ..] = hash(x, y, planet.seed);
+    let color = Color::from_hex(region_color(tile.region, tile.province, shade));
+    // Light comes from the north-west.
+    let slope = tile.height - height(x.saturating_sub(1), y.saturating_sub(1));
+    let light = slope
+        .clamp(-1.5, 1.5)
+        .mul_add(0.18, tile.height.mul_add(0.02, 0.92));
+    let lit = |v: f32| (v * light).clamp(0.0, 1.0);
+    Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0)
 }
 
 impl Overview {
@@ -99,7 +123,8 @@ impl Overview {
         let (x, y) = place(player.cell);
         draw_circle(x, y, 7.0 * d, INK);
         draw_circle(x, y, 5.0 * d, GOLD);
-        label(&format!("World map {:05}", world.seed), 16.0, 31.0, GOLD);
+        let (x, y) = world.spot;
+        label(&format!("Area {x}, {y}"), 16.0, 31.0, GOLD);
         label(
             "Circle: you  ·  Square: start  ·  Tab to close",
             190.0,

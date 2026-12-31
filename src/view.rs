@@ -13,6 +13,8 @@ use macroquad::prelude::{
     Color, Vec2, clear_background, draw_circle, draw_hexagon, draw_line, draw_rectangle, draw_text,
     draw_triangle, screen_height, screen_width, vec2,
 };
+/// The color of rivers and lakes.
+pub const FRESH: u32 = 0x39_9e_ad;
 pub const INK: Color = Color::from_hex(0x19_2d_31);
 pub const GOLD: Color = Color::from_hex(0xff_da_79);
 pub const WHITE: Color = Color::from_hex(0xff_fc_e5);
@@ -86,7 +88,7 @@ pub fn veil(cell: Cell, block: Block, (x, y, height): (f32, f32, f32)) -> f32 {
     if row <= y || f32::from(roof(cell, block)) <= height {
         return 1.0;
     }
-    let tree = if block == Block::Floor(Terrain::Pine) {
+    let tree = if matches!(block, Block::Floor(kind) if kind.tree()) {
         0.3
     } else {
         0.0
@@ -572,10 +574,10 @@ impl View {
     fn hud(&self, world: &World, player: &Player, hover: Option<(Cell, Block)>) {
         let d = dpi();
         let bottom = screen_height() / d - 14.0;
-        draw_rectangle(14.0 * d, 14.0 * d, 252.0 * d, 43.0 * d, INK);
+        draw_rectangle(14.0 * d, 14.0 * d, 290.0 * d, 43.0 * d, INK);
         label("SWARM", 27.0, 41.0, GOLD);
         label(
-            &format!("Map {:05}   {:.0} %", world.seed, self.zoom * 100.0),
+            &format!("Planet {:05}   {:.0} %", world.planet, self.zoom * 100.0),
             105.0,
             41.0,
             WHITE,
@@ -598,10 +600,15 @@ impl View {
             bottom - 14.0,
             WHITE,
         );
-        if screen_width() / d > 680.0 {
-            let x = screen_width() / d - 303.0;
-            draw_rectangle(x * d, 14.0 * d, 289.0 * d, 43.0 * d, INK);
-            label("Tab  World map  ·  H  Controls", x + 12.0, 41.0, WHITE);
+        if screen_width() / d > 700.0 {
+            let x = screen_width() / d - 377.0;
+            draw_rectangle(x * d, 14.0 * d, 363.0 * d, 43.0 * d, INK);
+            label(
+                "Tab  Map  ·  P  Planet  ·  H  Controls",
+                x + 12.0,
+                41.0,
+                WHITE,
+            );
         }
         self.ladder(player);
         if self.blocked > 0.0 {
@@ -610,8 +617,8 @@ impl View {
         }
         if self.help {
             let x = (screen_width() / d).mul_add(0.5, -174.0);
-            let y = (screen_height() / d).mul_add(0.5, -188.0);
-            draw_rectangle(x * d, y * d, 348.0 * d, 376.0 * d, INK);
+            let y = (screen_height() / d).mul_add(0.5, -204.0);
+            draw_rectangle(x * d, y * d, 348.0 * d, 408.0 * d, INK);
             let mut line = y + 32.0;
             for text in [
                 "CONTROLS    ·    H to close",
@@ -621,10 +628,11 @@ impl View {
                 "R / F    Cut one level up / down",
                 "Right drag    Pan the view",
                 "Scroll or + / -    Zoom",
-                "Tab    World map",
+                "Tab    Map of the area",
                 "Space    Recenter     0    Reset zoom",
                 "G    Grid     Esc    Stop",
-                "N    New map and reset",
+                "P    Planet, to choose another area",
+                "N    New planet",
             ] {
                 label(text, x + 17.0, line, WHITE);
                 line += 32.0;
@@ -666,6 +674,32 @@ fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) ->
                     color(0x23_5c_49),
                 );
             }
+        }
+        Terrain::Palm => {
+            block(-0.05, -0.34, 0.1, 0.62, 0x8d_6a_45);
+            for (u, v, w, h, c) in [
+                (-0.42, -0.42, 0.4, 0.1, 0x26_63_3a),
+                (0.02, -0.42, 0.4, 0.1, 0x1c_50_33),
+                (-0.32, -0.6, 0.3, 0.1, 0x36_7d_45),
+                (0.03, -0.6, 0.3, 0.1, 0x2a_69_3d),
+                (-0.46, -0.34, 0.1, 0.16, 0x26_63_3a),
+                (0.36, -0.34, 0.1, 0.16, 0x1c_50_33),
+                (-0.12, -0.52, 0.24, 0.14, 0x36_7d_45),
+            ] {
+                block(u, v, w, h, c);
+            }
+        }
+        Terrain::Acacia => {
+            block(-0.05, -0.2, 0.1, 0.5, 0x7a_5a_3c);
+            block(-0.46, -0.34, 0.92, 0.16, 0x7c_8a_3a);
+            block(-0.32, -0.46, 0.64, 0.14, 0x93_a1_45);
+        }
+        Terrain::Cactus => {
+            block(-0.08, -0.4, 0.16, 0.68, 0x4c_8a_52);
+            block(-0.28, -0.2, 0.1, 0.24, 0x4c_8a_52);
+            block(-0.28, -0.02, 0.22, 0.09, 0x4c_8a_52);
+            block(0.18, -0.28, 0.1, 0.24, 0x3b_74_45);
+            block(0.06, -0.1, 0.22, 0.09, 0x3b_74_45);
         }
         Terrain::Water => block(-0.18, -0.05, 0.37, 0.05, 0x77_c8_cb),
         Terrain::Ford => {
@@ -762,6 +796,7 @@ const fn ore_color(ore: Ore) -> u32 {
 const fn face_color(rock: Rock) -> u32 {
     match rock {
         Rock::Earth => 0x8d_6e_4c,
+        Rock::Sand => 0xc9_ad_72,
         Rock::Sandstone => 0xb0_8a_58,
         Rock::Limestone => 0xa3_9e_8c,
         Rock::Slate => 0x5d_6b_78,
@@ -772,16 +807,46 @@ const fn face_color(rock: Rock) -> u32 {
     }
 }
 
-/// The color of a block seen from above.
-pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
-    let pick = |[a, b, c]: [u32; 3]| match shade {
+const fn pick([a, b, c]: [u32; 3], shade: u8) -> u32 {
+    match shade {
         0..85 => a,
         85..170 => b,
         _ => c,
+    }
+}
+
+/// The color of the ground of a region. Bare ground has the color of the rock below.
+pub const fn region_color(region: Region, province: Province, shade: u8) -> u32 {
+    let colors = match region {
+        Region::Meadow => [0xa2_bf_68, 0xa9_c7_6e, 0xa5_c2_6a],
+        Region::Forest => [0x74_9c_55, 0x7a_a2_58, 0x70_97_52],
+        Region::Rocky => match province {
+            Province::Belt => [0x8f_9a_a3, 0x97_a2_ab, 0x88_93_9c],
+            Province::Lava => [0x74_74_7a, 0x7b_7b_81, 0x6d_6d_73],
+            Province::Shield => [0xb9_9a_92, 0xc1_a2_99, 0xb1_93_8b],
+            Province::Basin => [0xc4_ac_7e, 0xcb_b3_85, 0xbc_a4_77],
+        },
+        Region::Snow => [0xe2_e8_ec, 0xea_ef_f2, 0xdb_e3_e8],
+        Region::Marsh => [0x7a_84_56, 0x72_7c_52, 0x80_89_59],
+        Region::Taiga => [0x6d_8f_72, 0x74_96_78, 0x68_8a_6d],
+        Region::Tundra => [0xa8_ab_8c, 0xb0_b3_94, 0xa1_a3_86],
+        Region::Savanna => [0xc4_b9_62, 0xcb_c0_69, 0xbd_b1_5d],
+        Region::Desert => [0xe0_c8_8a, 0xe6_cf_92, 0xda_c1_83],
+        Region::Jungle => [0x4e_90_48, 0x55_98_4d, 0x48_88_43],
+        Region::Beach => [0xea_db_ae, 0xef_e1_b6, 0xe5_d5_a7],
+        Region::Shallows => [0x35_87_ae; 3],
+        Region::Sea => [0x25_66_92; 3],
     };
+    pick(colors, shade)
+}
+
+/// The color of a block seen from above.
+pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
+    let pick = |colors| pick(colors, shade);
     match block {
         Block::Air => 0x14_18_1c,
         Block::Solid(Rock::Earth) => 0x5a_46_34,
+        Block::Solid(Rock::Sand) => 0x7a_69_46,
         Block::Solid(Rock::Sandstone) => 0x5c_4c_36,
         Block::Solid(Rock::Limestone) => 0x50_4e_46,
         Block::Solid(Rock::Slate) => 0x32_3c_46,
@@ -795,21 +860,15 @@ pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 
         }
         Block::Ramp(_) if cell.2 < 0 => 0xa0_96_86,
         Block::Ramp(_) => 0xc6_b1_74,
-        Block::Floor(Terrain::Water | Terrain::Ford) => 0x39_9e_ad,
         Block::Floor(Terrain::Clay) => 0xb8_7a_5e,
-        Block::Floor(_) => match world.region(cell.0, cell.1) {
-            Some(Region::Forest) => pick([0x74_9c_55, 0x7a_a2_58, 0x70_97_52]),
-            // Bare ground has the color of the rock below.
-            Some(Region::Rocky) => match world.province(cell.0, cell.1) {
-                Some(Province::Belt) => pick([0x8f_9a_a3, 0x97_a2_ab, 0x88_93_9c]),
-                Some(Province::Lava) => pick([0x74_74_7a, 0x7b_7b_81, 0x6d_6d_73]),
-                Some(Province::Shield) => pick([0xb9_9a_92, 0xc1_a2_99, 0xb1_93_8b]),
-                _ => pick([0xc4_ac_7e, 0xcb_b3_85, 0xbc_a4_77]),
-            },
-            Some(Region::Snow) => pick([0xe2_e8_ec, 0xea_ef_f2, 0xdb_e3_e8]),
-            Some(Region::Marsh) => pick([0x7a_84_56, 0x72_7c_52, 0x80_89_59]),
-            _ => pick([0xa2_bf_68, 0xa9_c7_6e, 0xa5_c2_6a]),
-        },
+        Block::Floor(kind) => {
+            let region = world.region(cell.0, cell.1).unwrap_or(Region::Meadow);
+            if matches!(kind, Terrain::Water | Terrain::Ford) && !region.salt() {
+                return FRESH;
+            }
+            let province = world.province(cell.0, cell.1).unwrap_or(Province::Basin);
+            region_color(region, province, shade)
+        }
     }
 }
 

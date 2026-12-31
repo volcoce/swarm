@@ -1,5 +1,6 @@
 //! The map and its movement rules. Nothing here knows how the map is drawn.
 
+use crate::mapgen::Planet;
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, HashSet, VecDeque},
@@ -86,9 +87,44 @@ pub enum Region {
     Rocky,
     Snow,
     Marsh,
+    /// Cold woods.
+    Taiga,
+    Tundra,
+    Savanna,
+    Desert,
+    Jungle,
+    Beach,
+    Shallows,
+    Sea,
 }
 
 impl Region {
+    pub const ALL: [Self; 13] = [
+        Self::Meadow,
+        Self::Forest,
+        Self::Rocky,
+        Self::Snow,
+        Self::Marsh,
+        Self::Taiga,
+        Self::Tundra,
+        Self::Savanna,
+        Self::Desert,
+        Self::Jungle,
+        Self::Beach,
+        Self::Shallows,
+        Self::Sea,
+    ];
+
+    /// The tree that grows there.
+    pub const fn tree(self) -> Terrain {
+        match self {
+            Self::Jungle | Self::Beach => Terrain::Palm,
+            Self::Savanna => Terrain::Acacia,
+            Self::Desert => Terrain::Cactus,
+            _ => Terrain::Pine,
+        }
+    }
+
     pub const fn name(self) -> &'static str {
         match self {
             Self::Meadow => "Meadow",
@@ -96,7 +132,20 @@ impl Region {
             Self::Rocky => "Mountain",
             Self::Snow => "Snowy peaks",
             Self::Marsh => "Marsh",
+            Self::Taiga => "Taiga",
+            Self::Tundra => "Tundra",
+            Self::Savanna => "Savanna",
+            Self::Desert => "Desert",
+            Self::Jungle => "Jungle",
+            Self::Beach => "Beach",
+            Self::Shallows => "Shallow sea",
+            Self::Sea => "Sea",
         }
+    }
+
+    /// Whether its water is salt water.
+    pub const fn salt(self) -> bool {
+        matches!(self, Self::Shallows | Self::Sea)
     }
 }
 
@@ -117,6 +166,7 @@ pub enum Province {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rock {
     Earth,
+    Sand,
     /// Old sand, pressed together. May hold coal.
     Sandstone,
     /// Laid down by old seas. May hold coal.
@@ -140,6 +190,9 @@ pub enum Terrain {
     /// The floor of a cave.
     Stone,
     Pine,
+    Palm,
+    Acacia,
+    Cactus,
     Boulder,
     Berries,
     Reeds,
@@ -156,6 +209,9 @@ impl Terrain {
             Self::Ground => "Open ground",
             Self::Stone => "Stone floor",
             Self::Pine => "Pine",
+            Self::Palm => "Palm",
+            Self::Acacia => "Acacia",
+            Self::Cactus => "Cactus",
             Self::Boulder => "Boulder",
             Self::Berries => "Berry bush",
             Self::Reeds => "Reeds",
@@ -168,7 +224,11 @@ impl Terrain {
     }
 
     pub const fn open(self) -> bool {
-        !matches!(self, Self::Pine | Self::Boulder | Self::Water)
+        !self.tree() && !matches!(self, Self::Boulder | Self::Water)
+    }
+
+    pub const fn tree(self) -> bool {
+        matches!(self, Self::Pine | Self::Palm | Self::Acacia | Self::Cactus)
     }
 }
 
@@ -187,6 +247,7 @@ impl Block {
         match self {
             Self::Air => "Open air".to_owned(),
             Self::Solid(Rock::Earth) => "Earth".to_owned(),
+            Self::Solid(Rock::Sand) => "Sand".to_owned(),
             Self::Solid(Rock::Sandstone) => "Sandstone".to_owned(),
             Self::Solid(Rock::Slate) => "Slate".to_owned(),
             Self::Solid(Rock::Basalt) => "Basalt".to_owned(),
@@ -280,22 +341,32 @@ fn height_of(z: i16) -> Option<usize> {
 }
 
 pub struct World {
+    /// Every area of a planet has its own.
     pub seed: u16,
+    /// The seed of the planet, and the place on it.
+    pub planet: u16,
+    pub spot: (i16, i16),
     /// Where the player begins.
     pub start: Cell,
     chunks: Vec<Chunk>,
 }
 
 impl World {
-    pub fn new(seed: u16) -> Self {
-        let mut world = Self::empty(seed);
-        crate::mapgen::fill(&mut world);
+    /// The area around a place on a planet.
+    pub fn new(planet: &Planet, spot: (i16, i16)) -> Self {
+        let [a, b, ..] = crate::mapgen::hash(spot.0, spot.1, planet.seed);
+        let mut world = Self::empty(u16::from_le_bytes([a, b]));
+        world.planet = planet.seed;
+        world.spot = spot;
+        crate::mapgen::fill(&mut world, planet);
         world
     }
 
     pub fn empty(seed: u16) -> Self {
         Self {
             seed,
+            planet: seed,
+            spot: (0, 0),
             start: Cell::default(),
             chunks: vec![Chunk::new(); CHUNKS],
         }

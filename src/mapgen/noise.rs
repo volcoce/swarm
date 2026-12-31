@@ -37,6 +37,48 @@ impl<T: Copy> Grid<T> {
     }
 }
 
+impl Grid<f32> {
+    /// A smooth value between the points of a coarse grid. The place is given in steps, of which
+    /// there are `step` from one point to the next.
+    pub fn near(&self, x: i16, y: i16, step: i16) -> f32 {
+        let half = step.div_euclid(2);
+        let split = |v: i16| {
+            let v = v.saturating_add(half);
+            let rest = f32::from(v.rem_euclid(step)) / f32::from(step) - 0.5;
+            let side = |d: f32| (d + 0.5) * (d + 0.5) * 0.5;
+            let shares = [side(-rest), rest.mul_add(-rest, 0.75), side(rest)];
+            (v.div_euclid(step), shares)
+        };
+        let ((x, across), (y, down)) = (split(x), split(y));
+        let inside = |v: i16| v.clamp(LOW, HIGH);
+        let mut total = 0.0;
+        for (dy, b) in (-1..=1).zip(down) {
+            for (dx, a) in (-1..=1).zip(across) {
+                let (u, v) = (inside(x.saturating_add(dx)), inside(y.saturating_add(dy)));
+                total = self.get(u, v).unwrap_or(0.0).mul_add(a * b, total);
+            }
+        }
+        total
+    }
+}
+
+/// The column that holds a place, if it is on the map.
+pub fn column(place: f32) -> Option<i16> {
+    let (mut from, mut to) = (LOW, HIGH);
+    if place < f32::from(LOW) - 0.5 || place >= f32::from(HIGH) + 0.5 {
+        return None;
+    }
+    while from < to {
+        let middle = from.saturating_add(to).saturating_add(1).div_euclid(2);
+        if f32::from(middle) - 0.5 <= place {
+            from = middle;
+        } else {
+            to = middle.saturating_sub(1);
+        }
+    }
+    Some(from)
+}
+
 /// Every column, row by row.
 pub fn columns() -> impl Iterator<Item = (i16, i16)> {
     (LOW..=HIGH).flat_map(|y| (LOW..=HIGH).map(move |x| (x, y)))
@@ -141,4 +183,24 @@ pub fn rough(x: f32, y: f32, scale: f32, layers: u8, purpose: u8, seed: u16) -> 
         share *= 0.5;
     }
     total
+}
+
+/// The average over a square around each column, taken along one axis and then the other.
+pub fn blur(grid: &Grid<f32>, reach: i16) -> Grid<f32> {
+    let along = |grid: &Grid<f32>, way: (i16, i16)| {
+        Grid::from_fn(|x, y| {
+            let mut sum = (0.0_f32, 0.0_f32);
+            for i in reach.saturating_neg()..=reach {
+                let at = (
+                    x.saturating_add(way.0.saturating_mul(i)),
+                    y.saturating_add(way.1.saturating_mul(i)),
+                );
+                if let Some(value) = grid.get(at.0, at.1) {
+                    sum = (sum.0 + value, sum.1 + 1.0);
+                }
+            }
+            sum.0 / sum.1.max(1.0)
+        })
+    };
+    along(&along(grid, (1, 0)), (0, 1))
 }

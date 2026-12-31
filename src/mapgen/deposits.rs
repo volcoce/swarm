@@ -30,7 +30,9 @@ const GALLERY: usize = 90;
 /// Free tiles needed around the start.
 const ROOM: usize = 350;
 /// How many good places are looked at closely before settling for less.
-const TRIES: usize = 600;
+const TRIES: u16 = 5_000;
+/// Distance to fresh water beyond which a start counts as dry.
+const REACH: f32 = 34.0;
 
 /// A flat meadow with water and a cave entrance close by.
 pub fn choose_start(
@@ -51,15 +53,14 @@ pub fn choose_start(
             if !plain(Some(block)) || zones.zone(cell) != main {
                 return None;
             }
-            let cave = mouths
-                .iter()
-                .map(|m| length(f32::from(m.0) - f32::from(x), f32::from(m.1) - f32::from(y)))
-                .fold(200.0, f32::min);
+            let cave = closest(mouths, cell);
             let water = shore.get(x, y)?.far;
             let region = match world.region(x, y)? {
                 Region::Meadow => 0.0,
                 Region::Forest => 8.0,
-                Region::Marsh | Region::Rocky | Region::Snow => 40.0,
+                Region::Taiga | Region::Savanna => 25.0,
+                Region::Rocky | Region::Snow | Region::Marsh => 45.0,
+                _ => 35.0,
             };
             let middle = length(f32::from(x), f32::from(y)) * 0.04;
             let reach = (water - 9.0).abs().mul_add(2.0, (cave - 18.0).abs());
@@ -67,15 +68,35 @@ pub fn choose_start(
         })
         .collect();
     choices.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let handy = choices
-        .iter()
-        .map(|(_, cell)| *cell)
+    let mut best: Option<(Rank, Cell)> = None;
+    let mut tries = 0_u16;
+    for cell in choices.iter().map(|(_, cell)| *cell) {
         // Neighbors are alike, so only some of them are looked at.
-        .filter(|c| c.0.rem_euclid(4) == 0 && c.1.rem_euclid(4) == 0)
-        .filter(|cell| dry_and_flat(world, *cell, 4))
-        .take(TRIES)
-        .find(|cell| is_handy(world, *cell));
-    if let Some(cell) = handy {
+        if cell.0.rem_euclid(4) != 0 || cell.1.rem_euclid(4) != 0 || !dry_and_flat(world, cell, 4) {
+            continue;
+        }
+        // A diagonal step counts as one, but leads further.
+        let cave = closest(mouths, cell) <= f32::from(OUTING) * 1.42;
+        let water = shore.get(cell.0, cell.1).is_some_and(|s| s.far <= REACH);
+        let hope = match (cave, water) {
+            (true, true) => Rank::Full,
+            (true, false) => Rank::Cave,
+            (false, _) => continue,
+        };
+        if best.is_some_and(|(rank, _)| rank >= hope) {
+            continue;
+        }
+        if let Some(rank) = rank_of(world, cell) {
+            if best.is_none_or(|(known, _)| rank > known) {
+                best = Some((rank, cell));
+            }
+        }
+        tries = tries.saturating_add(1);
+        if tries >= TRIES || best.is_some_and(|(rank, _)| rank == Rank::Full) {
+            break;
+        }
+    }
+    if let Some((_, cell)) = best {
         return cell;
     }
     // Failing that, any reachable ground will do, the flatter the better.
@@ -88,23 +109,54 @@ pub fn choose_start(
         .unwrap_or_default()
 }
 
-/// Whether a short walk leads to a cave in rock that holds the first ores, to water and to enough free ground for the essentials.
-fn is_handy(world: &World, start: Cell) -> bool {
+/// What a start offers, from the least to the best.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Cave,
+    /// Water and any cave.
+    Watered,
+    /// Water, and a cave in rock that holds the first ores.
+    Full,
+}
+
+/// What a short walk leads to, if there is a cave and enough free ground for the essentials.
+fn rank_of(world: &World, start: Cell) -> Option<Rank> {
     let steps = walk(world, start, OUTING);
-    let wet = |cell: Cell| {
-        SIDES
-            .iter()
-            .any(|way| world.block(cell.offset(*way, 0)) == Some(Block::Floor(Terrain::Water)))
+    let fresh = |cell: Cell| {
+        SIDES.iter().map(|way| cell.offset(*way, 0)).any(|c| {
+            world.block(c) == Some(Block::Floor(Terrain::Water))
+                && !world.region(c.0, c.1).is_some_and(Region::salt)
+        })
     };
     let free = |c: &Cell| c.2 == start.2 && plain(world.block(*c));
-    steps.keys().filter(|c| free(c)).count() >= ROOM
-        && steps.keys().any(|c| c.2 < 0)
-        && steps.keys().any(|c| wet(*c))
-        && walk(world, start, VISIT)
-            .keys()
-            .filter(|c| c.2 == FIRST && seabed(world, **c))
-            .count()
-            >= GALLERY
+    if steps.keys().filter(|c| free(c)).count() < ROOM || !steps.keys().any(|c| c.2 < 0) {
+        return None;
+    }
+    if !steps.keys().any(|c| fresh(*c)) {
+        return Some(Rank::Cave);
+    }
+    let gallery = walk(world, start, VISIT)
+        .keys()
+        .filter(|c| c.2 == FIRST && seabed(world, **c))
+        .count();
+    Some(if gallery >= GALLERY {
+        Rank::Full
+    } else {
+        Rank::Watered
+    })
+}
+
+/// Distance from a place to the closest cave entrance.
+fn closest(mouths: &[Cell], cell: Cell) -> f32 {
+    mouths
+        .iter()
+        .map(|m| {
+            length(
+                f32::from(m.0) - f32::from(cell.0),
+                f32::from(m.1) - f32::from(cell.1),
+            )
+        })
+        .fold(200.0, f32::min)
 }
 
 fn dry_and_flat(world: &World, cell: Cell, radius: i16) -> bool {
@@ -166,7 +218,9 @@ fn essentials(world: &mut World) {
         .collect();
     spots.sort_by_key(|c| (roll(c.0, c.1, 20, seed), *c));
     let mut taken: Vec<Cell> = Vec::new();
-    for kind in [Terrain::Pine, Terrain::Berries] {
+    let region = world.region(world.start.0, world.start.1);
+    let tree = region.map_or(Terrain::Pine, Region::tree);
+    for kind in [tree, Terrain::Berries] {
         // Room for the whole patch first, then whatever is left.
         let spot = [(2, 7.0), (1, 5.0), (0, 3.0)]
             .into_iter()
@@ -188,7 +242,7 @@ fn settle(world: &mut World, spot: Cell, kind: Terrain, taken: &[Cell]) -> bool 
         let pick = chance(x, y, 21, world.seed);
         let covered = match kind {
             // Trees leave ways between them.
-            Terrain::Pine => far < 0.5 || pick < 0.45,
+            kind if kind.tree() => far < 0.5 || pick < 0.45,
             _ => far < 0.5 || pick < 0.3,
         };
         if covered {

@@ -1,36 +1,33 @@
-//! The shape of the land, built from causes in the order that Dwarf Fortress uses: plates and
-//! height, rain, erosion, rivers, temperature and drainage. The regions follow from all of these.
+//! The shape of an area. The planet gives the large forms, the sea, the lakes, the great rivers
+//! and the climate. Hills, ridges, streams, banks and beaches are added here.
 
 use super::{
-    noise::{Grid, chance, columns, disk, rough, smooth},
-    plates::{self, Plates},
+    climate::Site,
+    noise::{Grid, chance, column, columns, disk, rough, smooth},
+    planet::{HALF, Planet, TILE, drainage},
+    water::{self, AROUND, SEA, settle},
 };
-use crate::world::{LOW, Province, Region, TOP};
-use std::{cmp::Reverse, collections::BinaryHeap};
+use crate::world::{HIGH, LOW, Province, Region, TOP};
 
-/// Height, in levels, from which the land counts as mountain. Rivers rise above it.
-const MOUNTAIN: f32 = 3.4;
 /// Rain gathered upstream that makes a spring.
 const SPRING: f32 = 260.0;
 /// Rain gathered upstream, and the half width that a river then has.
-const WIDTHS: [(f32, f32); 3] = [(14_000.0, 2.3), (5_000.0, 1.5), (0.0, 0.6)];
-/// How many times the rivers wear the land down before it takes its final shape.
-const EROSION: u8 = 4;
-/// Depth of a hollow, in levels, from which it holds a lake.
-const LAKE: f32 = 0.55;
-/// How far a river shapes its banks.
-const VALLEY: i16 = 6;
-
-const AROUND: [(i16, i16); 8] = [
-    (0, -1),
-    (1, 0),
-    (0, 1),
-    (-1, 0),
-    (-1, -1),
-    (1, -1),
-    (1, 1),
-    (-1, 1),
+const WIDTHS: [(f32, f32); 5] = [
+    (900_000.0, 3.7),
+    (120_000.0, 3.0),
+    (14_000.0, 2.3),
+    (5_000.0, 1.5),
+    (0.0, 0.6),
 ];
+/// Depth of a hollow, in levels, from which it holds a lake.
+const LAKE: f32 = 1.0;
+/// Columns in one tile of the planet.
+const TILE_AREA: f32 = 1024.0;
+/// How far a river shapes its banks, and how far a great river shapes its valley.
+const BANKS: i16 = 8;
+const VALLEY: i16 = 26;
+/// Widest beach.
+const BEACH: i16 = 6;
 
 pub struct Relief {
     /// Ground level, or water level where there is water.
@@ -41,7 +38,7 @@ pub struct Relief {
     pub province: Grid<Province>,
 }
 
-/// The closest open water.
+/// The closest fresh water.
 #[derive(Clone, Copy)]
 pub struct Shore {
     /// Distance, up to a limit.
@@ -49,186 +46,265 @@ pub struct Shore {
     level: i16,
 }
 
-/// How easily water sinks into the ground, from 0 to 100.
-fn drainage(x: i16, y: i16, seed: u16) -> f32 {
-    rough(f32::from(x), f32::from(y), 130.0, 3, 5, seed)
-        .mul_add(75.0, 50.0)
-        .clamp(0.0, 100.0)
+/// A place on a great river.
+#[derive(Clone, Copy)]
+struct Course {
+    height: f32,
+    flow: f32,
 }
 
-/// Height in levels before the water shapes it. The lowest plains are below zero.
-fn height(x: i16, y: i16, plates: &Plates, seed: u16) -> f32 {
-    let lift = plates.lift.get(x, y).unwrap_or(0.0);
-    let sharp = plates.sharp.get(x, y).unwrap_or(0.0);
-    // Ground that drains well breaks into hills.
-    let hills = ((drainage(x, y, seed) - 55.0) * 0.03).max(0.0);
-    let (x, y) = (f32::from(x), f32::from(y));
-    let plain = rough(x, y, 150.0, 5, 3, seed).mul_add(4.4, 0.9 + lift);
-    let uneven = smooth(x, y, 26.0, 32, seed).mul_add(hills, plain);
-    // The zero lines of the noise become the ridges of young mountains.
-    let crest = rough(x, y, 30.0, 3, 47, seed)
-        .abs()
-        .mul_add(-4.0, 1.0)
-        .max(-0.9);
-    let height = (crest * sharp).mul_add(3.0, uneven);
-    if height < 0.0 {
-        // Shallow lowlands keep the lakes small and leave room for rivers.
-        height * 0.4
-    } else if height > 5.0 {
-        // Only the highest summits reach the top level.
-        (height - 5.0).mul_add(0.6, 5.0)
-    } else {
-        height
+/// An area as the planet describes it.
+struct Area<'a> {
+    planet: &'a Planet,
+    /// The tile at the middle of the area.
+    spot: (i16, i16),
+}
+
+impl Area<'_> {
+    /// Where a column lies on the planet, counted in columns.
+    const fn on_planet(&self, x: i16, y: i16) -> (i16, i16) {
+        (
+            self.spot.0.saturating_mul(TILE).saturating_add(x),
+            self.spot.1.saturating_mul(TILE).saturating_add(y),
+        )
     }
-}
 
-/// Rain, from 0 to 100. The wind comes from the west. Rain falls where the ground rises and
-/// leaves the far side of the mountains dry.
-fn rain(height: &Grid<f32>, seed: u16) -> Grid<f32> {
-    Grid::from_fn(|x, y| {
-        let climb = |from: i16| {
-            let before = height.get(x.saturating_sub(from).max(LOW), y);
-            height.get(x, y).unwrap_or(0.0) - before.unwrap_or(0.0)
+    /// A value of the planet at a column of the area.
+    fn read(&self, grid: &Grid<f32>, x: i16, y: i16) -> f32 {
+        let (x, y) = self.on_planet(x, y);
+        grid.near(x, y, TILE)
+    }
+
+    /// The tile that holds a column.
+    const fn tile_of(&self, x: i16, y: i16) -> (i16, i16) {
+        let (x, y) = self.on_planet(x, y);
+        let half = TILE.div_euclid(2);
+        (
+            x.saturating_add(half).div_euclid(TILE),
+            y.saturating_add(half).div_euclid(TILE),
+        )
+    }
+
+    /// The tile that gives a column its rock. The borders of these are not straight.
+    fn tile(&self, x: i16, y: i16) -> (i16, i16) {
+        let (x, y) = self.on_planet(x, y);
+        let shift = |purpose| smooth(f32::from(x), f32::from(y), 24.0, purpose, self.planet.seed);
+        let tile = |v: i16, shift: f32| {
+            let near = f32::from(v.rem_euclid(TILE)).mul_add(1.0, shift * 20.0);
+            let step = if near < 0.0 {
+                -1
+            } else {
+                i16::from(near >= f32::from(TILE))
+            };
+            v.div_euclid(TILE).saturating_add(step)
         };
-        let clouds = rough(f32::from(x), f32::from(y), 125.0, 3, 6, seed);
-        let wind = (climb(12) + climb(28)) * 2.2;
-        clouds.mul_add(75.0, 50.0 + wind).clamp(0.0, 100.0)
-    })
-}
-
-/// The way that water takes to the edge of the map.
-struct Drain {
-    /// Height once every hollow is full.
-    filled: Grid<f32>,
-    /// Rain gathered from upstream.
-    flow: Grid<f32>,
-    /// The next column downstream, or the column itself at the edge.
-    outlet: Grid<(i16, i16)>,
-    /// Every column, each one after the one it flows into.
-    order: Vec<(i16, i16)>,
-}
-
-fn drain(height: &Grid<f32>, rain: &Grid<f32>) -> Drain {
-    let mut filled = Grid::new(-1.0_f32);
-    let mut flow = Grid::new(0.0_f32);
-    let mut outlet = Grid::new((0_i16, 0_i16));
-    let mut order = Vec::new();
-    let mut shore = BinaryHeap::new();
-    // Positive floats sort like their bits.
-    let raised = |x, y| height.get(x, y).map(|h| h + 64.0);
-    for (x, y) in columns() {
-        let inside = AROUND.iter().all(|(dx, dy)| {
-            height
-                .get(x.saturating_add(*dx), y.saturating_add(*dy))
-                .is_some()
-        });
-        if let (false, Some(h)) = (inside, raised(x, y)) {
-            filled.set(x, y, h);
-            outlet.set(x, y, (x, y));
-            shore.push(Reverse((h.to_bits(), h.to_bits(), x, y)));
-        }
+        let half = TILE.div_euclid(2);
+        (
+            tile(x.saturating_add(half), shift(54)),
+            tile(y.saturating_add(half), shift(55)),
+        )
     }
-    while let Some(Reverse((bits, _, x, y))) = shore.pop() {
-        order.push((x, y));
-        for (dx, dy) in AROUND {
-            let (u, v) = (x.saturating_add(dx), y.saturating_add(dy));
-            if filled.get(u, v).is_some_and(|f| f < 0.0) {
-                let bare = raised(u, v).unwrap_or(0.0);
-                let h = bare.max(f32::from_bits(bits));
-                filled.set(u, v, h);
-                outlet.set(u, v, (x, y));
-                // Across a filled hollow, the river keeps to the lowest ground.
-                shore.push(Reverse((h.to_bits(), bare.to_bits(), u, v)));
+
+    /// Height before the ground settles and the water shapes it.
+    fn ground(&self, x: i16, y: i16) -> f32 {
+        let seed = self.planet.seed;
+        let base = self.read(&self.planet.ground, x, y);
+        let sharp = self.read(&self.planet.sharp, x, y);
+        let (x, y) = self.on_planet(x, y);
+        // Ground that drains well breaks into hills.
+        let hills = ((drainage(x, y, seed) - 55.0) * 0.03).max(0.0);
+        let (x, y) = (f32::from(x), f32::from(y));
+        // The bed of the sea is smoother than the land.
+        let bumps = base.mul_add(0.2, 0.6).clamp(0.5, 1.0);
+        let plain = rough(x, y, 110.0, 4, 60, seed) * 2.0;
+        let uneven = smooth(x, y, 26.0, 32, seed).mul_add(hills, plain);
+        // The zero lines of the noise become ridges.
+        let crest = rough(x, y, 30.0, 3, 48, seed)
+            .abs()
+            .mul_add(-4.0, 1.0)
+            .max(-0.5);
+        (crest * sharp).mul_add(1.8, uneven.mul_add(bumps, base))
+    }
+
+    /// The great rivers, which run from one tile of the planet to the next.
+    fn rivers(&self) -> Vec<(i16, i16, Course)> {
+        let planet = self.planet;
+        let mut places = Vec::new();
+        let reach = HALF.saturating_add(2);
+        for (dx, dy, _) in disk(0, 0, reach.saturating_mul(2)) {
+            let from = (
+                self.spot.0.saturating_add(dx),
+                self.spot.1.saturating_add(dy),
+            );
+            let here = |grid: &Grid<bool>| grid.get(from.0, from.1) == Some(true);
+            if dx.abs() > reach || dy.abs() > reach || !here(&planet.river) || here(&planet.sea) {
+                continue;
             }
-        }
-    }
-    for (x, y) in order.iter().rev().copied() {
-        let fallen = rain.get(x, y).unwrap_or(0.0) / 50.0;
-        let total = flow.get(x, y).unwrap_or(0.0) + fallen;
-        flow.set(x, y, total);
-        if let Some((u, v)) = outlet.get(x, y).filter(|o| *o != (x, y)) {
-            flow.set(u, v, flow.get(u, v).unwrap_or(0.0) + total);
-        }
-    }
-    Drain {
-        filled: Grid::from_fn(|x, y| filled.get(x, y).unwrap_or(64.0) - 64.0),
-        flow,
-        outlet,
-        order,
-    }
-}
-
-/// Running water digs, and digs more where there is more of it. This opens valleys through the
-/// mountains and lets most hollows drain.
-fn erode(mut height: Grid<f32>, rain: &Grid<f32>) -> Grid<f32> {
-    for _ in 0..EROSION {
-        let drain = drain(&height, rain);
-        for (x, y) in drain.order {
-            let (Some(own), Some((u, v)), Some(flow)) = (
-                height.get(x, y),
-                drain.outlet.get(x, y),
-                drain.flow.get(x, y),
+            let (Some(to), Some(flow)) = (
+                planet.outlet.get(from.0, from.1),
+                planet.flow.get(from.0, from.1),
             ) else {
                 continue;
             };
-            let below = height.get(u, v).unwrap_or(own);
-            if own > below {
-                let force = flow.sqrt() * 0.01;
-                height.set(x, y, force.mul_add(below, own) / (1.0 + force));
-            }
-        }
-        // Loose ground slides into the new valleys.
-        height = Grid::from_fn(|x, y| {
-            let own = height.get(x, y).unwrap_or(0.0);
-            let near = |(dx, dy): (i16, i16)| {
-                height
-                    .get(x.saturating_add(dx), y.saturating_add(dy))
-                    .unwrap_or(own)
+            let level = |at: (i16, i16)| planet.surface.get(at.0, at.1).unwrap_or(0.0);
+            // The bed lies a little lower than the ground around.
+            let bed = |at| (level(at) - 0.2).max(SEA);
+            let middle = |at: (i16, i16)| {
+                let along =
+                    |v: i16, spot: i16| f32::from(v.saturating_sub(spot).saturating_mul(TILE));
+                (along(at.0, self.spot.0), along(at.1, self.spot.1))
             };
-            let mean = AROUND.into_iter().map(near).sum::<f32>() / 8.0;
-            (mean - own).mul_add(0.4, own)
-        });
+            let ((ax, ay), (bx, by)) = (middle(from), middle(to));
+            for step in 0..=90_u8 {
+                let share = f32::from(step) / 90.0;
+                let (x, y) = ((bx - ax).mul_add(share, ax), (by - ay).mul_add(share, ay));
+                let (left, up) = self.on_planet(0, 0);
+                let (u, v) = (x + f32::from(left), y + f32::from(up));
+                let wind = |purpose| {
+                    let fine = smooth(u, v, 17.0, purpose, planet.seed) * 5.0;
+                    smooth(u, v, 50.0, purpose, planet.seed).mul_add(16.0, fine)
+                };
+                if let (Some(x), Some(y)) = (column(x + wind(56)), column(y + wind(57))) {
+                    let height = (bed(to) - bed(from)).mul_add(share, bed(from));
+                    let flow = flow * TILE_AREA;
+                    places.push((x, y, Course { height, flow }));
+                }
+            }
+        }
+        places
     }
-    height
+
+    /// Height of the water of a great lake, for a column that lies inside by a share.
+    fn lake(&self, x: i16, y: i16, share: f32) -> Option<f32> {
+        if share <= 0.0 {
+            return None;
+        }
+        let (x, y) = self.tile_of(x, y);
+        disk(x, y, 1)
+            .filter(|(u, v, _)| self.planet.lake.get(*u, *v) == Some(true))
+            .filter_map(|(u, v, _)| self.planet.surface.get(u, v))
+            .max_by(f32::total_cmp)
+    }
 }
 
-/// Every river starts at a mountain spring and is followed downhill to the edge of the map.
-fn rivers(height: &Grid<f32>, drain: &Drain) -> Grid<bool> {
-    let mut river = Grid::new(false);
-    for (x, y) in drain.order.iter().rev().copied() {
-        let spring = height.get(x, y).is_some_and(|h| h >= MOUNTAIN)
-            && drain.flow.get(x, y).is_some_and(|f| f >= SPRING);
-        if spring {
-            river.set(x, y, true);
-        }
-        if let (Some(true), Some((u, v))) = (river.get(x, y), drain.outlet.get(x, y)) {
-            river.set(u, v, true);
-        }
-    }
-    river
+/// Everything about the water that comes from the planet.
+struct Given {
+    sea: Grid<bool>,
+    lake: Grid<bool>,
+    course: Grid<Option<Course>>,
+    /// Height of the ground, or of the water where there is some.
+    height: Grid<f32>,
+    /// Height of the bed of the sea.
+    bed: Grid<f32>,
 }
 
-/// The hollows that a river fills on its way. The others stay dry.
-fn lakes(height: &Grid<f32>, drain: &Drain, river: &Grid<bool>) -> Grid<bool> {
-    let deep = |x, y| match (height.get(x, y), drain.filled.get(x, y)) {
-        (Some(bare), Some(full)) => full - bare > LAKE,
-        _ => false,
+/// Keeps the rivers that come from a mountain, a lake or outside of the area. An inlet of the sea
+/// can cut the others from their source.
+fn fed(course: &Grid<Option<Course>>, lake: impl Fn(i16, i16) -> bool) -> Grid<Option<Course>> {
+    let edge = |v: i16| v <= LOW.saturating_add(1) || v >= HIGH.saturating_sub(1);
+    let mut kept = Grid::new(None);
+    let mut frontier: Vec<_> = columns()
+        .filter(|(x, y)| {
+            let place = course.get(*x, *y).flatten();
+            place.is_some_and(|c| c.height >= 3.0 || edge(*x) || edge(*y) || lake(*x, *y))
+        })
+        .collect();
+    while let Some((x, y)) = frontier.pop() {
+        let place = course.get(x, y).flatten();
+        if place.is_some() && kept.get(x, y).flatten().is_none() {
+            kept.set(x, y, place);
+            frontier.extend(disk(x, y, 2).map(|(u, v, _)| (u, v)));
+        }
+    }
+    kept
+}
+
+fn receive(area: &Area) -> Given {
+    let planet = area.planet;
+    let mut bed = Grid::from_fn(|x, y| area.ground(x, y));
+    let rivers = area.rivers();
+    let in_sea = |x: i16, y: i16| {
+        let (x, y) = area.tile_of(x, y);
+        planet.sea.get(x, y) == Some(true)
     };
-    let mut lake = Grid::new(false);
-    for (x, y) in columns().filter(|(x, y)| river.get(*x, *y) == Some(true)) {
-        let mut frontier = vec![(x, y)];
-        while let Some((u, v)) = frontier.pop() {
-            if deep(u, v) && lake.get(u, v) == Some(false) {
-                lake.set(u, v, true);
-                frontier.extend(
-                    AROUND
-                        .iter()
-                        .map(|(dx, dy)| (u.saturating_add(*dx), v.saturating_add(*dy))),
-                );
+    let planet_lake = |x: i16, y: i16| {
+        let (x, y) = area.tile_of(x, y);
+        planet.lake.get(x, y) == Some(true)
+    };
+    // Rivers keep their mouth open.
+    let mut mouth = Grid::new(false);
+    for (x, y, _) in rivers.iter().filter(|(x, y, _)| in_sea(*x, *y)) {
+        for (u, v, _) in disk(*x, *y, 4) {
+            mouth.set(u, v, true);
+            bed.set(u, v, bed.get(u, v).unwrap_or(0.0).min(-2.2));
+        }
+    }
+    let sea = water::flood(&bed, |x, y| {
+        mouth.get(x, y) == Some(true)
+            || (in_sea(x, y) && Planet::drowned(bed.get(x, y).unwrap_or(0.0)))
+    });
+    let mut course: Grid<Option<Course>> = Grid::new(None);
+    for (x, y, place) in rivers {
+        let known = course.get(x, y).flatten();
+        if sea.get(x, y) == Some(false) && known.is_none_or(|c| c.flow < place.flow) {
+            course.set(x, y, Some(place));
+        }
+    }
+    let course = fed(&course, planet_lake);
+    let mut valley: Grid<Option<(f32, f32)>> = Grid::new(None);
+    for (x, y) in columns() {
+        let Some(place) = course.get(x, y).flatten() else {
+            continue;
+        };
+        for (u, v, far) in disk(x, y, VALLEY) {
+            let known = valley.get(u, v).flatten();
+            if known.is_none_or(|(known, _)| far < known) {
+                valley.set(u, v, Some((far, place.height)));
             }
         }
     }
-    lake
+    let lakes = Grid::from_fn(|x, y| f32::from(u8::from(planet.lake.get(x, y) == Some(true))));
+    let mut lake = Grid::new(false);
+    let height = Grid::from_fn(|x, y| {
+        if sea.get(x, y) == Some(true) {
+            return SEA;
+        }
+        let own = settle(bed.get(x, y).unwrap_or(0.0));
+        let inside = area.read(&lakes, x, y);
+        let full = area.lake(x, y, inside);
+        let (u, v) = area.on_planet(x, y);
+        let edge = smooth(f32::from(u), f32::from(v), 30.0, 58, planet.seed) * 0.2;
+        if let Some(full) = full.filter(|_| inside + edge > 0.5) {
+            lake.set(x, y, true);
+            return full;
+        }
+        // The ground around a lake holds it, and the ground around a river slopes toward it.
+        let own = full
+            .filter(|_| inside > 0.1)
+            .map_or(own, |full| own.max(full));
+        valley.get(x, y).flatten().map_or(own, |(far, river)| {
+            let share = (far / (f32::from(VALLEY) + 1.0)).min(1.0);
+            let share = share * share * share.mul_add(-2.0, 3.0);
+            (own - river - 0.1).mul_add(share, river + 0.1)
+        })
+    });
+    let mut given = Given {
+        sea,
+        lake,
+        course,
+        height,
+        bed,
+    };
+    for (x, y) in columns() {
+        if let Some(place) = given.course.get(x, y).flatten() {
+            if given.lake.get(x, y) == Some(true) {
+                given.course.set(x, y, None);
+            } else {
+                given.height.set(x, y, place.height);
+            }
+        }
+    }
+    given
 }
 
 /// What the closest river asks of a column.
@@ -240,24 +316,23 @@ struct Bank {
     wet: bool,
 }
 
-fn banks(drain: &Drain, course: &Grid<bool>) -> Grid<Option<Bank>> {
+/// Finds the closest river around each column, from the places on rivers.
+fn banks(rivers: impl Iterator<Item = (i16, i16, Course)>) -> Grid<Option<Bank>> {
     let mut banks: Grid<Option<Bank>> = Grid::new(None);
-    for (x, y) in columns().filter(|(x, y)| course.get(*x, *y) == Some(true)) {
-        let (Some(river), Some(flow)) = (drain.filled.get(x, y), drain.flow.get(x, y)) else {
-            continue;
-        };
+    for (x, y, Course { height, flow }) in rivers {
         let half = WIDTHS
             .into_iter()
             .find(|(least, _)| flow >= *least)
             .map_or(0.6, |(_, half)| half);
-        for (u, v, far) in disk(x, y, VALLEY) {
+        for (u, v, far) in disk(x, y, BANKS) {
             let wet = far <= half;
             let known = banks.get(u, v).flatten();
             let closer = known.is_none_or(|b| {
                 (wet && !b.wet)
-                    || (wet == b.wet && (far < b.far || (far <= b.far && river < b.river)))
+                    || (wet == b.wet && (far < b.far || (far <= b.far && height < b.river)))
             });
             if closer {
+                let river = height;
                 banks.set(u, v, Some(Bank { far, river, wet }));
             }
         }
@@ -272,20 +347,20 @@ fn level_of(height: f32) -> i16 {
         .unwrap_or(0)
 }
 
-/// How far the search for water goes.
-const DRY: i16 = 20;
+/// How far the search for fresh water goes.
+const DRY: i16 = 34;
 
-fn shores(level: &Grid<i16>, water: &Grid<bool>) -> Grid<Shore> {
+fn shores(level: &Grid<i16>, water: impl Fn(i16, i16) -> Option<bool>, reach: i16) -> Grid<Shore> {
     let mut shores = Grid::new(Shore {
-        far: f32::from(DRY) + 1.0,
+        far: f32::from(reach) + 1.0,
         level: 0,
     });
-    for (x, y) in columns().filter(|(x, y)| water.get(*x, *y) == Some(true)) {
+    for (x, y) in columns().filter(|(x, y)| water(*x, *y) == Some(true)) {
         let inner = AROUND
             .iter()
-            .all(|(dx, dy)| water.get(x.saturating_add(*dx), y.saturating_add(*dy)) != Some(false));
+            .all(|(dx, dy)| water(x.saturating_add(*dx), y.saturating_add(*dy)) != Some(false));
         let level = level.get(x, y).unwrap_or(0);
-        for (u, v, far) in disk(x, y, if inner { 0 } else { DRY }) {
+        for (u, v, far) in disk(x, y, if inner { 0 } else { reach }) {
             if shores.get(u, v).is_some_and(|known| far < known.far) {
                 shores.set(u, v, Shore { far, level });
             }
@@ -294,16 +369,22 @@ fn shores(level: &Grid<i16>, water: &Grid<bool>) -> Grid<Shore> {
     shores
 }
 
-/// Every region has a cause. High or steep ground is bare rock, under snow where it is cold. Low
-/// and flat ground next to water stays soaked where it drains badly and gets enough rain.
-/// Elsewhere forests need rain or water close by, and dry ground is left to grass.
-fn regions(relief: &Relief, height: &Grid<f32>, rain: &Grid<f32>, seed: u16) -> Grid<Region> {
-    // The cold side of the map is the north or the south.
-    let pole = if seed % 2 == 0 { -1.0 } else { 1.0 };
+/// The region of every column. Low and flat ground next to fresh water stays soaked where it
+/// drains badly.
+fn regions(relief: &Relief, height: &Grid<f32>, given: &Given, area: &Area) -> Grid<Region> {
+    let seed = area.planet.seed;
+    let coast = shores(&relief.level, |x, y| given.sea.get(x, y), BEACH);
     let first = Grid::from_fn(|x, y| {
+        if given.sea.get(x, y) == Some(true) {
+            return if given.bed.get(x, y).is_some_and(Planet::shallow) {
+                Region::Shallows
+            } else {
+                Region::Sea
+            };
+        }
         let level = relief.level.get(x, y).unwrap_or(0);
-        let height = height.get(x, y).unwrap_or(0.0).max(0.0);
-        let blur = chance(x, y, 4, seed).mul_add(4.0, -2.0);
+        let (u, v) = area.on_planet(x, y);
+        let blur = chance(u, v, 4, seed).mul_add(4.0, -2.0);
         let slope = disk(x, y, 3)
             .filter_map(|(u, v, _)| relief.level.get(u, v))
             .map(|z| z.abs_diff(level))
@@ -312,24 +393,21 @@ fn regions(relief: &Relief, height: &Grid<f32>, rain: &Grid<f32>, seed: u16) -> 
         let low = relief.shore.get(x, y).is_some_and(|shore| {
             level == 0 && slope == 0 && shore.level == level && shore.far <= 14.0
         });
-        let close = relief.shore.get(x, y).map_or(0.0, |s| 1.0 - s.far / 21.0);
-        let moisture = close.mul_add(14.0, rain.get(x, y).unwrap_or(0.0) + blur);
-        // Colder toward the pole and with height.
-        let warmth =
-            (f32::from(y) * pole).mul_add(0.012, height.mul_add(-3.0, blur.mul_add(0.2, 19.8)));
-        if height > blur.mul_add(0.04, MOUNTAIN) || slope >= 3 {
-            if warmth < 0.0 {
-                Region::Snow
-            } else {
-                Region::Rocky
-            }
-        } else if low && drainage(x, y, seed) + blur < 50.0 && moisture > 50.0 {
-            Region::Marsh
-        } else if moisture > 56.0 {
-            Region::Forest
-        } else {
-            Region::Meadow
+        let close = relief
+            .shore
+            .get(x, y)
+            .map_or(0.0, |s| (1.0 - s.far / 21.0).max(0.0));
+        let sand = smooth(f32::from(u), f32::from(v), 30.0, 52, seed).mul_add(4.0, 2.4);
+        let clouds = rough(f32::from(u), f32::from(v), 95.0, 3, 61, seed) * 18.0;
+        Site {
+            height: blur.mul_add(-0.04, height.get(x, y).unwrap_or(0.0).max(0.0)),
+            steep: slope >= 3,
+            beach: level == 0 && coast.get(x, y).is_some_and(|c| c.far <= sand),
+            soaked: low && drainage(u, v, seed) + blur < 50.0,
+            warmth: blur.mul_add(0.3, area.read(&area.planet.warmth, x, y)),
+            moisture: close.mul_add(14.0, area.read(&area.planet.rain, x, y) + clouds + blur),
         }
+        .region()
     });
     // Scraps of marsh are too small to hold water.
     Grid::from_fn(|x, y| {
@@ -350,20 +428,42 @@ fn regions(relief: &Relief, height: &Grid<f32>, rain: &Grid<f32>, seed: u16) -> 
     })
 }
 
-pub fn shape(seed: u16) -> Relief {
-    let plates = plates::draw(seed);
-    let height = Grid::from_fn(|x, y| height(x, y, &plates, seed));
-    let rain = rain(&height, seed);
-    let height = erode(height, &rain);
-    // Small bumps make the rivers wind instead of running straight down even slopes.
-    let height = Grid::from_fn(|x, y| {
-        let bump = rough(f32::from(x), f32::from(y), 13.0, 2, 34, seed);
-        bump.mul_add(0.32, height.get(x, y).unwrap_or(0.0))
+pub fn shape(planet: &Planet, spot: (i16, i16)) -> Relief {
+    let area = Area { planet, spot };
+    let mut given = receive(&area);
+    let is_sea = |sea: &Grid<bool>, x, y| sea.get(x, y) == Some(true);
+    let still = Grid::from_fn(|x, y| {
+        is_sea(&given.sea, x, y)
+            || given.lake.get(x, y) == Some(true)
+            || given.course.get(x, y).flatten().is_some()
     });
-    let drain = drain(&height, &rain);
-    let river = rivers(&height, &drain);
-    let lake = lakes(&height, &drain, &river);
-    let banks = banks(&drain, &river);
+    let rain = Grid::from_fn(|x, y| area.read(&planet.rain, x, y));
+    let height = std::mem::replace(&mut given.height, Grid::new(0.0));
+    let height = water::erode(height, &rain, &still);
+    // Small bumps make the streams wind instead of running straight down even slopes.
+    let height = Grid::from_fn(|x, y| {
+        let own = height.get(x, y).unwrap_or(0.0);
+        if still.get(x, y) == Some(true) {
+            return own;
+        }
+        let (u, v) = area.on_planet(x, y);
+        rough(f32::from(u), f32::from(v), 13.0, 2, 34, planet.seed).mul_add(0.32, own)
+    });
+    let drain = water::drain(&height, &rain, &still);
+    let stream = water::rivers(&height, &drain, SPRING);
+    let lake = water::lakes(&height, &drain, &stream, LAKE);
+    let courses = columns().filter_map(|(x, y)| {
+        if is_sea(&given.sea, x, y) || given.lake.get(x, y) == Some(true) {
+            return None;
+        }
+        if let Some(place) = given.course.get(x, y).flatten() {
+            return Some((x, y, place));
+        }
+        stream.get(x, y).filter(|wet| *wet)?;
+        let (height, flow) = (drain.filled.get(x, y)?, drain.flow.get(x, y)?);
+        Some((x, y, Course { height, flow }))
+    });
+    let banks = banks(courses);
     let mut water = Grid::new(false);
     let mut level = Grid::new(0);
     for (x, y) in columns() {
@@ -371,10 +471,11 @@ pub fn shape(seed: u16) -> Relief {
             continue;
         };
         let bank = banks.get(x, y).flatten();
-        let lake = lake.get(x, y) == Some(true);
-        let wet = lake || bank.is_some_and(|b| b.wet);
+        let flat = lake.get(x, y) == Some(true) || given.lake.get(x, y) == Some(true);
+        let salt = is_sea(&given.sea, x, y);
+        let wet = flat || salt || bank.is_some_and(|b| b.wet);
         // Banks never stand below the river and climb away from it.
-        let shaped = bank.filter(|_| !lake).map_or(full, |b| {
+        let shaped = bank.filter(|_| !flat).map_or(full, |b| {
             if b.wet {
                 b.river
             } else {
@@ -382,26 +483,32 @@ pub fn shape(seed: u16) -> Relief {
             }
         });
         // Hard rock high above the water breaks into cliffs of two levels.
-        let steep = smooth(f32::from(x), f32::from(y), 60.0, 7, seed) > 0.12;
-        let plain = level_of(shaped);
+        let (u, v) = area.on_planet(x, y);
+        let steep = smooth(f32::from(u), f32::from(v), 60.0, 7, planet.seed) > 0.12;
+        let plain = if salt { 0 } else { level_of(shaped) };
         let cliff = steep && !wet && bank.is_none() && shaped >= 3.0;
         let drop = if cliff { plain.rem_euclid(2) } else { 0 };
         water.set(x, y, wet);
         level.set(x, y, plain.saturating_sub(drop));
     }
     raise_banks(&mut level, &water);
-    let shore = shores(&level, &water);
+    let fresh = |x, y| Some(water.get(x, y)? && !is_sea(&given.sea, x, y));
+    let shore = shores(&level, fresh, DRY);
     let mut relief = Relief {
         level,
         water,
         region: Grid::new(Region::Meadow),
         shore,
-        province: plates.province,
+        province: Grid::from_fn(|x, y| {
+            let (u, v) = area.tile(x, y);
+            planet.province.get(u, v).unwrap_or(Province::Basin)
+        }),
     };
-    // The wind meets the mountains as erosion left them.
-    let rain = self::rain(&drain.filled, seed);
-    relief.region = regions(&relief, &drain.filled, &rain, seed);
-    add_pools(&mut relief, seed);
+    relief.region = regions(&relief, &drain.filled, &given, &area);
+    add_pools(&mut relief, planet.seed);
+    // The pools count as fresh water too.
+    let fresh = |x, y| Some(relief.water.get(x, y)? && !is_sea(&given.sea, x, y));
+    relief.shore = shores(&relief.level, fresh, DRY);
     relief
 }
 

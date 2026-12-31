@@ -41,7 +41,7 @@ pub const fn ore_in(rock: Rock, luck: u32) -> Option<Ore> {
         | (Rock::Slate | Rock::Gneiss, 0..=1)
         | (Rock::Granite, 0..=2) => Some(Ore::Iron),
         (Rock::Granite, 3..=7) => Some(Ore::Gold),
-        (Rock::Earth | Rock::Ore(..), _) => None,
+        (Rock::Earth | Rock::Sand | Rock::Ore(..), _) => None,
         _ => Some(Ore::Copper),
     }
 }

@@ -1,7 +1,7 @@
 //! Makes sure that the player can walk from one place to another.
 
 use super::noise::{chance, columns, roll};
-use crate::world::{Block, Cell, Direction, SIDES, TOP, Terrain, World};
+use crate::world::{Block, Cell, Direction, Region, SIDES, TOP, Terrain, World};
 use std::collections::HashMap;
 
 /// Widest water that a ford crosses.
@@ -131,10 +131,13 @@ fn can_climb(world: &World, cell: Cell, way: Direction) -> bool {
         && world.open(cell.offset(back(way), 0))
 }
 
-/// The far bank of the water that starts next to a cell.
+/// The far bank of the river that starts next to a cell. The sea has no fords.
 fn far_bank(world: &World, cell: Cell, way: Direction) -> Option<Cell> {
     let mut at = cell.offset(way, 0);
     for _ in 0..=FORD {
+        if world.region(at.0, at.1).is_some_and(Region::salt) {
+            return None;
+        }
         match world.block(at)? {
             Block::Floor(Terrain::Water) => at = at.offset(way, 0),
             Block::Floor(kind) if kind.open() && at != cell.offset(way, 0) => return Some(at),
