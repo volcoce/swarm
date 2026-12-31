@@ -1,38 +1,56 @@
-use std::collections::{HashMap, VecDeque};
+//! The map and its movement rules. Nothing here knows how the map is drawn.
+
+use std::{
+    cmp::Reverse,
+    collections::{BinaryHeap, HashMap, VecDeque},
+};
 
 pub const EDGE: i16 = 64;
-pub const ROW_HEIGHT: f32 = 0.866_025_4;
+pub const BOTTOM: i16 = -3;
+pub const TOP: i16 = 4;
+const SIDE: usize = 129;
+const LEVELS: usize = 8;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct Cell(pub i16, pub i16);
+/// Travel costs of a straight and a diagonal step, in tenths of a tile.
+const STRAIGHT: u32 = 10;
+const DIAGONAL: u32 = 14;
+
+pub type Direction = (i16, i16);
+
+pub const SIDES: [Direction; 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+const CORNERS: [Direction; 4] = [(-1, -1), (1, -1), (1, 1), (-1, 1)];
+
+/// Column (east), row (south) and level (up).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Cell(pub i16, pub i16, pub i16);
 
 impl Cell {
-    pub fn center(self) -> (f32, f32) {
-        (
-            f32::from(self.1 & 1).mul_add(0.5, f32::from(self.0)),
-            f32::from(self.1) * ROW_HEIGHT,
+    pub const fn offset(self, (dx, dy): Direction, dz: i16) -> Self {
+        Self(
+            self.0.saturating_add(dx),
+            self.1.saturating_add(dy),
+            self.2.saturating_add(dz),
         )
     }
 
-    // Odd rows sit half a tile to the right. A vertical key alternates diagonals.
-    pub const fn step(self, dx: i16, dy: i16) -> Self {
-        let offset = match (dx, dy) {
-            (x, 0) => x,
-            (-1, _) => (self.1 & 1).saturating_sub(1),
-            (1, _) => self.1 & 1,
-            _ => 0,
+    fn index(self) -> Option<usize> {
+        let place = |value: i16, low: i16, size: usize| {
+            usize::try_from(value.checked_sub(low)?)
+                .ok()
+                .filter(|v| *v < size)
         };
-        Self(self.0.saturating_add(offset), self.1.saturating_add(dy))
-    }
-
-    pub fn neighbors(self) -> [Self; 6] {
-        [(-1, 0), (1, 0), (-1, -1), (1, -1), (-1, 1), (1, 1)].map(|(x, y)| self.step(x, y))
+        place(self.2, BOTTOM, LEVELS)?
+            .checked_mul(SIDE)?
+            .checked_add(place(self.1, -EDGE, SIDE)?)?
+            .checked_mul(SIDE)?
+            .checked_add(place(self.0, -EDGE, SIDE)?)
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Terrain {
     Grass,
+    Stone,
     Pine,
     Rock,
     River,
@@ -45,14 +63,15 @@ pub enum Terrain {
 impl Terrain {
     pub const fn name(self) -> &'static str {
         match self {
-            Self::Grass => "Prairie",
-            Self::Pine => "Forêt",
-            Self::Rock => "Roche",
-            Self::River => "Rivière",
-            Self::Bridge => "Pont",
-            Self::Iron => "Fer",
-            Self::Copper => "Cuivre",
-            Self::Coal => "Charbon",
+            Self::Grass => "Grassland",
+            Self::Stone => "Stone floor",
+            Self::Pine => "Forest",
+            Self::Rock => "Rock",
+            Self::River => "River",
+            Self::Bridge => "Bridge",
+            Self::Iron => "Iron",
+            Self::Copper => "Copper",
+            Self::Coal => "Coal",
         }
     }
 
@@ -61,98 +80,155 @@ impl Terrain {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct Tile {
-    pub cell: Cell,
-    pub kind: Terrain,
-    pub shade: u8,
+/// What fills one cell. A floor or a ramp stands at the bottom of its cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Block {
+    Air,
+    Solid,
+    Floor(Terrain),
+    /// Climbs one level toward the given side.
+    Ramp(Direction),
+}
+
+impl Block {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Air => "Open air",
+            Self::Solid => "Solid rock",
+            Self::Floor(terrain) => terrain.name(),
+            Self::Ramp(_) => "Ramp",
+        }
+    }
+
+    pub const fn open(self) -> bool {
+        match self {
+            Self::Air | Self::Solid => false,
+            Self::Floor(terrain) => terrain.open(),
+            Self::Ramp(_) => true,
+        }
+    }
 }
 
 pub struct World {
     pub seed: u16,
-    pub tiles: Vec<Tile>,
-    lookup: HashMap<Cell, Terrain>,
-}
-
-fn terrain(cell: Cell, seed: u16) -> Tile {
-    use Terrain::{Bridge, Coal, Copper, Grass, Iron, Pine, River, Rock};
-    let (x, y) = cell.center();
-    let phase = f32::from(seed % 97);
-    let wave = y.mul_add(0.18, phase).sin();
-    let river = (x - (2.4f32.mul_add(wave, 11.0) + (y * 0.07).sin())).abs();
-    let [col_low, col_high] = cell.0.to_le_bytes();
-    let [row_low, row_high] = cell.1.to_le_bytes();
-    let n = u32::from_le_bytes([col_low, row_low, col_high, row_high])
-        .wrapping_add(u32::from(seed))
-        .wrapping_mul(2_654_435_761);
-    let [shade, _, jitter, _] = (n ^ n.rotate_left(13)).to_le_bytes();
-    let noise = f32::from(jitter) / 255.0;
-    let grove = x.mul_add(0.32, phase).sin()
-        + y.mul_add(0.48, -phase).cos()
-        + x.mul_add(0.22, y * 0.31).sin();
-    let near = |u: f32, v: f32| (x - u).hypot(y - v) < 1.25 + noise;
-    let kind = if river < 0.45f32.mul_add((y * 0.4).sin(), 1.8) {
-        if cell.1 % 24 == 0 { Bridge } else { River }
-    } else if x.hypot(y) < 5.0 || (cell.1 % 24 == 0 && (0.0..=17.0).contains(&x)) {
-        Grass
-    } else if near(-7.0, -4.0) {
-        Iron
-    } else if near(-9.0, 4.0) {
-        Copper
-    } else if near(5.5, 5.0) {
-        Coal
-    } else if near(4.0, -6.0) {
-        Rock
-    } else if grove + noise > 2.0 || near(-6.0, 0.0) {
-        Pine
-    } else if grove - noise < -2.96 {
-        Rock
-    } else {
-        Grass
-    };
-    Tile { cell, kind, shade }
+    blocks: Vec<Block>,
 }
 
 impl World {
     pub fn new(seed: u16) -> Self {
-        let tiles: Vec<_> = (-EDGE..=EDGE)
-            .flat_map(|r| (-EDGE..=EDGE).map(move |i| terrain(Cell(i, r), seed)))
-            .collect();
-        let lookup = tiles.iter().map(|t| (t.cell, t.kind)).collect();
-        Self {
+        let mut world = Self {
             seed,
-            tiles,
-            lookup,
+            blocks: vec![Block::Air; SIDE.saturating_mul(SIDE).saturating_mul(LEVELS)],
+        };
+        crate::mapgen::fill(&mut world);
+        world
+    }
+
+    pub fn set(&mut self, cell: Cell, block: Block) {
+        if let Some(slot) = cell.index().and_then(|i| self.blocks.get_mut(i)) {
+            *slot = block;
         }
     }
 
-    pub fn open(&self, cell: Cell) -> bool {
-        self.lookup.get(&cell).is_some_and(|t| t.open())
+    /// The content of a cell, or nothing outside the map.
+    pub fn block(&self, cell: Cell) -> Option<Block> {
+        self.blocks.get(cell.index()?).copied()
     }
 
+    pub fn open(&self, cell: Cell) -> bool {
+        self.block(cell).is_some_and(Block::open)
+    }
+
+    /// The first thing met when looking straight down a column from a level.
+    pub fn top(&self, x: i16, y: i16, level: i16) -> Option<(Cell, Block)> {
+        (BOTTOM..=level).rev().find_map(|z| {
+            let cell = Cell(x, y, z);
+            self.block(cell)
+                .filter(|b| *b != Block::Air)
+                .map(|b| (cell, b))
+        })
+    }
+
+    /// Whether nothing but air stands above a cell.
+    pub fn outdoors(&self, cell: Cell) -> bool {
+        self.top(cell.0, cell.1, TOP)
+            .is_some_and(|(top, _)| top == cell)
+    }
+
+    /// The height on which somebody in this cell stands.
+    pub fn footing(&self, cell: Cell) -> f32 {
+        let half = matches!(self.block(cell), Some(Block::Ramp(_)));
+        f32::from(u8::from(half)).mul_add(0.5, f32::from(cell.2))
+    }
+
+    /// Where one step leads. Ramps change level, and diagonals never cut a corner.
+    pub fn step(&self, from: Cell, way: Direction) -> Option<Cell> {
+        let flat = from.offset(way, 0);
+        if way.0 != 0 && way.1 != 0 {
+            let clear = self.open(flat)
+                && self.open(from.offset((way.0, 0), 0))
+                && self.open(from.offset((0, way.1), 0));
+            return clear.then_some(flat);
+        }
+        if self.block(from) == Some(Block::Ramp(way)) {
+            let up = from.offset(way, 1);
+            return self.open(up).then_some(up);
+        }
+        if self.open(flat) {
+            return Some(flat);
+        }
+        let down = from.offset(way, -1);
+        let back = (way.0.saturating_neg(), way.1.saturating_neg());
+        (self.block(flat) == Some(Block::Air) && self.block(down) == Some(Block::Ramp(back)))
+            .then_some(down)
+    }
+
+    pub fn neighbors(&self, cell: Cell) -> impl Iterator<Item = (Cell, u32)> + '_ {
+        let straight = SIDES.into_iter().map(|way| (way, STRAIGHT));
+        let diagonal = CORNERS.into_iter().map(|way| (way, DIAGONAL));
+        straight
+            .chain(diagonal)
+            .filter_map(move |(way, cost)| Some((self.step(cell, way)?, cost)))
+    }
+
+    /// A shortest route (A*), crossing levels by ramps where needed.
     pub fn path(&self, start: Cell, goal: Cell) -> Option<VecDeque<Cell>> {
         if !self.open(goal) || !self.open(start) {
             return None;
         }
-        let mut frontier = VecDeque::from([start]);
-        let mut parent = HashMap::from([(start, start)]);
-        while let Some(cell) = frontier.pop_front() {
+        let mut frontier = BinaryHeap::from([Reverse((estimate(start, goal), 0_u32, start))]);
+        let mut best = HashMap::from([(start, (0, start))]);
+        while let Some(Reverse((_, cost, cell))) = frontier.pop() {
             if cell == goal {
                 let mut result = VecDeque::new();
                 let mut node = goal;
                 while node != start {
                     result.push_front(node);
-                    node = *parent.get(&node)?;
+                    node = best.get(&node)?.1;
                 }
                 return Some(result);
             }
-            for other in cell.neighbors() {
-                if self.open(other) && !parent.contains_key(&other) {
-                    parent.insert(other, cell);
-                    frontier.push_back(other);
+            if best.get(&cell).is_some_and(|(known, _)| *known < cost) {
+                continue;
+            }
+            for (other, price) in self.neighbors(cell) {
+                let total = cost.saturating_add(price);
+                if best.get(&other).is_none_or(|(known, _)| total < *known) {
+                    best.insert(other, (total, cell));
+                    let rank = total.saturating_add(estimate(other, goal));
+                    frontier.push(Reverse((rank, total, other)));
                 }
             }
         }
         None
     }
+}
+
+fn estimate(from: Cell, to: Cell) -> u32 {
+    let dx = u32::from(from.0.abs_diff(to.0));
+    let dy = u32::from(from.1.abs_diff(to.1));
+    let slant = dx.min(dy).saturating_mul(DIAGONAL);
+    dx.abs_diff(dy)
+        .saturating_mul(STRAIGHT)
+        .saturating_add(slant)
 }

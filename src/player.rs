@@ -1,7 +1,5 @@
-use crate::world::{Cell, World};
+use crate::world::{Cell, Direction, World};
 use std::collections::VecDeque;
-
-pub type Direction = (i16, i16);
 
 #[derive(Default)]
 pub struct Player {
@@ -29,29 +27,40 @@ impl Player {
         true
     }
 
-    pub fn position(&self) -> (f32, f32) {
-        let (x, y) = self.cell.center();
-        let (u, v) = self.path.front().copied().unwrap_or(self.cell).center();
+    /// Column, row and height, between two cells while walking.
+    pub fn position(&self, world: &World) -> (f32, f32, f32) {
+        let next = self.path.front().copied().unwrap_or(self.cell);
+        let blend = |from: f32, to: f32| (to - from).mul_add(self.progress, from);
         (
-            (u - x).mul_add(self.progress, x),
-            (v - y).mul_add(self.progress, y),
+            blend(f32::from(self.cell.0), f32::from(next.0)),
+            blend(f32::from(self.cell.1), f32::from(next.1)),
+            blend(world.footing(self.cell), world.footing(next)),
         )
     }
 
+    /// Starts toward the wanted side. A blocked diagonal slides along the obstacle.
     fn start_step(&mut self, world: &World, held: Option<Direction>) {
         if self.path.is_empty() {
             if let Some((x, y)) = self.queued.take().or(held) {
-                let next = self.cell.step(x, y);
-                if world.open(next) {
-                    self.path.push_back(next);
-                } else if x == 0 {
-                    let side = if self.cell.1 & 1 == 0 { -1 } else { 1 };
-                    let alt = self.cell.step(side, y);
-                    if world.open(alt) {
-                        self.path.push_back(alt);
-                    }
-                }
+                let next = [(x, y), (x, 0), (0, y)]
+                    .into_iter()
+                    .filter(|way| *way != (0, 0))
+                    .find_map(|way| world.step(self.cell, way));
+                self.path.extend(next);
             }
+        }
+    }
+
+    /// Tiles crossed by the current step, so that diagonals are not faster.
+    fn stride(&self) -> f32 {
+        let diagonal = self
+            .path
+            .front()
+            .is_some_and(|next| next.0 != self.cell.0 && next.1 != self.cell.1);
+        if diagonal {
+            std::f32::consts::SQRT_2
+        } else {
+            1.0
         }
     }
 
@@ -70,7 +79,9 @@ impl Player {
         if self.path.is_empty() {
             return;
         }
-        self.progress = dt.clamp(0.0, 0.1).mul_add(6.5, self.progress);
+        self.progress = dt
+            .clamp(0.0, 0.1)
+            .mul_add(6.5 / self.stride(), self.progress);
         if self.progress >= 1.0 {
             if let Some(next) = self.path.pop_front() {
                 self.cell = next;

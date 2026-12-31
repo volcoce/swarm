@@ -1,3 +1,4 @@
+mod mapgen;
 mod player;
 mod view;
 mod world;
@@ -6,9 +7,9 @@ use macroquad::prelude::{
     Conf, KeyCode, MouseButton, get_frame_time, is_key_down, is_key_pressed, is_mouse_button_down,
     is_mouse_button_pressed, mouse_position, mouse_wheel, next_frame,
 };
-use player::{Direction, Player};
+use player::Player;
 use view::View;
-use world::World;
+use world::{Direction, World};
 
 fn window() -> Conf {
     Conf {
@@ -66,14 +67,21 @@ async fn main() {
             if is_key_pressed(KeyCode::Key0) {
                 view.zoom = 1.0;
             }
+            // R and F sit in the same place on QWERTY and AZERTY keyboards.
+            if is_key_pressed(KeyCode::R) || is_key_pressed(KeyCode::PageUp) {
+                view.change_level(1);
+            }
+            if is_key_pressed(KeyCode::F) || is_key_pressed(KeyCode::PageDown) {
+                view.change_level(-1);
+            }
             if is_mouse_button_down(MouseButton::Right) {
                 view.pan(last_mouse.0 - mouse.0, last_mouse.1 - mouse.1);
             }
             let held = direction(is_key_down);
             let pressed = direction(is_key_pressed).map(|d| held.unwrap_or(d));
             if is_mouse_button_pressed(MouseButton::Left) {
-                if let Some(tile) = view.pick(&world, mouse) {
-                    if player.go_to(&world, tile.cell) {
+                if let Some((cell, _)) = view.pick(&world, &player, mouse) {
+                    if player.go_to(&world, cell) {
                         view.follow = true;
                     } else {
                         view.blocked = 1.2;
@@ -84,7 +92,7 @@ async fn main() {
                 view.follow = true;
             }
             player.tick(&world, dt, held, pressed);
-            view.track(&player, dt);
+            view.track(&world, &player, dt);
         }
         last_mouse = mouse;
         view.draw(&world, &player, mouse);

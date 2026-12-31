@@ -1,14 +1,22 @@
+//! Draws the map from above at a slight tilt: one level up shifts a tile up the screen.
+
 use crate::{
+    mapgen::hash,
     player::Player,
-    world::{Cell, EDGE, ROW_HEIGHT, Terrain, Tile, World},
+    world::{BOTTOM, Block, Cell, Direction, EDGE, TOP, Terrain, World},
 };
 use macroquad::prelude::{
-    Color, clear_background, draw_circle, draw_hexagon, draw_poly_lines, draw_rectangle, draw_text,
+    Color, Vec2, clear_background, draw_circle, draw_hexagon, draw_line, draw_rectangle, draw_text,
     draw_triangle, screen_height, screen_width, vec2,
 };
 const INK: Color = Color::from_hex(0x19_2d_31);
 const GOLD: Color = Color::from_hex(0xff_da_79);
 const WHITE: Color = Color::from_hex(0xff_fc_e5);
+
+/// Height of one level on screen, in tiles.
+const LIFT: f32 = 0.5;
+/// Opacity of the high ground that hides the player.
+const VEIL: f32 = 0.3;
 
 pub struct View {
     pub grid: bool,
@@ -16,6 +24,10 @@ pub struct View {
     pub follow: bool,
     pub zoom: f32,
     pub blocked: f32,
+    pub level: i16,
+    /// The level chosen by hand, instead of the whole landscape.
+    cut: Option<i16>,
+    /// Column and row at the middle of the screen, the row being shifted by its height.
     center: (f32, f32),
 }
 
@@ -27,6 +39,8 @@ impl Default for View {
             follow: true,
             zoom: 1.0,
             blocked: 0.0,
+            level: 0,
+            cut: None,
             center: (0.0, 0.0),
         }
     }
@@ -40,6 +54,303 @@ fn label(text: &str, x: f32, y: f32, color: Color) {
     draw_text(text, x * d, y * d, 20.0 * d, color);
 }
 
+/// Lower levels fade into the distance and higher ones catch a little more light.
+fn tone(hex: u32, depth: i16, clarity: f32) -> Color {
+    let color = Color::from_hex(hex);
+    let keep = clarity.powi(i32::from(depth.max(0)));
+    let light = 0.05 * f32::from(depth.min(0).saturating_neg());
+    let fade = |value: f32, far: f32| {
+        let value = (1.0 - value).mul_add(light, value);
+        (value - far).mul_add(keep, far)
+    };
+    Color::new(
+        fade(color.r, 0.12),
+        fade(color.g, 0.20),
+        fade(color.b, 0.26),
+        1.0,
+    )
+}
+
+/// Opacity of a column. It drops where high ground stands between the camera and the player.
+pub fn veil(cell: Cell, block: Block, (x, y, height): (f32, f32, f32)) -> f32 {
+    let row = f32::from(cell.1);
+    if row <= y || f32::from(roof(cell, block)) <= height {
+        return 1.0;
+    }
+    let tree = if block == Block::Floor(Terrain::Pine) {
+        0.3
+    } else {
+        0.0
+    };
+    let edge = f32::from(roof(cell, block)).mul_add(-LIFT, row) - 0.5 - tree;
+    let feet = height.mul_add(-LIFT, y) + 0.35;
+    let aside = (f32::from(cell.0) - x).abs() - 1.0;
+    let below = (edge - feet) * 2.0;
+    (1.0 - VEIL).mul_add(aside.max(below).clamp(0.0, 1.0), VEIL)
+}
+
+/// Height at which a block is seen from above. The cut through solid ground is a level higher.
+fn roof(cell: Cell, block: Block) -> i16 {
+    cell.2
+        .saturating_add(i16::from(u8::from(block == Block::Solid)))
+}
+
+/// Heights of the north-west, north-east, south-east and south-west corners.
+fn corners(cell: Cell, block: Block) -> [f32; 4] {
+    let base = f32::from(roof(cell, block));
+    let rise = match block {
+        Block::Ramp((0, -1)) => [1.0, 1.0, 0.0, 0.0],
+        Block::Ramp((1, _)) => [0.0, 1.0, 1.0, 0.0],
+        Block::Ramp((0, _)) => [0.0, 0.0, 1.0, 1.0],
+        Block::Ramp(_) => [1.0, 0.0, 0.0, 1.0],
+        _ => [0.0; 4],
+    };
+    rise.map(|h| base + h)
+}
+
+/// The cell seen at a point of the tilted plane. The southernmost column hides the others,
+/// unless it is left out by the filter.
+pub fn cell_at(
+    world: &World,
+    level: i16,
+    (x, y): (f32, f32),
+    shown: impl Fn(Cell, Block) -> bool,
+) -> Option<(Cell, Block)> {
+    let column = (-EDGE..=EDGE).find(|c| (x - f32::from(*c)).abs() <= 0.5)?;
+    (-EDGE..=EDGE).rev().find_map(|row| {
+        let (cell, block) = world.top(column, row, level)?;
+        let [nw, ne, _, _] = corners(cell, block);
+        let north = (nw + ne).mul_add(-0.5 * LIFT, f32::from(row) - 0.5);
+        let south = f32::from(foot(world, cell, level)).mul_add(-LIFT, f32::from(row) + 0.5);
+        (north <= y && y <= south && shown(cell, block)).then_some((cell, block))
+    })
+}
+
+/// Height at which the south face of a column meets the next one.
+fn foot(world: &World, cell: Cell, level: i16) -> i16 {
+    let own = world.block(cell).map_or(0, |block| roof(cell, block));
+    world
+        .top(cell.0, cell.1.saturating_add(1), level)
+        .map_or(0, |(c, b)| roof(c, b))
+        .min(own)
+}
+
+/// Places the tilted plane on the screen.
+#[derive(Clone, Copy)]
+struct Canvas {
+    scale: f32,
+    origin: (f32, f32),
+    /// Nothing above this level is drawn.
+    ceiling: i16,
+    /// The level that keeps its plain colors.
+    level: i16,
+    alpha: f32,
+    /// Share of its color that a tile keeps for each level below.
+    clarity: f32,
+    /// Set where the next column to the south is transparent and shows this one's base.
+    bared: bool,
+    grid: bool,
+}
+
+impl Canvas {
+    fn point(&self, x: f32, y: f32, height: f32) -> Vec2 {
+        vec2(
+            x.mul_add(self.scale, self.origin.0),
+            height.mul_add(-LIFT, y).mul_add(self.scale, self.origin.1),
+        )
+    }
+
+    fn tone(&self, hex: u32, z: i16) -> Color {
+        Color {
+            a: self.alpha,
+            ..tone(hex, self.level.saturating_sub(z), self.clarity)
+        }
+    }
+
+    fn shade(&self, opacity: f32) -> Color {
+        Color::new(0.0, 0.0, 0.0, opacity * self.alpha)
+    }
+
+    fn middle(&self, world: &World, cell: Cell) -> Vec2 {
+        self.point(f32::from(cell.0), f32::from(cell.1), world.footing(cell))
+    }
+
+    fn outline(&self, cell: Cell, block: Block) -> [Vec2; 4] {
+        let (x, y) = (f32::from(cell.0), f32::from(cell.1));
+        let [nw, ne, se, sw] = corners(cell, block);
+        [
+            self.point(x - 0.5, y - 0.5, nw),
+            self.point(x + 0.5, y - 0.5, ne),
+            self.point(x + 0.5, y + 0.5, se),
+            self.point(x - 0.5, y + 0.5, sw),
+        ]
+    }
+
+    fn ring(&self, cell: Cell, block: Block, width: f32, color: Color) {
+        let [nw, ne, se, sw] = self.outline(cell, block);
+        for (a, b) in [(nw, ne), (ne, se), (se, sw), (sw, nw)] {
+            draw_line(a.x, a.y, b.x, b.y, width * dpi(), color);
+        }
+    }
+
+    fn ground(&self, world: &World, cell: Cell, block: Block) {
+        let [shade, ..] = hash(cell.0, cell.1, world.seed);
+        let color = match block {
+            Block::Solid if cell.2 < 0 => 0x3b_3c_42,
+            Block::Solid => 0x62_57_4a,
+            Block::Ramp(_) if cell.2 < 0 => 0xa0_96_86,
+            Block::Ramp(_) => 0xc6_b1_74,
+            Block::Floor(Terrain::River | Terrain::Bridge) => 0x39_9e_ad,
+            Block::Floor(_) if cell.2 < 0 && shade < 128 => 0x86_80_78,
+            Block::Floor(_) if cell.2 < 0 => 0x80_7a_73,
+            Block::Floor(Terrain::Pine) => 0x88_af_61,
+            _ if shade < 85 => 0xa2_bf_68,
+            _ if shade < 170 => 0xa9_c7_6e,
+            _ => 0xa5_c2_6a,
+        };
+        let color = self.tone(color, cell.2);
+        // Seams between see-through tiles would show, so only solid ones overlap.
+        let overlap = if self.alpha < 1.0 { 0.0 } else { 0.35 };
+        if self.alpha < 1.0 {
+            // The ground on which this column stands, seen through it.
+            let (x, y) = (f32::from(cell.0) - 0.5, f32::from(cell.1) - 0.5);
+            let at = self.point(x, y, f32::from(self.level));
+            let size = self.scale + 0.35;
+            draw_rectangle(at.x, at.y, size, size, Color::from_hex(0x62_57_4a));
+        }
+        let [nw, ne, se, sw] = self.outline(cell, block);
+        if matches!(block, Block::Ramp(_)) {
+            draw_triangle(nw, ne, se, color);
+            draw_triangle(nw, se, sw, color);
+        } else {
+            draw_rectangle(
+                nw.x,
+                nw.y,
+                se.x - nw.x + overlap,
+                se.y - nw.y + overlap,
+                color,
+            );
+        }
+        self.south_face(world, cell, block, overlap);
+        if self.grid {
+            let line = self.shade(0.13);
+            draw_line(nw.x, nw.y, ne.x, ne.y, dpi(), line);
+            draw_line(nw.x, nw.y, sw.x, sw.y, dpi(), line);
+        }
+        if let Block::Ramp(way) = block {
+            self.chevrons(cell, way);
+        } else {
+            self.ledges(world, cell, block, [nw, ne, se, sw]);
+        }
+    }
+
+    /// The rock seen below a floor or a cut, down to the next column to the south.
+    fn south_face(&self, world: &World, cell: Cell, block: Block, overlap: f32) {
+        let (x, y) = (f32::from(cell.0), f32::from(cell.1) + 0.5);
+        let mut low = foot(world, cell, self.ceiling);
+        let mut high = roof(cell, block);
+        if self.bared {
+            low = low.min(self.level);
+            high = high.saturating_add(i16::from(u8::from(block == Block::Ramp((0, 1)))));
+        }
+        for z in low..high {
+            let solid = matches!(
+                world.block(Cell(cell.0, cell.1, z)),
+                Some(Block::Solid | Block::Ramp(_))
+            );
+            let color = match (solid, z < 0) {
+                (false, _) => 0x14_18_1c,
+                (true, true) => 0x5d_5a_5b,
+                (true, false) => 0x8d_78_5c,
+            };
+            let at = self.point(x - 0.5, y, f32::from(z) + 1.0);
+            let high = LIFT * self.scale;
+            draw_rectangle(
+                at.x,
+                at.y,
+                self.scale + overlap,
+                high + overlap,
+                self.tone(color, z),
+            );
+            if solid {
+                let seam = if cell.0 & 1 == 0 { 0.38 } else { 0.62 };
+                draw_rectangle(
+                    at.x,
+                    high.mul_add(seam, at.y),
+                    self.scale,
+                    high * 0.08,
+                    self.shade(0.16),
+                );
+            }
+        }
+        if let Block::Ramp((side, 0)) = block {
+            let south = world.block(cell.offset((0, 1), 0));
+            if !matches!(south, Some(Block::Solid | Block::Ramp(_))) {
+                let base = f32::from(cell.2);
+                let edge = f32::from(side).mul_add(0.5, x);
+                draw_triangle(
+                    self.point(x - 0.5, y, base),
+                    self.point(x + 0.5, y, base),
+                    self.point(edge, y, base + 1.0),
+                    self.tone(0x8d_78_5c, cell.2),
+                );
+            }
+        }
+    }
+
+    /// Marks every side where the ground drops, including those that hide their face.
+    fn ledges(&self, world: &World, cell: Cell, block: Block, [nw, ne, se, sw]: [Vec2; 4]) {
+        let own = roof(cell, block);
+        let dark = Color::new(0.08, 0.12, 0.12, 0.6 * self.alpha);
+        for (way, a, b) in [
+            ((0, -1), nw, ne),
+            ((1, 0), ne, se),
+            ((0, 1), sw, se),
+            ((-1, 0), nw, sw),
+        ] {
+            let next = cell.offset(way, 0);
+            let Some((other, kind)) = world.top(next.0, next.1, self.ceiling) else {
+                continue;
+            };
+            let joined = matches!(kind, Block::Ramp(_)) && world.step(cell, way) == Some(other);
+            if roof(other, kind) < own && !joined {
+                draw_line(a.x, a.y, b.x, b.y, (self.scale * 0.07).max(dpi()), dark);
+            } else if way == (-1, 0) && roof(other, kind) > own {
+                let shadow = self.shade(0.18);
+                draw_rectangle(a.x, a.y, self.scale * 0.18, b.y - a.y, shadow);
+            }
+        }
+    }
+
+    /// Two arrows pointing up the slope.
+    fn chevrons(&self, cell: Cell, (dx, dy): Direction) {
+        let (x, y) = (f32::from(cell.0), f32::from(cell.1));
+        let (dx, dy) = (f32::from(dx), f32::from(dy));
+        let place = |along: f32, across: f32| {
+            self.point(
+                dy.mul_add(-across, dx.mul_add(along, x)),
+                dx.mul_add(across, dy.mul_add(along, y)),
+                f32::from(cell.2) + 0.5 + along,
+            )
+        };
+        for start in [-0.3, 0.02] {
+            let tip = place(start + 0.24, 0.0);
+            for side in [-0.27, 0.27] {
+                let end = place(start, side);
+                let width = (self.scale * 0.08).max(dpi());
+                draw_line(
+                    tip.x,
+                    tip.y,
+                    end.x,
+                    end.y,
+                    width,
+                    self.tone(0x6b_55_38, cell.2),
+                );
+            }
+        }
+    }
+}
+
 impl View {
     fn scale(&self) -> f32 {
         (screen_width() / 40.0).clamp(24.0 * dpi(), 40.0 * dpi()) * self.zoom
@@ -49,118 +360,206 @@ impl View {
         self.follow = false;
         let edge = f32::from(EDGE);
         self.center.0 = (self.center.0 + x / self.scale()).clamp(-edge, edge);
-        self.center.1 =
-            (self.center.1 + y / self.scale()).clamp(-edge * ROW_HEIGHT, edge * ROW_HEIGHT);
+        self.center.1 = (self.center.1 + y / self.scale()).clamp(-edge - 2.0, edge + 2.0);
     }
 
-    pub fn track(&mut self, player: &Player, dt: f32) {
+    /// Whether the whole landscape shows. Under a roof, or while looking at a chosen level,
+    /// the ground is cut at that level instead.
+    fn landscape(&self, world: &World, player: &Player) -> bool {
+        self.cut.is_none() && world.outdoors(player.cell)
+    }
+
+    /// The highest level drawn.
+    fn ceiling(&self, world: &World, player: &Player) -> i16 {
+        if self.landscape(world, player) {
+            TOP
+        } else {
+            self.level
+        }
+    }
+
+    /// Cuts the ground at another level while keeping the same columns under the camera.
+    pub fn change_level(&mut self, by: i16) {
+        let level = self.level.saturating_add(by).clamp(BOTTOM, TOP);
+        let moved = f32::from(level.saturating_sub(self.level));
+        self.center.1 = moved.mul_add(-LIFT, self.center.1);
+        self.level = level;
+        self.cut = Some(level);
+        self.follow = false;
+    }
+
+    pub fn track(&mut self, world: &World, player: &Player, dt: f32) {
         self.blocked = (self.blocked - dt).max(0.0);
         if self.follow {
-            let (x, y) = player.position();
+            self.cut = None;
+            self.level = player.cell.2;
+            let (x, y, height) = player.position(world);
+            let y = height.mul_add(-LIFT, y);
             let f = 1.0 - (-dt * 12.0).exp();
             self.center.0 = (x - self.center.0).mul_add(f, self.center.0);
             self.center.1 = (y - self.center.1).mul_add(f, self.center.1);
         }
     }
 
-    pub fn pick<'map>(&self, world: &'map World, mouse: (f32, f32)) -> Option<&'map Tile> {
+    /// The cell under the mouse, looking through the high ground that hides the player.
+    pub fn pick(&self, world: &World, player: &Player, mouse: (f32, f32)) -> Option<(Cell, Block)> {
         let x = screen_width().mul_add(-0.5, mouse.0) / self.scale() + self.center.0;
         let y = screen_height().mul_add(-0.5, mouse.1) / self.scale() + self.center.1;
-        world.tiles.iter().find(|tile| {
-            let (u, v) = tile.cell.center();
-            let dist_x = (x - u).abs();
-            let dist_y = (y - v).abs();
-            dist_x <= 0.5 && dist_y.mul_add(2.0 * ROW_HEIGHT, dist_x) <= 1.0
+        let ceiling = self.ceiling(world, player);
+        let position = player.position(world);
+        cell_at(world, ceiling, (x, y), |cell, block| {
+            veil(cell, block, position) > 0.65
         })
+        .or_else(|| cell_at(world, ceiling, (x, y), |_, _| true))
     }
 
     pub fn draw(&self, world: &World, player: &Player, mouse: (f32, f32)) {
-        clear_background(Color::from_hex(0x31_8c_a0));
+        let ceiling = self.ceiling(world, player);
+        clear_background(Color::from_hex(if ceiling < 0 {
+            0x1c_20_26
+        } else {
+            0x31_8c_a0
+        }));
         let scale = self.scale();
-        let width = screen_width();
-        let height = screen_height();
-        let screen = |(u, v): (f32, f32)| {
-            (
-                (u - self.center.0).mul_add(scale, width * 0.5),
-                (v - self.center.1).mul_add(scale, height * 0.5),
-            )
+        let (half_width, half_height) = (screen_width() * 0.5, screen_height() * 0.5);
+        let canvas = Canvas {
+            scale,
+            origin: (
+                self.center.0.mul_add(-scale, half_width),
+                self.center.1.mul_add(-scale, half_height),
+            ),
+            ceiling,
+            level: self.level,
+            alpha: 1.0,
+            bared: false,
+            // The open landscape stays bright from a summit. A cut needs stronger depth.
+            clarity: if self.landscape(world, player) {
+                0.92
+            } else {
+                0.76
+            },
+            grid: self.grid,
         };
-        let radius = scale / 1.732_050_8;
-        let mut objects = Vec::new();
-        for tile in &world.tiles {
-            let (x, y) = screen(tile.cell.center());
-            if x < -scale || y < -scale || x > width + scale || y > height + scale {
+        let columns: Vec<_> = (-EDGE..=EDGE)
+            .filter(|x| (f32::from(*x) - self.center.0).abs() < half_width / scale + 1.0)
+            .collect();
+        let position = player.position(world);
+        let next = player.path.front().map_or(player.cell.1, |c| c.1);
+        let sees = |cell: Cell| {
+            world
+                .top(cell.0, cell.1, ceiling)
+                .is_some_and(|(top, _)| top == cell)
+        };
+        for y in -EDGE..=EDGE {
+            // Raised and sunken tiles reach the screen from a few rows away.
+            if (f32::from(y) - self.center.1).abs() > half_height / scale + 5.0 {
                 continue;
             }
-            let water = matches!(tile.kind, Terrain::River | Terrain::Bridge);
-            let color = match tile.kind {
-                Terrain::River | Terrain::Bridge => 0x39_9e_ad,
-                Terrain::Pine => 0x88_af_61,
-                _ if tile.shade < 85 => 0xa2_bf_68,
-                _ if tile.shade < 170 => 0xa9_c7_6e,
-                _ => 0xa5_c2_6a,
-            };
-            let edge = if water { 0x35_8e_9e } else { 0x88_ab_5c };
-            let border = if self.grid { 0.85 * dpi() } else { 0.0 };
-            draw_hexagon(
-                x,
-                y,
-                radius + 0.35,
-                border,
-                true,
-                Color::from_hex(edge),
-                Color::from_hex(color),
-            );
-            if tile.kind != Terrain::Grass || tile.shade < 48 {
-                objects.push((*tile, x, y));
+            let row: Vec<_> = columns
+                .iter()
+                .filter_map(|x| world.top(*x, y, ceiling))
+                .map(|(cell, block)| {
+                    let bared = world
+                        .top(cell.0, cell.1.saturating_add(1), ceiling)
+                        .is_some_and(|(next, kind)| veil(next, kind, position) < 1.0);
+                    let alpha = veil(cell, block, position);
+                    let canvas = Canvas {
+                        alpha,
+                        bared,
+                        ..canvas
+                    };
+                    (canvas, cell, block)
+                })
+                .collect();
+            for (canvas, cell, block) in &row {
+                canvas.ground(world, *cell, *block);
+            }
+            for (canvas, cell, block) in &row {
+                if let Block::Floor(kind) = block {
+                    let at = canvas.middle(world, *cell);
+                    let [shade, ..] = hash(cell.0, cell.1, world.seed);
+                    decoration(*kind, shade, at, scale, |hex| canvas.tone(hex, cell.2));
+                }
+            }
+            if y == player.cell.1.max(next) && sees(player.cell) {
+                let (x, y, height) = position;
+                let at = canvas.point(x, y, height);
+                let hop = if player.path.is_empty() {
+                    0.0
+                } else {
+                    (player.progress * std::f32::consts::PI).sin() * scale * 0.07
+                };
+                explorer(at.x, at.y - hop, (scale / 32.0).max(0.82 * dpi()));
             }
         }
-        for (tile, x, y) in objects {
-            decoration(tile, x, y, scale);
-        }
-        let hover = self.pick(world, mouse);
-        if let Some(tile) = hover {
-            let (x, y) = screen(tile.cell.center());
-            let color = if tile.kind.open() {
+        let hover = self.pick(world, player, mouse);
+        if let Some((cell, block)) = hover {
+            let color = if block.open() {
                 WHITE
             } else {
                 Color::from_hex(0xf4_81_62)
             };
-            draw_poly_lines(x, y, 6, radius, 90.0, 1.8 * dpi(), color);
+            canvas.ring(cell, block, 1.8, color);
         }
-        for node in &player.path {
-            let (x, y) = screen(node.center());
-            draw_circle(x, y, (scale * 0.075).max(2.0 * dpi()), GOLD);
-        }
-        let (x, y) = screen(player.cell.center());
-        draw_poly_lines(x, y, 6, radius, 90.0, 3.6 * dpi(), INK);
-        draw_poly_lines(x, y, 6, radius, 90.0, 2.0 * dpi(), GOLD);
-        let (x, y) = screen(player.position());
-        let hop = if player.path.is_empty() {
-            0.0
-        } else {
-            (player.progress * std::f32::consts::PI).sin() * scale * 0.07
+        let marker = |cell: Cell| {
+            let alpha = if sees(cell) { 1.0 } else { 0.45 };
+            Color::new(GOLD.r, GOLD.g, GOLD.b, alpha)
         };
-        explorer(x, y - hop, (scale / 32.0).max(0.82 * dpi()));
+        for node in &player.path {
+            let at = canvas.middle(world, *node);
+            draw_circle(at.x, at.y, (scale * 0.075).max(2.0 * dpi()), marker(*node));
+        }
+        if let Some(block) = world.block(player.cell) {
+            canvas.ring(player.cell, block, 2.0, marker(player.cell));
+        }
         self.hud(world.seed, player, hover);
     }
-    fn hud(&self, seed: u16, player: &Player, hover: Option<&Tile>) {
+
+    /// Every level from top to bottom, with the viewed one lit and the player's marked.
+    fn ladder(&self, player: &Player) {
+        let d = dpi();
+        let x = screen_width() / d - 80.0;
+        let rows = f32::from(TOP.saturating_sub(BOTTOM)) + 1.0;
+        draw_rectangle(
+            x * d,
+            71.0 * d,
+            66.0 * d,
+            24.0f32.mul_add(rows, 12.0) * d,
+            INK,
+        );
+        let mut y = 77.0;
+        for z in (BOTTOM..=TOP).rev() {
+            let viewed = z == self.level;
+            if viewed {
+                draw_rectangle((x + 6.0) * d, y * d, 54.0 * d, 24.0 * d, GOLD);
+            }
+            let color = if viewed { INK } else { WHITE };
+            label(&level_name(z), x + 14.0, y + 18.0, color);
+            if z == player.cell.2 {
+                draw_circle((x + 48.0) * d, (y + 12.0) * d, 4.0 * d, color);
+            }
+            y += 24.0;
+        }
+    }
+
+    fn hud(&self, seed: u16, player: &Player, hover: Option<(Cell, Block)>) {
         let d = dpi();
         let bottom = screen_height() / d - 14.0;
         draw_rectangle(14.0 * d, 14.0 * d, 242.0 * d, 43.0 * d, INK);
         label("SWARM", 27.0, 41.0, GOLD);
         label(
-            &format!("Carte {seed:04}   {:.0} %", self.zoom * 100.0),
+            &format!("Map {seed:04}   {:.0} %", self.zoom * 100.0),
             105.0,
             41.0,
             WHITE,
         );
-        draw_rectangle(14.0 * d, (bottom - 41.0) * d, 315.0 * d, 41.0 * d, INK);
-        let Cell(col, row) = player.cell;
-        let terrain = hover.map_or("", |t| t.kind.name());
+        draw_rectangle(14.0 * d, (bottom - 41.0) * d, 470.0 * d, 41.0 * d, INK);
+        let Cell(col, row, level) = player.cell;
+        let level = level_name(level);
+        let terrain = hover.map_or("", |(_, block)| block.name());
         label(
             &format!(
-                "{col}, {row}    ·    {} pas    ·    {terrain}",
+                "{col}, {row}  ·  Level {level}  ·  {} steps  ·  {terrain}",
                 player.steps
             ),
             26.0,
@@ -170,31 +569,29 @@ impl View {
         if screen_width() / d > 680.0 {
             let x = screen_width() / d - 303.0;
             draw_rectangle(x * d, 14.0 * d, 289.0 * d, 43.0 * d, INK);
-            label(
-                "Flèches ou clic    ·    H  Commandes",
-                x + 12.0,
-                41.0,
-                WHITE,
-            );
+            label("Arrows or click  ·  H Controls", x + 12.0, 41.0, WHITE);
         }
+        self.ladder(player);
         if self.blocked > 0.0 {
-            label("Passage bloqué", 28.0, bottom - 54.0, INK);
+            draw_rectangle(14.0 * d, (bottom - 88.0) * d, 134.0 * d, 41.0 * d, INK);
+            label("Path blocked", 26.0, bottom - 61.0, GOLD);
         }
         if self.help {
             let x = (screen_width() / d).mul_add(0.5, -174.0);
-            let y = (screen_height() / d).mul_add(0.5, -156.0);
-            draw_rectangle(x * d, y * d, 348.0 * d, 312.0 * d, INK);
+            let y = (screen_height() / d).mul_add(0.5, -172.0);
+            draw_rectangle(x * d, y * d, 348.0 * d, 344.0 * d, INK);
             let mut line = y + 32.0;
             for text in [
-                "COMMANDES    ·    H pour fermer",
-                "Flèches    Marcher ou maintenir",
-                "Deux flèches    Diagonale",
-                "Clic gauche    Choisir un chemin",
-                "Clic droit maintenu    Déplacer la vue",
-                "Molette ou + / -    Zoom",
-                "0    Zoom initial     Espace    Recentrer",
-                "G    Grille     Échap    Arrêter",
-                "N    Nouvelle carte et remise à zéro",
+                "CONTROLS    ·    H to close",
+                "Arrows    Tap to step or hold to walk",
+                "Two arrows    Diagonal",
+                "Left click    Choose a path",
+                "R / F    Cut one level up / down",
+                "Right drag    Pan the view",
+                "Scroll or + / -    Zoom",
+                "0    Reset zoom     Space    Recenter",
+                "G    Grid     Esc    Stop",
+                "N    New map and reset",
             ] {
                 label(text, x + 17.0, line, WHITE);
                 line += 32.0;
@@ -203,19 +600,22 @@ impl View {
     }
 }
 
-fn decoration(tile: Tile, x: f32, y: f32, s: f32) {
+fn level_name(level: i16) -> String {
+    if level > 0 {
+        format!("+{level}")
+    } else {
+        level.to_string()
+    }
+}
+
+fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color) {
+    let (x, y) = (at.x, at.y);
     let block = |u: f32, v: f32, w: f32, h: f32, c| {
-        draw_rectangle(
-            u.mul_add(s, x),
-            v.mul_add(s, y),
-            w * s,
-            h * s,
-            Color::from_hex(c),
-        );
+        draw_rectangle(u.mul_add(s, x), v.mul_add(s, y), w * s, h * s, color(c));
     };
-    match tile.kind {
+    match kind {
         Terrain::Pine => {
-            let height = 0.7 + f32::from(tile.shade) / 1100.0;
+            let height = 0.7 + f32::from(shade) / 1100.0;
             block(-0.06, 0.0, 0.13, 0.3, 0x76_51_3a);
             for (v, w) in [(0.17_f32, 0.38_f32), (-0.04, 0.31), (-0.24, 0.22)] {
                 let base = v.mul_add(s, y);
@@ -224,13 +624,13 @@ fn decoration(tile: Tile, x: f32, y: f32, s: f32) {
                     vec2(w.mul_add(-s, x), base),
                     vec2(x, base),
                     top,
-                    Color::from_hex(0x43_84_56),
+                    color(0x43_84_56),
                 );
                 draw_triangle(
                     vec2(x, base),
                     vec2(w.mul_add(s, x), base),
                     top,
-                    Color::from_hex(0x23_5c_49),
+                    color(0x23_5c_49),
                 );
             }
         }
@@ -241,10 +641,16 @@ fn decoration(tile: Tile, x: f32, y: f32, s: f32) {
                 block(f32::from(i) / 6.0 - 0.5, -0.27, 0.14, 0.54, 0xd7_a0_59);
             }
         }
+        Terrain::Grass if shade >= 48 => {}
+        Terrain::Stone if shade >= 40 => {}
+        Terrain::Stone => {
+            block(-0.2, 0.08, 0.1, 0.06, 0x6a_66_62);
+            block(0.12, -0.12, 0.07, 0.05, 0x6a_66_62);
+        }
         Terrain::Grass => {
             block(-0.21, 0.07, 0.06, 0.11, 0x70_98_4b);
             block(-0.11, 0.03, 0.06, 0.13, 0x70_98_4b);
-            if tile.shade < 12 {
+            if shade < 12 {
                 block(-0.13, -0.02, 0.09, 0.09, 0xff_ed_b5);
             }
         }
@@ -262,8 +668,8 @@ fn decoration(tile: Tile, x: f32, y: f32, s: f32) {
                     s * size,
                     s * 0.045,
                     true,
-                    Color::from_hex(0x47_53_57),
-                    Color::from_hex(tint),
+                    color(0x47_53_57),
+                    color(tint),
                 );
                 block(u - 0.07, v - 0.08, 0.1, 0.05, 0xe6_dd_bc);
             }
