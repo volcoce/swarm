@@ -3,6 +3,7 @@ mod mapgen;
 mod overview;
 mod picker;
 mod player;
+mod region;
 mod view;
 mod world;
 

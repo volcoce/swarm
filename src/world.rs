@@ -1,6 +1,7 @@
 //! The map and its movement rules. Nothing here knows how the map is drawn.
 
-use crate::mapgen::Planet;
+pub use crate::region::Region;
+use crate::{mapgen::Planet, region::Zone};
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, HashSet, VecDeque},
@@ -80,88 +81,6 @@ impl Grade {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Region {
-    Meadow,
-    Forest,
-    Rocky,
-    Snow,
-    Marsh,
-    /// Cold woods.
-    Taiga,
-    Tundra,
-    /// Land under ice all year.
-    Glacier,
-    /// Dry grass where winters are cold.
-    Steppe,
-    Savanna,
-    Desert,
-    Jungle,
-    Beach,
-    Shallows,
-    Sea,
-    /// Sea that stays frozen. It can be walked on.
-    Ice,
-}
-
-impl Region {
-    pub const ALL: [Self; 16] = [
-        Self::Meadow,
-        Self::Forest,
-        Self::Rocky,
-        Self::Snow,
-        Self::Marsh,
-        Self::Taiga,
-        Self::Tundra,
-        Self::Glacier,
-        Self::Steppe,
-        Self::Savanna,
-        Self::Desert,
-        Self::Jungle,
-        Self::Beach,
-        Self::Shallows,
-        Self::Sea,
-        Self::Ice,
-    ];
-
-    /// The tree that grows there.
-    pub const fn tree(self) -> Terrain {
-        match self {
-            Self::Forest | Self::Meadow | Self::Marsh => Terrain::Oak,
-            Self::Jungle | Self::Beach => Terrain::Palm,
-            Self::Savanna => Terrain::Acacia,
-            Self::Desert => Terrain::Cactus,
-            _ => Terrain::Pine,
-        }
-    }
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Meadow => "Meadow",
-            Self::Forest => "Forest",
-            Self::Rocky => "Mountain",
-            Self::Snow => "Snowy peaks",
-            Self::Marsh => "Marsh",
-            Self::Taiga => "Taiga",
-            Self::Tundra => "Tundra",
-            Self::Glacier => "Ice cap",
-            Self::Steppe => "Steppe",
-            Self::Savanna => "Savanna",
-            Self::Desert => "Desert",
-            Self::Jungle => "Jungle",
-            Self::Beach => "Beach",
-            Self::Shallows => "Shallow sea",
-            Self::Sea => "Sea",
-            Self::Ice => "Sea ice",
-        }
-    }
-
-    /// Whether its water is salt water.
-    pub const fn salt(self) -> bool {
-        matches!(self, Self::Shallows | Self::Sea | Self::Ice)
-    }
-}
-
 /// A large part of the map that shares its layers of rock.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Province {
@@ -207,6 +126,10 @@ pub enum Terrain {
     Palm,
     Acacia,
     Cactus,
+    /// Stands on its roots in salt water.
+    Mangrove,
+    /// A low bush, easy to step over.
+    Shrub,
     Boulder,
     Berries,
     Reeds,
@@ -229,6 +152,8 @@ impl Terrain {
             Self::Palm => "Palm",
             Self::Acacia => "Acacia",
             Self::Cactus => "Cactus",
+            Self::Mangrove => "Mangrove",
+            Self::Shrub => "Shrub",
             Self::Boulder => "Boulder",
             Self::Berries => "Berry bush",
             Self::Reeds => "Reeds",
@@ -248,7 +173,7 @@ impl Terrain {
     pub const fn tree(self) -> bool {
         matches!(
             self,
-            Self::Oak | Self::Pine | Self::Palm | Self::Acacia | Self::Cactus
+            Self::Oak | Self::Pine | Self::Mangrove | Self::Palm | Self::Acacia | Self::Cactus
         )
     }
 }
@@ -302,6 +227,8 @@ struct Chunk {
     crest: Vec<i16>,
     regions: Vec<Region>,
     provinces: Vec<Province>,
+    /// Where the bottom of the sea is close.
+    shallows: Vec<bool>,
 }
 
 impl Chunk {
@@ -309,8 +236,9 @@ impl Chunk {
         Self {
             blocks: vec![Block::Air; CHUNK_AREA.saturating_mul(LEVELS)],
             crest: vec![BOTTOM; CHUNK_AREA],
-            regions: vec![Region::Meadow; CHUNK_AREA],
+            regions: vec![Region::Grassland(Zone::Temperate); CHUNK_AREA],
             provinces: vec![Province::Basin; CHUNK_AREA],
+            shallows: vec![false; CHUNK_AREA],
         }
     }
 
@@ -413,6 +341,21 @@ impl World {
     pub fn region(&self, x: i16, y: i16) -> Option<Region> {
         let (chunk, column) = locate(x, y)?;
         self.chunks.get(chunk)?.regions.get(column).copied()
+    }
+
+    pub fn set_shallow(&mut self, x: i16, y: i16) {
+        if let Some((chunk, column)) = locate(x, y) {
+            let chunk = self.chunks.get_mut(chunk);
+            if let Some(slot) = chunk.and_then(|c| c.shallows.get_mut(column)) {
+                *slot = true;
+            }
+        }
+    }
+
+    pub fn shallow(&self, x: i16, y: i16) -> bool {
+        locate(x, y)
+            .and_then(|(chunk, column)| self.chunks.get(chunk)?.shallows.get(column).copied())
+            .unwrap_or(false)
     }
 
     pub fn set_province(&mut self, x: i16, y: i16, province: Province) {

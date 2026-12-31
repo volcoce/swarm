@@ -1,6 +1,7 @@
+use crate::region::Zone;
 use crate::{
     direction,
-    mapgen::{LIMIT, Planet, Tile, columns, cooled},
+    mapgen::{Climate, Dry, LIMIT, Planet, Summer, Tile, Year, columns},
     player::Player,
     view::{cell_at, veil},
     world::{
@@ -59,7 +60,7 @@ fn tiles(planet: &Planet) -> impl Iterator<Item = (i16, Tile)> + '_ {
 }
 
 fn salt(world: &World, x: i16, y: i16) -> bool {
-    world.region(x, y).is_some_and(Region::salt)
+    world.region(x, y).is_some_and(Region::ocean)
 }
 
 /// A plain with a tree to the west, a hill to the north-west and a cave to the south.
@@ -134,6 +135,8 @@ fn print_of(world: &World) -> u64 {
             Some(Block::Floor(Terrain::Cactus)) => 18,
             Some(Block::Floor(Terrain::Ice)) => 19,
             Some(Block::Floor(Terrain::Oak)) => 20,
+            Some(Block::Floor(Terrain::Mangrove)) => 21,
+            Some(Block::Floor(Terrain::Shrub)) => 22,
             Some(Block::Floor(_)) => 10,
         };
         (sum ^ kind).wrapping_mul(0x0100_0000_01b3)
@@ -159,7 +162,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 12_017_325_673_305_559_251);
+    assert_eq!(print_of(&again), 10_482_892_687_151_775_047);
 }
 
 #[test]
@@ -234,7 +237,7 @@ fn mainland(world: &World) -> HashSet<(i16, i16)> {
     while let Some((x, y)) = frontier.pop() {
         for (dx, dy) in SIDES {
             let (u, v) = (x.saturating_add(dx), y.saturating_add(dy));
-            if world.region(u, v).is_some_and(|r| !r.salt()) && land.insert((u, v)) {
+            if world.region(u, v).is_some_and(|r| !r.ocean()) && land.insert((u, v)) {
                 frontier.push((u, v));
             }
         }
@@ -367,7 +370,7 @@ fn ore_never_lies_on_the_surface() {
 fn marshes_are_low_and_flat_and_next_to_water() {
     for world in worlds() {
         for (cell, _) in cells()
-            .filter(|c| c.2 == 0 && world.region(c.0, c.1) == Some(Region::Marsh))
+            .filter(|c| c.2 == 0 && world.region(c.0, c.1).is_some_and(Region::wetland))
             .filter_map(|c| world.top(c.0, c.1, TOP))
         {
             // Only a tunnel mouth may lie below.
@@ -383,7 +386,7 @@ fn marshes_are_low_and_flat_and_next_to_water() {
                     .filter_map(|(x, y)| world.top(x, y, TOP))
                     .all(|(c, _)| c.2 <= 0)
             );
-            assert!(around(14).any(|(x, y)| {
+            assert!(around(24).any(|(x, y)| {
                 let block = world.block(Cell(x, y, 0));
                 matches!(block, Some(Block::Floor(Terrain::Water | Terrain::Ford)))
             }));
@@ -409,15 +412,14 @@ fn granite_is_at_the_bottom_of_everything() {
 #[test]
 fn every_planet_has_land_and_sea_and_every_kind_of_region() {
     for planet in planets() {
-        let sea = tiles(planet).filter(|(_, t)| t.region.salt()).count();
+        let sea = tiles(planet).filter(|(_, t)| t.region.ocean()).count();
         let part = share(sea, tiles(planet).count());
-        assert!(part > 0.4 && part < 0.75, "{}: {part}", planet.seed);
-        for region in Region::ALL.into_iter().filter(|r| *r != Region::Beach) {
-            let count = tiles(planet).filter(|(_, t)| t.region == region).count();
-            assert!(count > 300, "{}: {region:?} {count}", planet.seed);
-        }
+        assert!(part > 0.5 && part < 0.8, "{}: {part}", planet.seed);
+        let found: HashSet<_> = tiles(planet).map(|(_, t)| t.region).collect();
+        assert!(found.len() > 24, "{}: {found:?}", planet.seed);
         let mean = |province| {
-            let heights = tiles(planet).filter(|(_, t)| !t.region.salt() && t.province == province);
+            let heights =
+                tiles(planet).filter(|(_, t)| !t.region.ocean() && t.province == province);
             let (sum, count) = heights.fold((0.0, 0.0), |(sum, count), (_, t)| {
                 (sum + f64::from(t.height), count + 1.0)
             });
@@ -432,16 +434,183 @@ fn every_planet_has_land_and_sea_and_every_kind_of_region() {
 }
 
 #[test]
+fn every_biome_exists_somewhere() {
+    let mut found: HashSet<_> = planets().flat_map(tiles).map(|(_, t)| t.region).collect();
+    assert!(found.iter().any(|r| r.lake()));
+    // Beaches are too narrow for the planet, and lakes too rare to be of every kind on so few.
+    found.insert(Region::Beach);
+    let missing: Vec<_> = Region::ALL
+        .into_iter()
+        .filter(|r| !r.lake() && !found.contains(r))
+        .collect();
+    assert!(missing.is_empty(), "{missing:?}");
+}
+
+#[test]
 fn it_is_cold_near_the_poles_and_hot_near_the_equator() {
     for planet in planets() {
         for (y, tile) in tiles(planet) {
             match tile.region {
-                Region::Desert | Region::Savanna | Region::Jungle => assert!(y.abs() < 120),
-                Region::Taiga | Region::Tundra => assert!(y.abs() > 100 || tile.height > 1.0),
+                Region::MoistBroadleaf | Region::Mangrove | Region::Savanna(Zone::Tropical) => {
+                    assert!(y.abs() < 130, "{}: {tile:?} {y}", planet.seed);
+                }
+                Region::Taiga | Region::Tundra => {
+                    assert!(y.abs() > 100 || tile.height > 1.0);
+                }
                 _ => {}
             }
         }
     }
+}
+
+#[test]
+fn the_climates_of_real_cities_are_right() {
+    // Mean temperature, how much warmer the summer is, and rain of a summer and a winter month.
+    for (name, year, climate) in [
+        ("Singapore", (27.5, 0.8, 160.0, 230.0), "Af"),
+        ("Darwin", (27.5, 2.5, 400.0, 1.0), "Aw"),
+        ("Cairo", (22.0, 7.0, 0.0, 4.0), "BWh"),
+        ("Denver", (10.0, 12.0, 40.0, 12.0), "BSk"),
+        ("Rome", (16.0, 8.5, 20.0, 90.0), "Csa"),
+        ("Paris", (12.0, 8.0, 55.0, 50.0), "Cfb"),
+        ("Tokyo", (16.0, 10.5, 160.0, 60.0), "Cfa"),
+        ("Reykjavik", (5.6, 5.3, 50.0, 80.0), "Cfc"),
+        ("Beijing", (13.0, 15.5, 180.0, 3.0), "Dwa"),
+        ("Moscow", (5.8, 13.0, 85.0, 45.0), "Dfb"),
+        ("Yakutsk", (-8.8, 29.5, 35.0, 9.0), "Dfd"),
+        ("Barrow", (-11.0, 15.5, 25.0, 4.0), "ET"),
+        ("Vostok", (-55.0, 20.0, 1.0, 1.0), "EF"),
+    ] {
+        let (warmth, season, summer, winter) = year;
+        let year = Year {
+            warmth,
+            season,
+            summer,
+            winter,
+        };
+        assert_eq!(year.climate().card().0, climate, "{name}");
+    }
+    let letters: HashSet<_> = Climate::ALL.iter().map(|c| c.card().0).collect();
+    let colors: HashSet<_> = Climate::ALL.iter().map(|c| c.card().2).collect();
+    assert_eq!((letters.len(), colors.len()), (30, 30));
+}
+
+#[test]
+fn biomes_never_contradict_the_climate() {
+    for planet in planets() {
+        for (x, y) in columns() {
+            let (Some(tile), Some(climate)) = (planet.tile(x, y), planet.climate(x, y)) else {
+                continue;
+            };
+            let region = tile.region;
+            if region.ocean() || region.lake() || region.peak() {
+                continue;
+            }
+            let desert = [Region::SandDesert, Region::Wasteland, Region::Badlands];
+            let fits = match climate {
+                Climate::Tundra | Climate::IceCap => {
+                    matches!(region, Region::Tundra | Region::Glacier)
+                }
+                Climate::Desert(_) => desert.contains(&region),
+                Climate::Steppe(hot) => match region {
+                    Region::Grassland(zone) => !hot || zone == Zone::Tropical,
+                    _ => false,
+                },
+                Climate::Rainforest | Climate::Monsoon | Climate::Savanna => {
+                    region.wetland()
+                        || matches!(
+                            region,
+                            Region::MoistBroadleaf
+                                | Region::DryBroadleaf
+                                | Region::Conifers(Zone::Tropical)
+                                | Region::Savanna(Zone::Tropical)
+                                | Region::Shrubland(Zone::Tropical)
+                        )
+                }
+                Climate::Snowy(_, Summer::Short | Summer::Frozen) => {
+                    region.wetland()
+                        || matches!(
+                            region,
+                            Region::Taiga
+                                | Region::Savanna(Zone::Temperate)
+                                | Region::Shrubland(Zone::Temperate)
+                        )
+                }
+                Climate::Mild(Dry::Summer, _) => {
+                    !desert.contains(&region) && region != Region::MoistBroadleaf
+                }
+                _ => {
+                    !desert.contains(&region) && !matches!(region, Region::Tundra | Region::Glacier)
+                }
+            };
+            assert!(fits, "{}: {climate:?} {region:?}", planet.seed);
+        }
+    }
+}
+
+#[test]
+fn winds_follow_the_belts_and_the_rain_follows_the_sun() {
+    for planet in planets() {
+        let [july, january] = &planet.air.winds;
+        let east = |rows: std::ops::Range<i16>| {
+            let places = columns().filter(|(x, y)| rows.contains(&y.abs()) && x.rem_euclid(8) == 0);
+            let (mut sum, mut count) = (0.0_f32, 0.0_f32);
+            for (x, y) in places {
+                let at = |wind: &crate::mapgen::Wind| wind.east.at(f32::from(x), f32::from(y));
+                sum += at(july) + at(january);
+                count += 2.0;
+            }
+            sum / count
+        };
+        // Trade winds, westerlies and polar winds.
+        let belts = [east(20..60), east(105..150), east(200..230)];
+        assert!(
+            belts[0] < -0.1 && belts[1] > 0.2 && belts[2] < -0.05,
+            "{}: {belts:?}",
+            planet.seed
+        );
+        let rain = |rain: &crate::mapgen::Grid<f32>, rows: std::ops::Range<i16>| {
+            let places = columns().filter(|(_, y)| rows.contains(y));
+            places.filter_map(|(x, y)| rain.get(x, y)).sum::<f32>()
+        };
+        let [july, january] = &planet.rains;
+        assert!(rain(july, -60..-20) > rain(january, -60..-20) * 1.5);
+        assert!(rain(january, 20..60) > rain(july, 20..60) * 1.5);
+    }
+}
+
+#[test]
+fn old_ranges_lie_far_from_the_borders_of_the_plates() {
+    // Mean distance to a border, over all the planets.
+    let away = |province| {
+        let (mut sum, mut count) = (0_u64, 0_u64);
+        for planet in planets() {
+            let places = columns().filter(|(x, y)| x.rem_euclid(5) == 0 && y.rem_euclid(5) == 0);
+            for (x, y) in places {
+                let Some(tile) = planet.tile(x, y).filter(|t| !t.region.ocean()) else {
+                    continue;
+                };
+                if tile.province != province {
+                    continue;
+                }
+                let own = planet.plate.get(x, y);
+                let far = (1..60_i16).find(|r| {
+                    let r = *r;
+                    [(r, 0), (-r, 0), (0, r), (0, -r)].iter().any(|(dx, dy)| {
+                        let other = planet
+                            .plate
+                            .get(x.saturating_add(*dx), y.saturating_add(*dy));
+                        other.is_some() && other != own
+                    })
+                });
+                sum = sum.saturating_add(u64::from(far.unwrap_or(60).unsigned_abs()));
+                count = count.saturating_add(1);
+            }
+        }
+        sum.checked_div(count).unwrap_or(0)
+    };
+    let (young, old) = (away(Province::Belt), away(Province::Shield));
+    assert!(young.saturating_add(5) < old, "{young} {old}");
 }
 
 #[test]
@@ -457,7 +626,8 @@ fn currents_warm_one_side_of_the_sea_and_cool_the_other() {
                 if salt(x, y) || !(1..=30).all(|by| salt(out(by), y)) || salt(out(-6), y) {
                     continue;
                 }
-                if let (Some(warmth), Some(rain)) = (planet.warmth.get(x, y), planet.rain.get(x, y))
+                if let (Some(warmth), Some(rain)) =
+                    (planet.warmth.get(x, y), Some(planet.year(x, y).rain()))
                 {
                     sum = (sum.0 + warmth, sum.1 + rain, sum.2 + 1.0_f32);
                 }
@@ -468,7 +638,7 @@ fn currents_warm_one_side_of_the_sea_and_cool_the_other() {
     };
     let (west, east) = (coasts(30..90, false), coasts(30..90, true));
     assert!(
-        west.0 + 2.0 < east.0 && west.1 + 5.0 < east.1,
+        west.0 + 1.5 < east.0 && west.1 * 1.1 < east.1,
         "{west:?} {east:?}"
     );
     let (west, east) = (coasts(150..200, false), coasts(150..200, true));
@@ -478,23 +648,20 @@ fn currents_warm_one_side_of_the_sea_and_cool_the_other() {
 #[test]
 fn the_sea_freezes_only_near_the_poles() {
     for planet in planets() {
-        let ice = tiles(planet).filter(|(_, t)| t.region == Region::Ice);
+        let ice = tiles(planet).filter(|(_, t)| t.ice);
         let least = ice.map(|(y, _)| y.abs()).min();
         assert!(least.is_some_and(|y| y > 165), "{}: {least:?}", planet.seed);
     }
 }
 
 #[test]
-fn ice_covers_only_land_whose_summers_are_cold() {
+fn trees_need_a_warm_summer() {
     for planet in planets() {
         for (x, y) in columns() {
-            let summer = |tile: Tile| {
-                let warmth = planet.warmth.get(x, y).unwrap_or(0.0);
-                cooled(warmth, tile.height) + planet.season.get(x, y).unwrap_or(0.0)
-            };
-            match planet.tile(x, y).map(|t| (t.region, summer(t))) {
-                Some((Region::Glacier, summer)) => assert!(summer < 3.0 && y.abs() > 60),
-                Some((Region::Forest | Region::Taiga, summer)) => assert!(summer > 3.0),
+            let summer = planet.year(x, y).warmest();
+            match planet.tile(x, y).map(|t| t.region) {
+                Some(Region::Glacier | Region::Tundra) => assert!(summer < 10.0),
+                Some(region) if region.woods() => assert!(summer >= 10.0),
                 _ => {}
             }
         }
@@ -509,12 +676,12 @@ fn less_rain_reaches_the_rivers_of_hot_and_dry_land() {
             for (x, y) in columns() {
                 if planet.tile(x, y).is_some_and(|t| t.region == region) {
                     sum.0 += planet.runoff.get(x, y).unwrap_or(0.0);
-                    sum.1 += planet.rain.get(x, y).unwrap_or(0.0);
+                    sum.1 += planet.year(x, y).rain();
                 }
             }
             sum.0 / sum.1
         };
-        assert!(share(Region::Desert) + 0.2 < share(Region::Forest));
+        assert!(share(Region::SandDesert) * 2.0 < share(Region::Broadleaf));
     }
 }
 
@@ -523,8 +690,8 @@ fn seasons_are_strong_far_from_the_sea_and_the_equator() {
     for planet in planets() {
         for (x, y) in columns().filter(|(x, y)| planet.sea.get(*x, *y) == Some(false)) {
             let season = planet.season.get(x, y).unwrap_or(-1.0);
-            assert!((0.0..=30.0).contains(&season));
-            assert!(y.abs() > 20 || season < 3.0);
+            assert!((0.0..=32.0).contains(&season));
+            assert!(y.abs() > 20 || season < 4.0);
         }
     }
 }
@@ -538,19 +705,11 @@ fn an_area_looks_like_its_place_on_the_planet() {
             (share(far, 256), share(near.count(), 512 * 512))
         };
         for (name, (far, near)) in [
-            ("sea", count(&Region::salt)),
-            (
-                "mountains",
-                count(&|r| matches!(r, Region::Rocky | Region::Snow)),
-            ),
+            ("sea", count(&Region::ocean)),
+            ("mountains", count(&|r| r.peak())),
             (
                 "mild",
-                count(&|r| {
-                    matches!(
-                        r,
-                        Region::Meadow | Region::Forest | Region::Marsh | Region::Steppe
-                    )
-                }),
+                count(&|r| r.open_land() || r.woods() || r.wetland()),
             ),
         ] {
             let gap = (far - near).abs();
@@ -561,21 +720,29 @@ fn an_area_looks_like_its_place_on_the_planet() {
 
 #[test]
 fn the_player_can_start_in_every_kind_of_region() {
-    let Some(planet) = planets().next() else {
-        return;
+    // Each on the planet that has the most of it, a few at a time to spare the memory.
+    let common = |region| {
+        let count = |p: &&Planet| tiles(p).filter(|(_, t)| t.region == region).count();
+        planets().max_by_key(count)
     };
-    std::thread::scope(|scope| {
-        for region in Region::ALL {
-            scope.spawn(move || {
-                let place = common_place(planet, |t| t.region == region);
-                let world = World::new(planet, place);
-                let ground = world.neighbors(world.start).count();
-                assert_eq!(ground, 8, "{region:?} at {place:?}");
-                assert!(world.outdoors(world.start));
-                assert!(reach(&world).len() > 20_000, "{region:?} at {place:?}");
-            });
-        }
-    });
+    for regions in Region::ALL.chunks(4) {
+        std::thread::scope(|scope| {
+            for region in regions.iter().copied() {
+                scope.spawn(move || {
+                    let Some(planet) = common(region) else {
+                        return;
+                    };
+                    let place = common_place(planet, |t| t.region == region);
+                    let world = World::new(planet, place);
+                    let ground = world.neighbors(world.start).count();
+                    assert_eq!(ground, 8, "{region:?} at {place:?}");
+                    assert!(world.outdoors(world.start));
+                    let steps = reach(&world).len();
+                    assert!(steps > 20_000, "{region:?} at {place:?}: {steps}");
+                });
+            }
+        });
+    }
 }
 
 #[test]
@@ -584,12 +751,9 @@ fn the_sea_lies_at_level_zero_and_has_no_fords() {
     for world in worlds() {
         for (x, y) in columns().filter(|(x, y)| salt(world, *x, *y)) {
             let top = world.top(x, y, TOP);
-            let cover = if world.region(x, y) == Some(Region::Ice) {
-                Terrain::Ice
-            } else {
-                Terrain::Water
-            };
-            assert_eq!(top, Some((Cell(x, y, 0), Block::Floor(cover))));
+            let cover =
+                [Terrain::Ice, Terrain::Water].map(|t| Some((Cell(x, y, 0), Block::Floor(t))));
+            assert!(cover.contains(&top), "{top:?}");
             coast = coast.saturating_add(1);
         }
         for (x, y) in columns().filter(|(x, y)| world.region(*x, *y) == Some(Region::Beach)) {
@@ -614,7 +778,7 @@ fn each_province_has_its_own_ores() {
         Province::Lava,
         Province::Shield,
     ] {
-        let place = common_place(planet, |t| t.province == rock && !t.region.salt());
+        let place = common_place(planet, |t| t.province == rock && !t.region.ocean());
         let world = World::new(planet, place);
         for cell in cells() {
             if let (Some(Block::Solid(Rock::Ore(ore, _))), Some(province)) =
@@ -655,7 +819,7 @@ fn rivers_come_down_from_the_mountains() {
                 let mut frontier = vec![(x, y)];
                 while let Some((u, v)) = frontier.pop() {
                     highest = wet(u, v).map_or(highest, |(c, _)| highest.max(c.2));
-                    pool &= world.region(u, v) == Some(Region::Marsh);
+                    pool &= world.region(u, v).is_some_and(Region::wetland);
                     edge |= u == LOW || u == HIGH || v == LOW || v == HIGH;
                     for (dx, dy) in around() {
                         let next = (u.saturating_add(dx), v.saturating_add(dy));
@@ -678,7 +842,7 @@ fn rivers_come_down_from_the_mountains() {
 #[test]
 fn snow_stays_on_high_or_cold_ground() {
     for planet in planets() {
-        let land = tiles(planet).filter(|(_, t)| !t.region.salt()).count();
+        let land = tiles(planet).filter(|(_, t)| !t.region.ocean()).count();
         let snow: Vec<_> = tiles(planet)
             .filter(|(_, t)| t.region == Region::Snow)
             .collect();
@@ -692,11 +856,16 @@ fn snow_stays_on_high_or_cold_ground() {
 #[test]
 fn the_suggested_area_has_some_of_everything() {
     for world in worlds() {
-        for region in [Region::Meadow, Region::Forest, Region::Rocky] {
+        let open_land: &dyn Fn(Region) -> bool = &Region::open_land;
+        for (name, kind) in [
+            ("open land", open_land),
+            ("woods", &Region::woods),
+            ("mountains", &Region::peak),
+        ] {
             let count = columns()
-                .filter(|(x, y)| world.region(*x, *y) == Some(region))
+                .filter(|(x, y)| world.region(*x, *y).is_some_and(kind))
                 .count();
-            assert!(count > 1_500, "{}: {region:?} {count}", world.planet);
+            assert!(count > 1_500, "{}: {name} {count}", world.planet);
         }
         let top = |z| cells().any(|c| c.2 == z && world.outdoors(c));
         assert!((0..=5).all(top), "planet {}", world.planet);

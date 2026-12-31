@@ -1,12 +1,12 @@
 //! Draws the map from above at a slight tilt: one level up shifts a tile up the screen.
 
+use crate::region::{Region, Salt, Water, Zone};
 use crate::{
     mapgen::hash,
     overview::Overview,
     player::Player,
     world::{
-        BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Province, Region, Rock, TOP,
-        Terrain, World,
+        BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Province, Rock, TOP, Terrain, World,
     },
 };
 use macroquad::prelude::{
@@ -582,7 +582,6 @@ impl View {
             41.0,
             WHITE,
         );
-        draw_rectangle(14.0 * d, (bottom - 41.0) * d, 590.0 * d, 41.0 * d, INK);
         let Cell(col, row, level) = player.cell;
         let level = level_name(level);
         let terrain = hover.map_or_else(String::new, |(_, block)| block.name());
@@ -591,15 +590,14 @@ impl View {
         } else {
             "Underground"
         };
-        label(
-            &format!(
-                "{col}, {row}  ·  {region}  ·  Level {level}  ·  {} steps  ·  {terrain}",
-                player.steps
-            ),
-            26.0,
-            bottom - 14.0,
-            WHITE,
+        let status = format!(
+            "{col}, {row}  ·  {region}  ·  Level {level}  ·  {} steps  ·  {terrain}",
+            player.steps
         );
+        let letters = u8::try_from(status.chars().count()).unwrap_or(u8::MAX);
+        let width = f32::from(letters).mul_add(9.0, 28.0).max(590.0);
+        draw_rectangle(14.0 * d, (bottom - 41.0) * d, width * d, 41.0 * d, INK);
+        label(&status, 26.0, bottom - 14.0, WHITE);
         if screen_width() / d > 700.0 {
             let x = screen_width() / d - 377.0;
             draw_rectangle(x * d, 14.0 * d, 363.0 * d, 43.0 * d, INK);
@@ -706,6 +704,14 @@ fn tree(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color
             block(-0.46, -0.34, 0.92, 0.16, 0x7c_8a_3a);
             block(-0.32, -0.46, 0.64, 0.14, 0x93_a1_45);
         }
+        Terrain::Mangrove => {
+            for (u, h) in [(-0.2, 0.26), (-0.07, 0.34), (0.06, 0.34), (0.18, 0.26)] {
+                block(u, -0.02, 0.05, h, 0x7c_5c_48);
+            }
+            block(-0.2, -0.06, 0.42, 0.07, 0x7c_5c_48);
+            block(-0.4, -0.36, 0.8, 0.3, 0x2f_66_4a);
+            block(-0.28, -0.5, 0.56, 0.2, 0x3e_7c_55);
+        }
         Terrain::Cactus => {
             block(-0.08, -0.4, 0.16, 0.68, 0x4c_8a_52);
             block(-0.28, -0.2, 0.1, 0.24, 0x4c_8a_52);
@@ -747,6 +753,10 @@ fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) ->
             block(-0.21, 0.07, 0.06, 0.11, 0x70_80_4b);
             block(-0.11, 0.03, 0.06, 0.13, 0x70_80_4b);
         }
+        Terrain::Shrub => {
+            block(-0.24, -0.02, 0.48, 0.22, 0x6f_82_40);
+            block(-0.14, -0.12, 0.3, 0.14, 0x84_96_4c);
+        }
         Terrain::Berries => {
             block(-0.28, -0.14, 0.56, 0.38, 0x2f_6b_3f);
             block(-0.2, -0.26, 0.4, 0.2, 0x3f_84_4b);
@@ -770,7 +780,12 @@ fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) ->
             block(0.0, 0.08, 0.3, 0.12, 0x9c_5f_47);
         }
         Terrain::Boulder => nuggets(0xa2_ab_a3, Grade::Rich, at, s, color),
-        Terrain::Oak | Terrain::Pine | Terrain::Palm | Terrain::Acacia | Terrain::Cactus => {
+        Terrain::Oak
+        | Terrain::Pine
+        | Terrain::Palm
+        | Terrain::Acacia
+        | Terrain::Cactus
+        | Terrain::Mangrove => {
             tree(kind, shade, at, s, color);
         }
         Terrain::Deposit(ore, grade) => nuggets(ore_color(ore), grade, at, s, color),
@@ -845,30 +860,78 @@ const fn pick([a, b, c]: [u32; 3], shade: u8) -> u32 {
 
 /// The color of the ground of a region. Bare ground has the color of the rock below.
 pub const fn region_color(region: Region, province: Province, shade: u8) -> u32 {
-    let colors = match region {
-        Region::Meadow => [0xa2_bf_68, 0xa9_c7_6e, 0xa5_c2_6a],
-        Region::Forest => [0x74_9c_55, 0x7a_a2_58, 0x70_97_52],
-        Region::Rocky => match province {
-            Province::Belt => [0x8f_9a_a3, 0x97_a2_ab, 0x88_93_9c],
-            Province::Lava => [0x74_74_7a, 0x7b_7b_81, 0x6d_6d_73],
-            Province::Shield => [0xb9_9a_92, 0xc1_a2_99, 0xb1_93_8b],
-            Province::Basin => [0xc4_ac_7e, 0xcb_b3_85, 0xbc_a4_77],
+    let base: u32 = match region {
+        Region::Mountain => match province {
+            Province::Belt => 0x8f_9a_a3,
+            Province::Lava => 0x74_74_7a,
+            Province::Shield => 0xb9_9a_92,
+            Province::Basin => 0xc4_ac_7e,
         },
-        Region::Snow => [0xe2_e8_ec, 0xea_ef_f2, 0xdb_e3_e8],
-        Region::Marsh => [0x7a_84_56, 0x72_7c_52, 0x80_89_59],
-        Region::Taiga => [0x6d_8f_72, 0x74_96_78, 0x68_8a_6d],
-        Region::Glacier => [0xe4_f0_f7, 0xec_f5_fa, 0xda_e9_f2],
-        Region::Steppe => [0xbd_c0_86, 0xc4_c7_8d, 0xb6_b9_7f],
-        Region::Tundra => [0xa8_ab_8c, 0xb0_b3_94, 0xa1_a3_86],
-        Region::Savanna => [0xc4_b9_62, 0xcb_c0_69, 0xbd_b1_5d],
-        Region::Desert => [0xe0_c8_8a, 0xe6_cf_92, 0xda_c1_83],
-        Region::Jungle => [0x4e_90_48, 0x55_98_4d, 0x48_88_43],
-        Region::Beach => [0xea_db_ae, 0xef_e1_b6, 0xe5_d5_a7],
-        Region::Shallows => [0x35_87_ae; 3],
-        Region::Sea => [0x25_66_92; 3],
-        Region::Ice => [0xcf_e4_ee, 0xd8_ea_f2, 0xc6_dd_e9],
+        Region::Snow => 0xe2_e8_ec,
+        Region::Glacier => 0xd3_e8_f2,
+        Region::Tundra => 0xa8_ab_8c,
+        Region::Taiga => 0x6d_8f_72,
+        Region::Conifers(Zone::Temperate) => 0x62_90_58,
+        Region::Conifers(Zone::Tropical) => 0x72_9a_4a,
+        Region::Broadleaf => 0x78_a5_52,
+        Region::DryBroadleaf => 0x8c_a0_48,
+        Region::MoistBroadleaf => 0x4a_8e_46,
+        Region::Grassland(Zone::Temperate) => 0xa6_c4_6c,
+        Region::Grassland(Zone::Tropical) => 0xc4_c4_66,
+        Region::Savanna(Zone::Temperate) => 0xb4_bd_6c,
+        Region::Savanna(Zone::Tropical) => 0xc8_b6_5a,
+        Region::Shrubland(Zone::Temperate) => 0x99_a8_66,
+        Region::Shrubland(Zone::Tropical) => 0xac_a4_52,
+        Region::Marsh(Zone::Temperate, Salt::Salty) => 0x8e_97_78,
+        Region::Marsh(Zone::Temperate, _) => 0x7e_90_62,
+        Region::Marsh(Zone::Tropical, Salt::Salty) => 0x88_97_66,
+        Region::Marsh(Zone::Tropical, _) => 0x76_94_4e,
+        Region::Swamp(Zone::Temperate, Salt::Salty) => 0x6c_7c_5e,
+        Region::Swamp(Zone::Temperate, _) => 0x64_76_4a,
+        Region::Swamp(Zone::Tropical, Salt::Salty) => 0x58_78_54,
+        Region::Swamp(Zone::Tropical, _) => 0x4e_74_40,
+        Region::Mangrove => 0x4a_6c_52,
+        Region::SandDesert => 0xe4_cc_8e,
+        Region::Wasteland => 0xba_a8_8e,
+        Region::Badlands => 0xc4_8a_60,
+        Region::Beach => 0xea_db_ae,
+        Region::Lake(_, Salt::Fresh) => return FRESH,
+        Region::Lake(_, Salt::Brackish) => return 0x46_98_9c,
+        Region::Lake(_, Salt::Salty) => return 0x58_9e_92,
+        Region::Ocean(Water::Arctic) => return 0x35_5f_80,
+        Region::Ocean(Water::Temperate) => return 0x25_66_92,
+        Region::Ocean(Water::Tropical) => return 0x1f_7c_a4,
     };
-    pick(colors, shade)
+    let [_, r, g, b] = base.to_be_bytes();
+    let lighter = [
+        0,
+        r.saturating_add(7),
+        g.saturating_add(7),
+        b.saturating_add(6),
+    ];
+    let darker = [
+        0,
+        r.saturating_sub(7),
+        g.saturating_sub(7),
+        b.saturating_sub(6),
+    ];
+    pick(
+        [
+            base,
+            u32::from_be_bytes(lighter),
+            u32::from_be_bytes(darker),
+        ],
+        shade,
+    )
+}
+
+/// The sea where its bottom is close.
+const fn shallow_color(region: Region) -> u32 {
+    match region {
+        Region::Ocean(Water::Arctic) => 0x4a_78_96,
+        Region::Ocean(Water::Tropical) => 0x3f_a6_b8,
+        _ => 0x35_87_ae,
+    }
 }
 
 /// The color of a block seen from above.
@@ -893,8 +956,15 @@ pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 
         Block::Ramp(_) => 0xc6_b1_74,
         Block::Floor(Terrain::Clay) => 0xb8_7a_5e,
         Block::Floor(kind) => {
-            let region = world.region(cell.0, cell.1).unwrap_or(Region::Meadow);
-            if matches!(kind, Terrain::Water | Terrain::Ford) && !region.salt() {
+            let region = world.region(cell.0, cell.1).unwrap_or(Region::Mountain);
+            if kind == Terrain::Ice {
+                return pick([0xcf_e4_ee, 0xd8_ea_f2, 0xc6_dd_e9]);
+            }
+            if region.ocean() && world.shallow(cell.0, cell.1) {
+                return shallow_color(region);
+            }
+            let water = matches!(kind, Terrain::Water | Terrain::Ford);
+            if water && !region.ocean() && !region.lake() {
                 return FRESH;
             }
             let province = world.province(cell.0, cell.1).unwrap_or(Province::Basin);

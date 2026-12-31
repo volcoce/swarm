@@ -5,7 +5,7 @@ use crate::{
     mapgen::{Planet, columns, hash},
     player::Player,
     view::{FRESH, GOLD, INK, WHITE, dpi, label, region_color, surface_color},
-    world::{Block, Cell, HIGH, LOW, Region, TOP, Terrain, World},
+    world::{Block, Cell, HIGH, LOW, TOP, Terrain, World},
 };
 use macroquad::prelude::{
     Color, DrawTextureParams, FilterMode, Texture2D, clear_background, draw_circle, draw_rectangle,
@@ -13,6 +13,7 @@ use macroquad::prelude::{
 };
 
 const SIDE: u16 = 512;
+const TROPICS: Scale = [0x5c_c0_c4, 0x3d_a4_ba, 0x2b_86_aa, 0x23_6c_92, 0x1c_54_7c];
 /// The sea from the coast to the deep.
 const DEPTHS: Scale = [0x45_98_ba, 0x35_84_ab, 0x2a_6f_9a, 0x22_5e_89, 0x1b_4d_76];
 
@@ -33,6 +34,7 @@ pub fn pixels(world: &World) -> Vec<u8> {
                 Block::Floor(Terrain::Palm) => 0x1f_66_38,
                 Block::Floor(Terrain::Acacia) => 0x86_8f_3f,
                 Block::Floor(Terrain::Cactus) => 0x5d_8f_58,
+                Block::Floor(Terrain::Mangrove) => 0x2c_5c_44,
                 Block::Floor(Terrain::Boulder) => 0x86_84_7a,
                 Block::Ramp(_)
                     if cell.2 < 0 || world.block(Cell(x, y, cell.2)) == Some(Block::Air) =>
@@ -59,14 +61,29 @@ pub fn tile_color(planet: &Planet, x: i16, y: i16) -> Color {
     let Some(tile) = planet.tile(x, y) else {
         return INK;
     };
-    if tile.region.salt() || tile.river || tile.lake {
-        if matches!(tile.region, Region::Shallows | Region::Sea) {
-            // The deeper, the darker.
-            let ground = planet.ground.get(x, y).unwrap_or(0.0);
-            return along(DEPTHS, (ground + 2.0) / -7.0);
-        }
-        let ice = region_color(tile.region, tile.province, 0);
-        return Color::from_hex(if tile.region.salt() { ice } else { FRESH });
+    if tile.ice {
+        return Color::from_hex(0xcf_e4_ee);
+    }
+    if tile.region.ocean() {
+        // The deeper, the darker, and the warmer, the greener.
+        let ground = planet.ground.get(x, y).unwrap_or(0.0);
+        let depth = (ground + 2.0) / -7.0;
+        let warm = (planet.warmth.get(x, y).unwrap_or(0.0) - 14.0) / 10.0;
+        let warm = warm.clamp(0.0, 1.0);
+        let (cool, warmer) = (along(DEPTHS, depth), along(TROPICS, depth));
+        let blend = |from: f32, to: f32| (to - from).mul_add(warm, from);
+        return Color::new(
+            blend(cool.r, warmer.r),
+            blend(cool.g, warmer.g),
+            blend(cool.b, warmer.b),
+            1.0,
+        );
+    }
+    if tile.lake {
+        return Color::from_hex(region_color(tile.region, tile.province, 0));
+    }
+    if tile.river {
+        return Color::from_hex(FRESH);
     }
     let [shade, ..] = hash(x, y, planet.seed);
     let color = Color::from_hex(region_color(tile.region, tile.province, shade));

@@ -118,7 +118,7 @@ pub const fn plain(block: Option<Block>) -> bool {
     matches!(
         block,
         Some(Block::Floor(
-            Terrain::Ground | Terrain::Reeds | Terrain::Berries
+            Terrain::Ground | Terrain::Shrub | Terrain::Reeds | Terrain::Berries
         ))
     )
 }
@@ -135,7 +135,7 @@ fn can_climb(world: &World, cell: Cell, way: Direction) -> bool {
 fn far_bank(world: &World, cell: Cell, way: Direction) -> Option<Cell> {
     let mut at = cell.offset(way, 0);
     for _ in 0..=FORD {
-        if world.region(at.0, at.1).is_some_and(Region::salt) {
+        if world.region(at.0, at.1).is_some_and(Region::ocean) {
             return None;
         }
         match world.block(at)? {

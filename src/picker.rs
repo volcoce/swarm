@@ -2,7 +2,7 @@
 
 use crate::{
     layers::{Layer, Legend, along},
-    mapgen::{HALF, LIMIT, Planet, Tile, columns},
+    mapgen::{Climate, HALF, LIMIT, Planet, Tile, columns},
     view::{GOLD, INK, WHITE, dpi, label},
     world::{Direction, HIGH, LOW, Province, Region},
 };
@@ -17,7 +17,7 @@ const PANEL: f32 = 400.0;
 const MARGIN: f32 = 20.0;
 const HEAD: f32 = 48.0;
 /// Tiles between two arrows of the wind or of the currents.
-const ARROWS: i16 = 30;
+const ARROWS: i16 = 20;
 /// Seconds before a held arrow repeats, and between two steps.
 const WAIT: f32 = 0.3;
 const PACE: f32 = 0.05;
@@ -30,6 +30,8 @@ pub struct Picker {
     /// Whether the player can live there.
     pub fine: bool,
     facts: Vec<String>,
+    /// The most common climates of the area.
+    climates: Vec<Climate>,
     /// Left, top, width and height of the button, on the last frame.
     button: (f32, f32, f32, f32),
     /// Time until a held arrow moves the area again.
@@ -44,6 +46,7 @@ impl Picker {
             spot,
             fine: true,
             facts: Vec::new(),
+            climates: Vec::new(),
             button: (0.0, 0.0, 0.0, 0.0),
             pause: 0.0,
         };
@@ -55,7 +58,8 @@ impl Picker {
         let inside = |v: i16| v.clamp(LIMIT.saturating_neg(), LIMIT);
         self.spot = (inside(x), inside(y));
         self.fine = planet.habitable(self.spot);
-        self.facts = facts(planet, self.spot);
+        self.climates = climates(planet, self.spot);
+        self.facts = facts(planet, self.spot, &self.climates);
     }
 
     /// Shows another cause of the regions.
@@ -217,6 +221,17 @@ impl Picker {
                     draw_rectangle(x, (next - 13.0) * d, 4.5 * d, 15.0 * d, color);
                 }
             }
+            Legend::Climates => {
+                let mut line = next;
+                for climate in &self.climates {
+                    let (letters, name, color) = climate.card();
+                    let color = Color::from_hex(color);
+                    draw_rectangle(panel * d, (line - 11.0) * d, 11.0 * d, 11.0 * d, color);
+                    label(&format!("{letters}  {name}"), panel + 20.0, line, WHITE);
+                    line += 22.0;
+                }
+                return line + 14.0;
+            }
             Legend::Kinds(kinds) => {
                 let mut x = panel;
                 for (_, color, name) in kinds {
@@ -252,8 +267,27 @@ fn frame() -> (f32, f32, f32) {
     (MARGIN * d, HEAD * d, side)
 }
 
+/// The climates of the land of an area, the most common one first.
+fn climates(planet: &Planet, (x, y): (i16, i16)) -> Vec<Climate> {
+    let half = HALF.saturating_neg()..HALF;
+    let found: Vec<_> = half
+        .clone()
+        .flat_map(|dy| half.clone().map(move |dx| (dx, dy)))
+        .map(|(dx, dy)| (x.saturating_add(dx), y.saturating_add(dy)))
+        .filter(|(x, y)| planet.tile(*x, *y).is_some_and(|t| !t.region.ocean()))
+        .filter_map(|(x, y)| planet.climate(x, y))
+        .collect();
+    let mut climates: Vec<_> = Climate::ALL
+        .into_iter()
+        .map(|climate| (found.iter().filter(|c| **c == climate).count(), climate))
+        .filter(|(n, _)| *n >= 5)
+        .collect();
+    climates.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    climates.into_iter().take(4).map(|(_, c)| c).collect()
+}
+
 /// What the player should know about an area before living there.
-fn facts(planet: &Planet, spot: (i16, i16)) -> Vec<String> {
+fn facts(planet: &Planet, spot: (i16, i16), climates: &[Climate]) -> Vec<String> {
     let tiles: Vec<Tile> = planet.area(spot).collect();
     let count = |test: &dyn Fn(&Tile) -> bool| {
         u32::try_from(tiles.iter().filter(|t| test(t)).count()).unwrap_or(0)
@@ -279,14 +313,13 @@ fn facts(planet: &Planet, spot: (i16, i16)) -> Vec<String> {
         degrees(warmth - season),
         degrees(warmth + season)
     ));
-    let rain = match rain {
-        ..35.0 => "dry",
-        35.0..60.0 => "moderate",
-        _ => "wet",
-    };
-    lines.push(format!("Rain    {rain}"));
-    let river = count(&|t| t.river && !t.region.salt()) >= 3;
-    let lake = count(&|t| t.lake) >= 2;
+    let tens = (rain / 10.0).round() * 10.0;
+    lines.push(format!("Rain    {tens} mm a year"));
+    if let Some((letters, name, _)) = climates.first().map(|c| c.card()) {
+        lines.push(format!("Climate    {letters}, {name}"));
+    }
+    let river = count(&|t| t.river && !t.region.ocean()) >= 3;
+    let lake = count(&|t| t.lake && !t.region.salty()) >= 2;
     let water = match (river, lake) {
         (true, true) => "large rivers and lakes",
         (true, false) => "large rivers",
@@ -302,7 +335,7 @@ fn facts(planet: &Planet, spot: (i16, i16)) -> Vec<String> {
         (Province::Lava, "Basalt: iron and copper"),
         (Province::Shield, "Granite: gold"),
     ] {
-        let n = count(&|t| t.province == province && !t.region.salt());
+        let n = count(&|t| t.province == province && !t.region.ocean());
         if n >= 5 {
             lines.push(format!("  {name}"));
         }

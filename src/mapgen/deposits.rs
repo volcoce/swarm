@@ -56,10 +56,10 @@ pub fn choose_start(
             let cave = closest(mouths, cell);
             let water = shore.get(x, y)?.far;
             let region = match world.region(x, y)? {
-                Region::Meadow => 0.0,
-                Region::Forest => 8.0,
-                Region::Taiga | Region::Savanna => 25.0,
-                Region::Rocky | Region::Snow | Region::Marsh => 45.0,
+                Region::Grassland(_) | Region::Savanna(_) | Region::Shrubland(_) => 0.0,
+                Region::Broadleaf | Region::Conifers(_) => 8.0,
+                Region::Taiga => 25.0,
+                region if region.peak() || region.wetland() => 45.0,
                 _ => 35.0,
             };
             let middle = length(f32::from(x), f32::from(y)) * 0.04;
@@ -125,7 +125,7 @@ fn rank_of(world: &World, start: Cell) -> Option<Rank> {
     let fresh = |cell: Cell| {
         SIDES.iter().map(|way| cell.offset(*way, 0)).any(|c| {
             world.block(c) == Some(Block::Floor(Terrain::Water))
-                && !world.region(c.0, c.1).is_some_and(Region::salt)
+                && !world.region(c.0, c.1).is_some_and(Region::salty)
         })
     };
     let free = |c: &Cell| c.2 == start.2 && plain(world.block(*c));
@@ -316,13 +316,13 @@ fn clay(world: &mut World, shore: &Grid<Shore>) {
     let seed = world.seed;
     let wet = |x, y| shore.get(x, y).is_some_and(|s| s.far <= 7.0);
     for (x, y) in scatter(20, 22, seed) {
-        if world.region(x, y) != Some(Region::Marsh) || !wet(x, y) {
+        if !world.region(x, y).is_some_and(Region::wetland) || !wet(x, y) {
             continue;
         }
         let size = remoteness(world, x, y).mul_add(1.8, chance(x, y, 25, seed)) + 1.6;
         for (u, v, away) in disk(x, y, 5) {
             if chance(u, v, 21, seed).mul_add(1.1, away) < size
-                && world.region(u, v) == Some(Region::Marsh)
+                && world.region(u, v).is_some_and(Region::wetland)
             {
                 cover(world, u, v, Terrain::Clay);
             }
@@ -397,7 +397,7 @@ fn veins(world: &mut World) {
     let seed = world.seed;
     for (level, purpose) in (BOTTOM..TOP).zip(40..) {
         for (x, y) in scatter(22, purpose, seed) {
-            let rocky = world.region(x, y) == Some(Region::Rocky);
+            let rocky = world.region(x, y) == Some(Region::Mountain);
             if chance(x, y, purpose, seed) > if rocky { 0.55 } else { 0.35 } {
                 continue;
             }

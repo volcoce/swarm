@@ -1,51 +1,32 @@
-//! Plates that carry the continents and the sea of a planet. Where two of them meet, the ground
-//! folds into a long mountain range. Where they part, a valley sinks. Lava rises over hot spots,
-//! and leaves rows of islands in the sea. Ranges that stopped growing long ago are worn down to
-//! round hills of granite.
+//! The ground that the history of the plates leaves: continents and sea beds, young ranges where
+//! plates meet, worn ones far from their borders, valleys where a continent breaks, arcs of
+//! volcanoes over sinking crust, and rows of islands behind the hot spots.
 
-use super::noise::{Grid, blur, chance, columns, length, rough, smooth};
+use super::{
+    coarse::{Coarse, STEP, Spot, cell},
+    crust::{History, Volcano},
+    noise::{Grid, blur, columns, length, rough, smooth},
+};
 use crate::world::{HIGH, LOW, Province};
 
-/// Distance between the middles of two plates, in tiles of the planet, before chance moves them.
-const SPAN: i16 = 100;
-/// Half width of a young range, of an old one and of a sunken valley.
-const RANGE: f32 = 15.0;
-const WORN: f32 = 22.0;
-const RIFT: f32 = 9.0;
-/// Distance that lava covers around a hot spot.
-const LAVA: f32 = 20.0;
-/// Width over which the ground slopes from one plate down to a lower one.
-const SLOPE: f32 = 34.0;
-/// How low a plate of the sea lies, and how many of the plates do.
-const OCEAN: f32 = -6.5;
-const WET: f32 = 0.42;
 /// Below this, a plate alone would put the ground under the sea.
 const DROWNED: f32 = -2.3;
-/// Width of the sea around the edge of the planet, and how deep it is there.
-const RIM: f32 = 62.0;
+/// Height of new crust under the sea, how much it sinks as it cools, and the lowest it goes.
+const RIDGE: f32 = -4.6;
+const COOLING: f32 = 0.5;
+const ABYSS: f32 = -7.2;
+/// Width of the sea around the edge of the map, and how deep it is there.
+const RIM: f32 = 44.0;
 const RIM_DEPTH: f32 = 14.0;
-/// Volcanoes of a row of islands: their place in it, how wide and how high. The oldest have sunk.
-const ISLE_STEP: f32 = 9.0;
-const ISLES: [(f32, f32, f32); 5] = [
-    (0.0, 8.0, 10.5),
-    (1.0, 7.0, 9.2),
-    (2.0, 6.0, 8.2),
-    (3.0, 5.5, 7.4),
-    (4.0, 5.0, 6.8),
-];
-/// How often an unsuitable set of plates is drawn again.
-const DRAWS: i16 = 60;
-
-struct Plate {
-    x: f32,
-    y: f32,
-    /// Its movement, east and south.
-    east: f32,
-    south: f32,
-    /// How high it floats, in levels. The plates of the sea are heavy and lie low.
-    base: f32,
-    ocean: bool,
-}
+/// Width and height of a new volcano over a hot spot, and of the oldest one that still stands.
+const ISLE_WIDTH: (f32, f32) = (8.0, 5.0);
+const ISLE_HEIGHT: (f32, f32) = (10.5, 5.5);
+/// Distance that lava covers around a hot spot under the land.
+const LAVA: f32 = 20.0;
+/// Steps after which a range has lost its sharp ridges.
+const YOUTH: f32 = 15.0;
+/// How often an unsuitable planet is drawn again.
+const DRAWS: i16 = 14;
 
 /// What the plates do to one place. The shares go from 0 to 1.
 #[derive(Clone, Copy, Default)]
@@ -54,20 +35,20 @@ struct Force {
     young: f32,
     old: f32,
     rift: f32,
+    /// Lava over a hot spot under the land, and over sinking crust.
     lava: f32,
+    arc: f32,
     /// Height of an island volcano, in levels.
     isle: f32,
-    /// The plate that carries the place.
-    plate: usize,
 }
 
 impl Force {
     fn province(self) -> Province {
-        if self.lava > 0.12 || self.isle > 0.6 || self.rift > 0.3 {
+        if self.lava > 0.12 || self.isle > 0.6 || self.rift > 0.3 || self.arc > 0.42 {
             Province::Lava
         } else if self.young > 0.2 && self.young >= self.old {
             Province::Belt
-        } else if self.old > 0.25 {
+        } else if self.old > 0.15 {
             Province::Shield
         } else {
             Province::Basin
@@ -81,8 +62,9 @@ pub struct Plates {
     /// Share of young mountains, which have sharp ridges.
     pub sharp: Grid<f32>,
     pub province: Grid<Province>,
-    /// The number of the plate below.
+    /// The number of the plate below, and the way of each plate, east and south.
     pub plate: Grid<u8>,
+    pub drift: Vec<(f32, f32)>,
 }
 
 /// From 1 at the middle to 0 at the given distance.
@@ -93,131 +75,104 @@ fn fade(far: f32, width: f32) -> f32 {
 }
 
 struct Draw {
-    plates: Vec<Plate>,
-    /// Hot spots under the land, and the volcanoes of the sea with their width and height.
-    hot: Vec<(f32, f32)>,
-    isles: Vec<(f32, f32, f32, f32)>,
-    turn: i16,
+    history: History,
+    base: Coarse<f32>,
+    young: Coarse<f32>,
+    old: Coarse<f32>,
+    rift: Coarse<f32>,
+    arc: Coarse<f32>,
+    plate: Coarse<u8>,
+    /// Volcanoes, with their place in tiles.
+    volcanoes: Vec<Volcano>,
     seed: u16,
 }
 
 impl Draw {
     fn new(turn: i16, seed: u16) -> Self {
-        // Each draw reads other numbers of the same seed.
-        let luck = |u: i16, v: i16, purpose| {
-            chance(u.saturating_add(turn.saturating_mul(16)), v, purpose, seed)
+        let history = History::new(turn, seed);
+        let seam = history.seam();
+        let turned = |x: i16| x.saturating_add(seam);
+        let grid = |value: &dyn Fn(i16, i16) -> f32| Coarse::from_fn(|x, y| value(turned(x), y));
+        let youth = |x, y| {
+            let crust = history.crust.get(x, y);
+            let calm = (history.calm(crust) - 4.0).max(0.0) / YOUTH;
+            (crust.fold, (1.0 - calm).max(0.0))
         };
-        let plates: Vec<_> = (-3..=3)
-            .flat_map(|v| (-3..=3).map(move |u| (u, v)))
-            .map(|(u, v)| {
-                let place = |along: i16, purpose| {
-                    let shift = luck(u, v, purpose).mul_add(0.9, -0.45);
-                    (f32::from(along) + shift) * f32::from(SPAN)
-                };
-                let ocean = luck(u, v, 51) < WET;
-                Plate {
-                    x: place(u, 35),
-                    y: place(v, 36),
-                    east: luck(u, v, 41).mul_add(2.0, -1.0),
-                    south: luck(u, v, 42).mul_add(2.0, -1.0),
-                    base: luck(u, v, 43).mul_add(1.6, if ocean { OCEAN } else { -0.8 }),
-                    ocean,
+        let wide = f32::from(STEP);
+        let volcanoes = history.volcanoes.iter().map(|v| Volcano {
+            x: (v.x - f32::from(seam))
+                .rem_euclid(128.0)
+                .mul_add(wide, f32::from(LOW)),
+            y: v.y.mul_add(wide, f32::from(LOW)),
+            ..*v
+        });
+        Self {
+            base: grid(&|x, y| {
+                let crust = history.crust.get(x, y);
+                if crust.land {
+                    smooth(f32::from(x), f32::from(y), 17.0, 73, seed) * 0.8
+                } else {
+                    history
+                        .age(crust)
+                        .max(0.0)
+                        .sqrt()
+                        .mul_add(-COOLING, RIDGE)
+                        .max(ABYSS)
                 }
             })
-            .collect();
-        // Islands trail behind a hot spot in the way that their plate moves.
-        let isles = plates
-            .iter()
-            .filter(|p| p.ocean)
-            .flat_map(|p| {
-                let step = ISLE_STEP / length(p.east, p.south).max(0.1);
-                ISLES.iter().map(move |(order, width, high)| {
-                    let along = (order - 2.0) * step;
-                    (
-                        along.mul_add(p.east, p.x),
-                        along.mul_add(p.south, p.y),
-                        *width,
-                        *high,
-                    )
-                })
-            })
-            .collect();
-        let spot = |n, purpose| luck(n, 9, purpose).mul_add(380.0, -190.0);
-        Self {
-            plates,
-            hot: (0..5).map(|n| (spot(n, 44), spot(n, 45))).collect(),
-            isles,
-            turn,
+            .soften(1),
+            young: grid(&|x, y| {
+                let (fold, youth) = youth(x, y);
+                fold * youth
+            }),
+            old: grid(&|x, y| {
+                let (fold, youth) = youth(x, y);
+                fold * (1.0 - youth)
+            }),
+            rift: grid(&|x, y| history.opening(x, y)).soften(1),
+            arc: grid(&|x, y| history.crust.get(x, y).melt),
+            plate: Coarse::from_fn(|x, y| history.crust.get(turned(x), y).plate),
+            volcanoes: volcanoes.collect(),
+            history,
             seed,
         }
     }
 
-    fn force(&self, x: i16, y: i16) -> Force {
-        let seed = self.seed;
+    /// The borders of the coarse cells are bent, so that no straight line shows.
+    fn bent(&self, x: i16, y: i16) -> (f32, f32) {
         let (u, v) = (f32::from(x), f32::from(y));
-        let bend = |purpose| {
-            let fine = smooth(u, v, 11.0, purpose, seed) * 5.0;
-            smooth(u, v, 42.0, purpose, seed).mul_add(20.0, fine)
-        };
+        let bend = |purpose| rough(u, v, 34.0, 3, purpose, self.seed) * 11.0;
+        (u + bend(37), v + bend(38))
+    }
+
+    fn force(&self, x: i16, y: i16) -> Force {
+        let (u, v) = (f32::from(x), f32::from(y));
         let edge = f32::from(HIGH) - u.abs().max(v.abs());
-        // Halfway between a square and a disk, and as ragged as a coast.
-        let round = f32::from(HIGH).mul_add(1.12, -length(u, v));
-        let inlets = rough(u, v, 90.0, 3, 59, seed) * 60.0;
-        let rim = (round.min(edge) + inlets).min(edge * 2.0);
+        // As ragged as a coast.
+        let inlets = rough(u, v, 90.0, 3, 59, self.seed) * 70.0;
+        let rim = (edge + inlets).min(edge * 2.0);
         let rim = (1.0 - rim / RIM).max(0.0);
-        let (u, v) = (u + bend(37), v + bend(38));
-        let away = |p: &Plate| length(p.x - u, p.y - v);
-        let nearest = self
-            .plates
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| away(a).total_cmp(&away(b)));
-        let Some((own, plate)) = nearest else {
-            return Force::default();
-        };
-        let closest = |spots: &[(f32, f32)]| {
-            let far = spots.iter().map(|(a, b)| length(a - u, b - v));
-            far.fold(LAVA, f32::min)
-        };
-        let peak =
-            |(a, b, width, high): &(f32, f32, f32, f32)| high * fade(length(a - u, b - v), *width);
+        let (u, v) = self.bent(x, y);
+        let spot = Spot::new(u, v);
         let mut force = Force {
-            lava: fade(closest(&self.hot), LAVA),
-            plate: own,
-            isle: self.isles.iter().map(peak).fold(0.0, f32::max),
+            base: (rim * rim).mul_add(-RIM_DEPTH, self.base.within(&spot)),
+            young: self.young.within(&spot),
+            old: self.old.within(&spot),
+            rift: (self.rift.within(&spot) * 1.8).min(1.0),
+            arc: self.arc.within(&spot),
             ..Force::default()
         };
-        // Heights of the plates around, by how close they are.
-        let (mut heights, mut weights) = (plate.base, 1.0);
-        for (index, other) in self.plates.iter().enumerate() {
-            let (dx, dy) = (other.x - plate.x, other.y - plate.y);
-            let gap = length(dx, dy);
-            if index == own || gap > 320.0 {
-                continue;
-            }
-            let far = away(other).mul_add(away(other), -(away(plate) * away(plate))) / (2.0 * gap);
-            if far > SLOPE {
-                continue;
-            }
-            let weight = fade(far.max(0.0), SLOPE);
-            heights = other.base.mul_add(weight, heights);
-            weights += weight;
-            let closing =
-                (plate.east - other.east).mul_add(dx, (plate.south - other.south) * dy) / gap;
-            // Both sides of a border must agree on its age.
-            let (low, high) = (index.min(own), index.max(own));
-            let pair = low.saturating_mul(64).saturating_add(high);
-            let old = chance(i16::try_from(pair).unwrap_or(0), self.turn, 46, seed) < 0.38;
-            let push = ((closing.abs() - 0.15) * 1.7).clamp(0.0, 1.0);
-            if closing < 0.0 {
-                force.rift = force.rift.max(push * fade(far, RIFT));
-            } else if old {
-                force.old = force.old.max(push * fade(far, WORN));
+        for volcano in &self.volcanoes {
+            let far = length(volcano.x - u, volcano.y - v);
+            let fresh = self.history.fresh(*volcano);
+            let blend = |(new, old): (f32, f32)| (new - old).mul_add(fresh, old);
+            if volcano.land {
+                force.lava = force.lava.max(fade(far, LAVA));
             } else {
-                force.young = force.young.max(push * fade(far, RANGE));
+                let isle = blend(ISLE_HEIGHT) * fade(far, blend(ISLE_WIDTH));
+                force.isle = force.isle.max(isle);
             }
         }
-        force.base = (rim * rim).mul_add(-RIM_DEPTH, heights / weights);
         force
     }
 
@@ -246,7 +201,7 @@ impl Draw {
         }
         // Out of 1024 places.
         let [basin, belt, shield, lava] = land;
-        (460..=720).contains(&sea) && basin >= 130 && belt >= 40 && shield >= 30 && lava >= 25
+        (620..=775).contains(&sea) && basin >= 130 && belt >= 30 && shield >= 22 && lava >= 12
     }
 }
 
@@ -262,19 +217,28 @@ pub fn draw(seed: u16) -> Plates {
     let mut province = Grid::new(Province::Basin);
     for (x, y) in columns() {
         let force = draw.force(x, y);
-        // Lava piles up into a low dome with a cone in the middle.
-        let dome = force.lava.mul_add(1.8, force.lava.powi(6) * 3.2) + force.isle;
-        let folds = force.old.mul_add(3.2, force.young * 5.0);
+        // Lava piles up into a low dome with a cone in the middle. Volcanoes over sinking crust
+        // stand apart from each other, and those of the sea become rows of islands.
+        let apart = smooth(f32::from(x), f32::from(y), 13.0, 74, seed);
+        let arc = force.arc * (apart - 0.05).max(0.0) * if force.base < -2.0 { 13.0 } else { 3.0 };
+        let dome = force.lava.mul_add(1.8, force.lava.powi(6) * 3.2) + force.isle + arc;
+        let folds = force.old.mul_add(4.6, force.young * 6.2);
         lift.set(x, y, force.rift.mul_add(-3.4, force.base + dome + folds));
         sharp.set(x, y, force.young);
-        plate.set(x, y, u8::try_from(force.plate).unwrap_or(0));
+        let (u, v) = draw.bent(x, y);
+        let (u, v) = (
+            super::noise::column(u).unwrap_or(x),
+            super::noise::column(v).unwrap_or(y),
+        );
+        let (u, v) = cell(u, v);
+        plate.set(x, y, draw.plate.get(u, v));
         province.set(x, y, force.province());
     }
-    // Where three plates meet, their borders do not quite agree.
     Plates {
         lift: blur(&lift, 1),
         sharp: blur(&sharp, 1),
         province,
         plate,
+        drift: draw.history.drift(),
     }
 }

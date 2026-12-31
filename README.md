@@ -8,20 +8,24 @@ At 1280 × 800 logical pixels the starting view spans about 40 columns, and `Tab
 
 A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same area, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 162,-132` to play in one place directly.
 
-The planet is a map of 512 × 512 tiles. One of its tiles stands for 32 × 32 columns of an area, so an area covers 16 × 16 tiles. The generator follows the order that Dwarf Fortress uses:
+The planet is a map of 512 × 512 tiles. One of its tiles stands for 32 × 32 columns of an area, so an area covers 16 × 16 tiles. Each step follows from the ones before it:
 
-- **Plates:** 49 plates carry the continents and the sea, each with its own movement. Where two meet, a long mountain range or a row of islands folds up. Where they part, a valley sinks. Hot spots pour out lava on land and leave rows of volcanic islands in the sea. Ranges that stopped growing long ago are worn down to round hills. Sets of plates that would leave a planet without one of these are drawn again. The sea surrounds the land.
-- **Water:** rivers start at mountain springs, wear the land down several times and run downhill to the sea, through lakes.
-- **Climate:** it is hot at the equator, in the middle of the map, and cold at the poles and with height. The wind comes from the east or the west depending on the latitude. It fills with rain over the sea, loses it where the ground rises and leaves the far side of the mountains dry. It holds its rain on the way down. Part of the rain dries up before it reaches a river, most of all in hot and dry land.
-- **Currents:** the water of the seas turns in circles. In the subtropics it cools and dries the west coasts of the land and warms the east coasts. Closer to the poles it is the other way round. The sea stays frozen near the poles, and the ice can be walked on. Seasons are strong far from the sea and from the equator. For now they are only given as numbers on the planet screen.
-- **Regions:** meadow, forest, marsh, steppe, taiga, tundra, ice cap, savanna, desert, jungle, mountain and snowy peaks follow from height, temperature, the warmth of the summer, rain and drainage. Several of these ideas, such as evaporation and dry air on the way down, come from reading [Azgaar's Fantasy Map Generator](https://github.com/Azgaar/Fantasy-Map-Generator) (MIT license). None of its code is used.
+- **Plates:** twelve plates carry the continents and the sea bed for three ages, and each age breaks the crust along other lines. Sea bed is born where plates part, sinks deeper as it ages, and dives under its neighbor where they meet, which raises coastal ranges and arcs of volcanoes. Continents that collide slow each other down and fold into high ranges. Ranges of the first ages end up far from any border, worn down to round hills. Hot spots stay in place and leave rows of islands behind them. The largest continent is beginning to break along a sunken valley. Planets that lack one of these are drawn again. The sea surrounds the map.
+- **Winds:** they are computed for July and for January from the pressure of the air, which sinks around 30 degrees and rises near the equator and around 60. The belts follow the sun. Land is hotter than the sea in summer and colder in winter, which bends the winds and makes monsoons. The rotation of the planet turns them aside.
+- **Currents:** the winds push the water, and the coasts and the rotation close its way into circles in each ocean (the model of Stommel). The water carries its heat along, so currents warm or cool the coasts, and cold water rises where the wind pushes the surface away from the land.
+- **Rain:** the air takes up water over the sea, more over warm water, and carries it with the winds of each season. It falls where the air rises, meets cold air or climbs a mountain, and the far side stays dry.
+- **Water:** rivers start at mountain springs, wear the land down several times and run downhill to the sea, through lakes. Part of the rain dries up first, most of all in hot and dry land.
+- **Climates:** each place gets one of the 30 climates of Köppen, from the temperature and the rain of its summer and its winter.
+- **Biomes:** they are those of [Dwarf Fortress](https://dwarffortresswiki.org/index.php/Biome), without its good, evil and savage surroundings. The climate comes first, and height, drainage and salt choose among the biomes that it allows. The limits are those of Dwarf Fortress on its own scales of rain, drainage and temperature. The way from millimeters and degrees to these scales is ours, so that its deserts and grasslands end where those of Köppen do. A glacier also needs a summer that cannot melt it. Mountains under snow and beaches are added.
+
+Simplified: there are two seasons and no months in between, the pressure of the air is a formula and not a full simulation of the atmosphere, the currents have one depth and do not change with the seasons, and storms are only an average. The map is flat, so land near the poles looks as wide as at the equator. The seasons do not pass in the game yet. Ideas such as evaporation and dry air on the way down come from reading [Azgaar's Fantasy Map Generator](https://github.com/Azgaar/Fantasy-Map-Generator) (MIT license), and the exact limits of the biomes from reading [DFHack](https://github.com/DFHack/dfhack) (Zlib license). None of their code is used.
 
 ## Area
 
 - **Relief and water:** the planet gives the large forms, the coast, the great rivers and lakes, and the climate. Hills, ridges, streams, banks and beaches are added in detail. The sea has no fords, so islands stay out of reach unless ice leads to them.
-- **Underground:** the plates also decide the rock, in four kinds of large province on a base of granite: sandstone and limestone under quiet lowlands, slate and gneiss under the young ranges, basalt over sandstone around the hot spots and the sunken valleys, and bare granite under the old worn ranges. Bare mountain ground shows the color of its rock. Caves cover levels −2, −5 and −8, and sloped tunnels join them to the surface.
+- **Underground:** the plates also decide the rock, in four kinds of large province on a base of granite: sandstone and limestone under quiet lowlands, slate and gneiss under the young ranges, basalt over sandstone around the volcanoes and the sunken valleys, and bare granite under the old worn ranges. Bare mountain ground shows the color of its rock. Caves cover levels −2, −5 and −8, and sloped tunnels join them to the surface.
 - **Ore:** it lies in veins inside the rock and never on open ground, and shows in caves and in cliffs that cut a vein. Lowlands have the most coal, mountains the most copper, and bare granite the most gold. Coal only occurs in sandstone and limestone, and gold only in granite.
-- **Start:** the suggested area is mild, with forest, meadow, rivers and mountains, and the sea where possible. Trees, berries, fresh water and a cave with iron, copper and coal lie within a short walk. Harsher areas may lack water, or ore in the first cave.
+- **Start:** the suggested area is mild, with forest, open land, rivers and mountains, and the sea where possible. Trees, berries, fresh water and a cave with iron, copper and coal lie within a short walk. Harsher areas may lack water, or ore in the first cave.
 - **Distance:** deposits grow larger and richer away from the start. A deposit is poor, fair or rich, and shows more pieces when richer.
 
 The generator is in `src/mapgen`. The map is stored in pieces of 32 × 32 columns, so that it can be extended later. The sizes, the number of levels and the amounts are first guesses to adjust by playing.
@@ -42,7 +46,7 @@ On Apple Silicon, run `bash build-mac.command` to create the app and reveal it i
 
 ## Controls
 
-On the planet, click or use the arrow keys to move the area, then press Enter or click **Play here**. `V` changes the map: regions, temperature, rain and wind, sea currents, rock, and plates.
+On the planet, click or use the arrow keys to move the area, then press Enter or click **Play here**. `V` changes the map: biomes, Köppen climates, temperature, rain and wind in July and in January, drainage, sea currents, rock, and plates.
 
 | Input | Action |
 | --- | --- |
