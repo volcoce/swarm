@@ -32,6 +32,37 @@ jobs:
           path: dist/Swarm-macOS-arm64.zip
           if-no-files-found: error
           archive: false
+      - name: Detect a Metal device
+        id: metal
+        run: |
+          device=$(xcrun swift -e 'import Metal; print(MTLCreateSystemDefaultDevice() == nil ? "absent" : "present")')
+          echo "device=$device" >> "$GITHUB_OUTPUT"
+          if [[ "$device" == absent ]]; then
+            echo "::notice::No Metal device on this host. Mac rendering remains unverified."
+            echo "No Metal device available on the Mac runner. Launch the app on physical hardware to test Metal." >> "$GITHUB_STEP_SUMMARY"
+          else
+            test "$device" = present
+          fi
       - name: Open a native window and render a frame
+        if: steps.metal.outputs.device == 'present'
         timeout-minutes: 2
         run: '"$SWARM_APP/Contents/MacOS/Swarm" --smoke-test'
+
+  linux-render:
+    name: Linux software rendering smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Prepare virtual display and Mesa
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libglx-mesa0 libxi6 libxcursor1
+      - name: Build and present the first frame
+        env:
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          cargo build --locked
+          timeout 45s xvfb-run -a ./target/debug/swarm --smoke-test

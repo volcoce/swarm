@@ -16,6 +16,10 @@ fn window() -> Conf {
         window_width: 1280,
         window_height: 800,
         high_dpi: true,
+        platform: macroquad::miniquad::conf::Platform {
+            apple_gfx_api: macroquad::miniquad::conf::AppleGfxApi::Metal,
+            ..macroquad::miniquad::conf::Platform::default()
+        },
         ..Conf::default()
     }
 }
