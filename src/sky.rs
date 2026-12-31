@@ -34,6 +34,15 @@ const HOUR: f32 = 50.0;
 /// How many times faster the time runs at each press of a key. The last one shows a year in two
 /// minutes.
 const SPEEDS: [u16; 4] = [1, 60, 240, 960];
+/// Seasons in which the plants start to grow again.
+const FRESH: [&str; 6] = [
+    "Spring",
+    "Thaw",
+    "Polar summer",
+    "Rainy season",
+    "Hot dry season",
+    "Hot season",
+];
 /// The day of the year, from 0 to 1, that is the hottest in the north.
 const HOTTEST: f32 = 0.55;
 /// Levels in a band of height. Each band has its own snow and its own plants.
@@ -143,11 +152,43 @@ pub struct Sky {
 }
 
 impl Sky {
-    /// The sky of a place on the first morning of spring, after a whole year of weather.
+    /// The sky of a place on the first morning of its spring.
     pub fn over(site: Site) -> Self {
-        let spring = if site.south { 8 } else { 2 };
+        Self::since(site, Self::spring(site))
+    }
+
+    /// The first day of the spring of a place, counted from the first of January. Where there is no
+    /// spring, the year starts again with the rains, or with the warm season.
+    fn spring(site: Site) -> u32 {
+        let mut sky = Self {
+            site,
+            hours: 0,
+            part: 0.0,
+            speed: 0,
+            bands: Vec::new(),
+            pack: 0.0,
+        };
+        let mut starts = |day: u32| {
+            sky.hours = DAYS
+                .saturating_mul(12)
+                .saturating_add(day)
+                .saturating_mul(HOURS)
+                .saturating_add(9);
+            FRESH.contains(&sky.season())
+        };
+        // From the first of March, or of September in the south.
+        let march = DAYS.saturating_mul(if site.south { 8 } else { 2 });
+        let days = DAYS.saturating_mul(12);
+        (0..days)
+            .map(|turn| march.saturating_add(turn).rem_euclid(days))
+            .find(|day| starts(*day) && !starts(day.saturating_add(days).saturating_sub(1)))
+            .unwrap_or(march)
+    }
+
+    /// The sky of a place on the morning of a day of the year, after a whole year of weather.
+    pub fn since(site: Site, day: u32) -> Self {
         let start = YEAR
-            .saturating_add(DAYS.saturating_mul(HOURS).saturating_mul(spring))
+            .saturating_add(HOURS.saturating_mul(day))
             .saturating_add(9);
         let mut sky = Self {
             site,

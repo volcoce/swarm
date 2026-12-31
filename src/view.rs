@@ -2,11 +2,12 @@
 
 use crate::{
     foliage,
-    ground::{FRESH, SNOW, ground_color, mix, pick, shallow_color},
-    mapgen::{AREA, hash},
+    ground::{SNOW, ground_color, mix, pick, shallow_color, water_color},
+    mapgen::{AREA, Stream, hash},
     overview::Overview,
     plants::{Look, Plant},
     player::Player,
+    region::Salt,
     sky::{Fall, wind_name},
     world::{
         BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Province, Region, Rock, TOP,
@@ -258,7 +259,16 @@ impl Canvas {
             high = high.saturating_add(i16::from(u8::from(block == Block::Ramp((0, 1)))));
         }
         for z in low..high {
+            let fall = block == Block::Floor(Terrain::Water)
+                && !world.frozen(cell)
+                && world
+                    .top(cell.0, cell.1.saturating_add(1), self.ceiling)
+                    .is_some_and(|(_, b)| b == Block::Floor(Terrain::Water));
             let (solid, color) = match world.block(Cell(cell.0, cell.1, z)) {
+                _ if fall => {
+                    let [luck, ..] = hash(cell.0, z, 5);
+                    (false, pick([0x9c_d4_dc, 0xc4_e8_ec, 0x7c_c0_cc], luck))
+                }
                 Some(Block::Solid(rock)) => (true, face_color(rock)),
                 Some(Block::Ramp(_)) if z < 0 => (true, 0x5d_5a_5b),
                 Some(Block::Ramp(_)) => (true, 0x8d_78_5c),
@@ -506,7 +516,7 @@ impl View {
                 }
                 if let Block::Floor(kind) = block {
                     let at = canvas.middle(world, *cell);
-                    let dress = Dress::of(world, *cell, *kind, shade);
+                    let dress = Dress::of(world, *cell, *kind, shade, self.time);
                     decoration(*kind, dress, at, scale, |hex| canvas.tone(hex, cell.2));
                 }
             }
@@ -635,7 +645,23 @@ impl View {
             } else {
                 ""
             };
-            format!("{}{state}", block.name())
+            let name = match block {
+                Block::Floor(kind @ (Terrain::Water | Terrain::Ford)) => {
+                    let salt = match world.salt(cell.0, cell.1) {
+                        Salt::Fresh => "Fresh water",
+                        Salt::Brackish => "Brackish water, not to drink",
+                        Salt::Salty => "Salt water, not to drink",
+                    };
+                    let shape = match kind {
+                        _ if world.frozen(cell) => ", frozen",
+                        Terrain::Ford => ", shallow",
+                        _ => "",
+                    };
+                    format!("{salt}{shape}")
+                }
+                _ => block.name(),
+            };
+            format!("{name}{state}")
         });
         let region = if world.outdoors(player.cell) {
             world.region(col, row).map_or("", Region::name)
@@ -710,6 +736,11 @@ struct Dress {
     white: bool,
     /// Whether the water is frozen.
     ice: bool,
+    /// How the water runs, and whether it has just fallen from a higher level.
+    stream: Option<Stream>,
+    foam: bool,
+    /// Seconds, for what moves.
+    time: f32,
 }
 
 /// How a plant looks on the present day.
@@ -720,15 +751,57 @@ pub fn look_of(world: &World, cell: Cell, plant: Plant, shade: u8) -> Look {
 }
 
 impl Dress {
-    fn of(world: &World, cell: Cell, kind: Terrain, shade: u8) -> Self {
+    fn of(world: &World, cell: Cell, kind: Terrain, shade: u8, time: f32) -> Self {
+        let water = matches!(kind, Terrain::Water | Terrain::Ford);
+        let column = Some(cell).filter(|_| water);
+        let column = column.and_then(|c| world.column(c.0, c.1));
         Self {
             shade,
+            time,
+            stream: column.and_then(|c| c.stream),
+            foam: water && falls(world, cell.offset((0, -1), 0), cell.2),
             look: match kind {
                 Terrain::Plant(plant) => Some((plant, look_of(world, cell, plant, shade))),
                 _ => None,
             },
             white: world.sky.band(cell.2).snow > 6.0 && world.outdoors(cell),
-            ice: matches!(kind, Terrain::Water | Terrain::Ford) && world.frozen(cell),
+            ice: water && world.frozen(cell),
+        }
+    }
+}
+
+/// Whether water stands in a column above a level.
+fn falls(world: &World, cell: Cell, level: i16) -> bool {
+    let top = world.top(cell.0, cell.1, TOP);
+    top.is_some_and(|(c, b)| c.2 > level && b == Block::Floor(Terrain::Water))
+}
+
+/// The small lights on the water. They go with the current.
+fn ripples(dress: Dress, block: impl Fn(f32, f32, f32, f32, u32), line: impl Fn([f32; 4])) {
+    let luck = f32::from(dress.shade) / 256.0;
+    if let Some(Stream { flow, middle, way }) = dress.stream {
+        // A large river runs faster, and more so in its middle.
+        let pace = flow.sqrt().sqrt().mul_add(0.16, 0.25) * middle.mul_add(0.7, 0.3);
+        let along = dress.time.mul_add(pace, luck).fract();
+        let (east, south) = way;
+        let aside = (luck * 7.0).fract() - 0.5;
+        let (u, v) = (
+            (along - 0.5).mul_add(east, -(south * aside * 0.7)),
+            (along - 0.5).mul_add(south, east * aside * 0.7),
+        );
+        if dress.shade < 150 {
+            let end = |half: f32| (east.mul_add(half, u), south.mul_add(half, v));
+            let (from, to) = (end(-0.16), end(0.16));
+            line([from.0, from.1, to.0, to.1]);
+        }
+    } else if dress.shade < 90 {
+        let sway = luck.mul_add(20.0, dress.time * 0.9).sin() * 0.08;
+        block(sway - 0.18, -0.05, 0.37, 0.05, 0x77_c8_cb);
+    }
+    if dress.foam {
+        for spot in [0.0_f32, 0.23, 0.46, 0.71] {
+            let rise = (spot.mul_add(9.0, dress.time * 5.0) + luck).sin() * 0.05;
+            block(spot - 0.48, rise - 0.46, 0.2, 0.16, 0xe4_f4_f4);
         }
     }
 }
@@ -791,7 +864,15 @@ fn decoration(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32)
     match kind {
         Terrain::Water if dress.ice => {}
         Terrain::Ground if dress.white => {}
-        Terrain::Water => block(-0.18, -0.05, 0.37, 0.05, 0x77_c8_cb),
+        Terrain::Water => {
+            ripples(dress, block, |[u, v, w, h]| {
+                let (from, to) = (
+                    (u.mul_add(s, x), v.mul_add(s, y)),
+                    (w.mul_add(s, x), h.mul_add(s, y)),
+                );
+                draw_line(from.0, from.1, to.0, to.1, s * 0.05, color(0x8a_d4_d8));
+            });
+        }
         Terrain::Ford => {
             for (u, v, w) in [
                 (-0.34, -0.26, 0.3),
@@ -937,9 +1018,18 @@ fn bare_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
             if region.ocean() && world.shallow(cell.0, cell.1) {
                 return shallow_color(region);
             }
-            let water = matches!(kind, Terrain::Water | Terrain::Ford);
-            if water && !region.ocean() && !region.lake() {
-                return FRESH;
+            if matches!(kind, Terrain::Water | Terrain::Ford) && !region.ocean() {
+                let (salt, bank) = world
+                    .column(cell.0, cell.1)
+                    .map_or((Salt::Fresh, 1.0), |c| (c.salt, c.bank));
+                let color = water_color(salt);
+                // The bed shows along the banks, and the middle is dark.
+                let deep = ((bank - 1.0) / 7.0).clamp(0.0, 1.0);
+                return if deep < 0.3 {
+                    mix(0x9c_c0_a4, color, deep.mul_add(2.0, 0.4))
+                } else {
+                    mix(color, 0x10_40_60, (deep - 0.3) * 0.5)
+                };
             }
             let province = world.province(cell.0, cell.1).unwrap_or(Province::Basin);
             ground_color(region, province, shade, &world.sky.band(cell.2))

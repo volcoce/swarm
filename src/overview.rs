@@ -2,10 +2,11 @@
 
 use crate::{
     foliage::crown_color,
-    ground::{FRESH, mix, region_color},
+    ground::{FRESH, mix, region_color, water_color},
     layers::{Scale, along},
     mapgen::{Planet, Scene, columns, hash},
     player::Player,
+    region::Salt,
     view::{GOLD, INK, WHITE, dpi, label, look_of, surface_color},
     world::{Block, Cell, HIGH, LOW, Province, TOP, Terrain, World},
 };
@@ -114,7 +115,8 @@ pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16), shade: u8)
         return along(DEPTHS, ground / -900.0);
     }
     if view.wet.get(x, y) == Some(true) {
-        return Color::from_hex(FRESH);
+        let salt = view.brine.get(x, y).unwrap_or(Salt::Fresh);
+        return Color::from_hex(water_color(salt));
     }
     let province = view.province.get(x, y).unwrap_or(Province::Basin);
     let (region, _) = view.biome(planet, x, y);

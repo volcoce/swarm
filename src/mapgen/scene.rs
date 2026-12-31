@@ -66,6 +66,10 @@ pub struct Scene {
     pub river: Grid<bool>,
     /// Every cell under a river, as wide as it really is.
     pub wet: Grid<bool>,
+    /// How the water of each of these cells runs.
+    pub stream: Grid<Option<Stream>>,
+    /// The salt of the water, where there is some.
+    pub brine: Grid<Salt>,
     /// Cubic meters in a second.
     pub flow: Grid<f32>,
     pub outlet: Grid<(i16, i16)>,
@@ -75,6 +79,19 @@ pub struct Scene {
     /// Distance to the closest fresh water and to the sea, in cells, and the height of that water.
     pub shore: Grid<Shore>,
     pub coast: Grid<Shore>,
+    /// Distance to water that cannot be drunk, on land and in the sea.
+    pub salted: Grid<Shore>,
+}
+
+/// Water that runs.
+#[derive(Clone, Copy, Debug)]
+pub struct Stream {
+    /// Cubic meters in a second for the whole river.
+    pub flow: f32,
+    /// 1 in the middle of the river, and 0 along its banks.
+    pub middle: f32,
+    /// Where it goes, east and south.
+    pub way: (f32, f32),
 }
 
 /// The closest water of a kind.
@@ -180,6 +197,8 @@ struct Draft<'a> {
     depth: usize,
     size: f32,
     seed: u16,
+    /// The bends of the largest river: their length and how far they go aside, in cells.
+    bends: (f32, f32),
 }
 
 fn pick<T: Copy + Default>(list: [T; 3], depth: usize) -> T {
@@ -239,44 +258,88 @@ impl Draft<'_> {
                 if to == from {
                     continue;
                 }
-                let level = |at: (i16, i16)| parent.ground.get(at.0, at.1).unwrap_or(0.0).max(0.0);
-                let (high, low) = (level(from), level(to).min(level(from)));
-                let (start, end) = (parent.middle(from), parent.middle(to));
-                let mut cells: Vec<(i16, i16, f32)> = Vec::new();
-                let steps = parent.zoom.saturating_mul(4);
-                let mut outside = flag(parent.lake, from);
-                for step in 0..=steps {
-                    let share = f32::from(step) / f32::from(steps);
-                    let along = |a: f32, b: f32| (b - a).mul_add(share, a);
-                    let place = self.wind(along(start.0, end.0), along(start.1, end.1));
-                    // A river leaves through the edge, but starts just inside of it. This keeps
-                    // its water from turning back where the ground is flat.
-                    let limit = if cells.is_empty() { 252.0 } else { 255.0 };
-                    let inside = |v: f32| v.abs() < limit;
-                    let cell = Some(place)
-                        .filter(|(x, y)| inside(*x) && inside(*y))
-                        .and_then(|(x, y)| Some((column(x)?, column(y)?)));
-                    let Some((x, y)) = cell else {
-                        outside |= cells.is_empty();
-                        continue;
-                    };
-                    if cells.last().is_none_or(|(u, v, _)| (*u, *v) != (x, y)) {
-                        cells.push((x, y, along(high, low)));
-                    }
+                // A river bends in the middle of each cell, on its way from the side where it comes
+                // in to the side where it leaves. Rivers that join here each have their own bend.
+                let above: Vec<_> = AROUND
+                    .iter()
+                    .map(|(dx, dy)| (from.0.saturating_add(*dx), from.1.saturating_add(*dy)))
+                    .filter(|at| flag(parent.river, *at) && !flag(parent.sea, *at))
+                    .filter(|at| parent.outlet.get(at.0, at.1) == Some(from))
+                    .collect();
+                let water = |at: &(i16, i16)| parent.flow.get(at.0, at.1).unwrap_or(0.0);
+                let total: f32 = above.iter().map(water).sum();
+                if above.is_empty() {
+                    // The brooks above the first cell of a river are too small to be drawn on the
+                    // wider view, but their water is there, and so is the one of a lake.
+                    let fed = self.depth > 0 || flag(parent.lake, from);
+                    courses.push(self.course(None, (from, to), flow, fed));
                 }
-                // The brooks above the first cell of a river are too small to be drawn on the wider
-                // view, but their water is there.
-                let head = self.depth > 0
-                    && !AROUND.iter().any(|(dx, dy)| {
-                        let above = (from.0.saturating_add(*dx), from.1.saturating_add(*dy));
-                        (flag(parent.river, above) || flag(parent.lake, above))
-                            && parent.outlet.get(above.0, above.1) == Some(from)
-                    });
-                let fed = if outside || head { flow } else { 0.0 };
-                courses.push(Course { cells, fed });
+                for at in above {
+                    let part = flow * water(&at) / total.max(0.001);
+                    let fed = flag(parent.lake, from);
+                    courses.push(self.course(Some(at), (from, to), part, fed));
+                }
             }
         }
         courses
+    }
+
+    /// The way of a river through a cell of the wider view, from the one before to the next one.
+    fn course(
+        &self,
+        before: Option<(i16, i16)>,
+        (from, to): ((i16, i16), (i16, i16)),
+        flow: f32,
+        fed: bool,
+    ) -> Course {
+        let parent = &self.parent;
+        let still = |at: (i16, i16)| {
+            [parent.lake, parent.sea]
+                .iter()
+                .any(|grid| grid.get(at.0, at.1) == Some(true))
+        };
+        let middle = |at: (i16, i16)| {
+            let (x, y) = parent.middle(at);
+            let level = parent.ground.get(at.0, at.1).unwrap_or(0.0).max(0.0);
+            (x, y, level)
+        };
+        let half = |a: (f32, f32, f32), b: (f32, f32, f32)| {
+            ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5, (a.2 + b.2) * 0.5)
+        };
+        let bend = middle(from);
+        let start = before.map_or(bend, |at| half(middle(at), bend));
+        // It goes on to the middle of a lake or of the sea.
+        let next = middle(to);
+        let next = (next.0, next.1, next.2.min(bend.2));
+        let end = if still(to) { next } else { half(bend, next) };
+        let mut cells: Vec<(i16, i16, f32)> = Vec::new();
+        let steps = parent.zoom.saturating_mul(4);
+        let mut outside = fed;
+        for step in 0..=steps {
+            let share = f32::from(step) / f32::from(steps);
+            let along = |a: f32, b: f32| (b - a).mul_add(share, a);
+            let curve = |a: f32, b: f32, c: f32| along(along(a, b), along(b, c));
+            let place = self.wind(curve(start.0, bend.0, end.0), curve(start.1, bend.1, end.1));
+            let level = curve(start.2.max(bend.2), bend.2, end.2);
+            // A river leaves through the edge, but starts just inside of it. This keeps its water
+            // from turning back where the ground is flat.
+            let limit = if cells.is_empty() { 252.0 } else { 255.0 };
+            let inside = |v: f32| v.abs() < limit;
+            let cell = Some(place)
+                .filter(|(x, y)| inside(*x) && inside(*y))
+                .and_then(|(x, y)| Some((column(x)?, column(y)?)));
+            let Some((x, y)) = cell else {
+                outside |= cells.is_empty();
+                continue;
+            };
+            if cells.last().is_none_or(|(u, v, _)| (*u, *v) != (x, y)) {
+                cells.push((x, y, level));
+            }
+        }
+        Course {
+            cells,
+            fed: if outside { flow } else { 0.0 },
+        }
     }
 
     /// Rivers wind around the straight line from one cell to the next.
@@ -284,7 +347,15 @@ impl Draft<'_> {
         let wide = f32::from(self.parent.zoom);
         let bend = |purpose: u8| {
             let fine = smooth(x, y, wide * 0.4, purpose, self.seed) * 0.16;
-            smooth(x, y, wide * 1.1, purpose, self.seed).mul_add(0.42, fine) * wide
+            let own = smooth(x, y, wide * 1.1, purpose, self.seed).mul_add(0.42, fine) * wide;
+            // On flat ground a river makes bends eleven times as long as it is wide. The small
+            // ones would only tear its banks.
+            let (long, aside) = self.bends;
+            if aside <= 0.0 {
+                return own;
+            }
+            let bend = smooth(x, y, long, purpose.wrapping_add(11), self.seed);
+            own.mul_add((wide / long).min(1.0), bend * aside)
         };
         (x + bend(56), y + bend(57))
     }
@@ -371,7 +442,7 @@ impl Draft<'_> {
         let pools = water::lakes(&height, &drain, &river, pick(LAKES, self.depth));
         let lake =
             Grid::from_fn(|x, y| lake.get(x, y) == Some(true) || pools.get(x, y) == Some(true));
-        let wet = self.widen(&river, &flow);
+        let stream = self.widen(&river, &flow, &drain.outlet);
         let ground = Grid::from_fn(|x, y| {
             if sea.get(x, y) == Some(true) {
                 raw.get(x, y).unwrap_or(0.0).min(-0.5)
@@ -379,7 +450,14 @@ impl Draft<'_> {
                 drain.filled.get(x, y).unwrap_or(0.0)
             }
         });
-        self.finish(place, ground, [sea, lake, river, wet], flow, drain.outlet)
+        self.finish(
+            place,
+            ground,
+            [sea, lake, river],
+            &stream,
+            flow,
+            drain.outlet,
+        )
     }
 
     /// The lakes of the wider view, and the height of their water.
@@ -450,17 +528,36 @@ impl Draft<'_> {
 
     /// Every cell under a river, from its middle and its water. A river that carries a hundred
     /// times more water is ten times as wide.
-    fn widen(&self, river: &Grid<bool>, flow: &Grid<f32>) -> Grid<bool> {
-        let mut wet = river.clone();
+    fn widen(
+        &self,
+        river: &Grid<bool>,
+        flow: &Grid<f32>,
+        outlet: &Grid<(i16, i16)>,
+    ) -> Grid<Option<Stream>> {
+        let mut wet: Grid<Option<Stream>> = Grid::new(None);
+        // The way of the water is taken over some cells, or it would turn at each of them.
+        let way = |x: i16, y: i16| {
+            let end = (0..7).fold((x, y), |at, _| outlet.get(at.0, at.1).unwrap_or(at));
+            let along = |to: i16, from: i16| f32::from(to.saturating_sub(from));
+            let (east, south) = (along(end.0, x), along(end.1, y));
+            let far = length(east, south).max(1.0);
+            (east / far, south / far)
+        };
         for (x, y) in columns().filter(|(x, y)| river.get(*x, *y) == Some(true)) {
-            let half = flow.get(x, y).unwrap_or(0.0).sqrt() * 2.5 / self.size;
+            let water = flow.get(x, y).unwrap_or(0.0);
+            let half = water.sqrt() * 2.5 / self.size;
+            let way = way(x, y);
             let reach = (0..40_i16)
                 .rev()
                 .find(|r| f32::from(*r) <= half)
                 .unwrap_or(0);
             for (u, v, far) in disk(x, y, reach) {
-                if far <= half {
-                    wet.set(u, v, true);
+                let middle = (1.0 - far / half.max(0.5)).max(0.0);
+                let known = wet.get(u, v).flatten().map_or(-1.0, |s| s.middle);
+                let near = far <= half || far <= 0.0;
+                if near && middle > known {
+                    let flow = water;
+                    wet.set(u, v, Some(Stream { flow, middle, way }));
                 }
             }
         }
@@ -471,13 +568,18 @@ impl Draft<'_> {
         &self,
         place: Place,
         ground: Grid<f32>,
-        [sea, lake, river, wet]: [Grid<bool>; 4],
+        [sea, lake, river]: [Grid<bool>; 3],
+        stream: &Grid<Option<Stream>>,
         flow: Grid<f32>,
         outlet: Grid<(i16, i16)>,
     ) -> Scene {
         let parent = &self.parent;
         let is = |grid: &Grid<bool>, x, y| grid.get(x, y) == Some(true);
-        let wet = Grid::from_fn(|x, y| is(&wet, x, y) && !is(&sea, x, y) && !is(&lake, x, y));
+        let stream = Grid::from_fn(|x, y| {
+            let still = is(&sea, x, y) || is(&lake, x, y);
+            stream.get(x, y).flatten().filter(|_| !still)
+        });
+        let wet = Grid::from_fn(|x, y| stream.get(x, y).flatten().is_some());
         let steep = Grid::from_fn(|x, y| {
             let at = |dx: i16, dy: i16| {
                 let (u, v) = (x.saturating_add(dx), y.saturating_add(dy));
@@ -499,7 +601,24 @@ impl Draft<'_> {
             let own = parent.province.get(u, v);
             own.unwrap_or(Province::Basin)
         });
-        let shore = shores(|x, y| is(&wet, x, y) || is(&lake, x, y), &ground);
+        let brine = Grid::from_fn(|x, y| {
+            if is(&sea, x, y) {
+                Salt::Salty
+            } else if is(&lake, x, y) {
+                self.salt_of_lake(place, x, y)
+            } else {
+                let height = ground.get(x, y).unwrap_or(0.0);
+                stream.get(x, y).flatten().map_or(Salt::Fresh, |s| {
+                    self.salt_of_river(place, (x, y), height, s.flow)
+                })
+            }
+        });
+        let fresh = |x, y| brine.get(x, y) == Some(Salt::Fresh);
+        let shore = shores(
+            |x, y| fresh(x, y) && (is(&wet, x, y) || is(&lake, x, y)),
+            &ground,
+        );
+        let salted = shores(|x, y| !fresh(x, y), &ground);
         let coast = shores(|x, y| is(&sea, x, y), &ground);
         Scene {
             depth: self.depth,
@@ -516,8 +635,60 @@ impl Draft<'_> {
             wet,
             flow,
             outlet,
+            stream,
+            brine,
+            salted,
         }
     }
+
+    /// The tile of the planet that holds a cell.
+    fn tile(&self, place: Place, x: i16, y: i16) -> (i16, i16) {
+        let [zoom, ..] = ZOOMS;
+        let (u, v) = spot_of(place, self.depth, x, y);
+        let near = |v: i16| v.saturating_add(zoom.div_euclid(2)).div_euclid(zoom);
+        (near(u), near(v))
+    }
+
+    /// A lake has the salt of the one of the planet that it is a part of.
+    fn salt_of_lake(&self, place: Place, x: i16, y: i16) -> Salt {
+        let (u, v) = self.tile(place, x, y);
+        disk(u, v, 1)
+            .filter(|(u, v, _)| self.planet.lake.get(*u, *v) == Some(true))
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map_or(Salt::Fresh, |(u, v, _)| self.planet.salt(u, v))
+    }
+
+    /// The tide pushes salt up the last kilometers of a river. A strong one keeps it out.
+    fn salt_of_river(&self, place: Place, (x, y): (i16, i16), height: f32, flow: f32) -> Salt {
+        let (u, v) = self.tile(place, x, y);
+        let reach = 1.4 / flow.sqrt().mul_add(0.05, 1.0);
+        let sea = || disk(u, v, 1).any(|(u, v, _)| self.planet.sea.get(u, v) == Some(true));
+        if height >= reach || !sea() {
+            Salt::Fresh
+        } else if height >= reach * 0.3 {
+            Salt::Brackish
+        } else {
+            Salt::Salty
+        }
+    }
+}
+
+/// The length of the bends of the largest river close to a finer view, and how far they go aside.
+fn bends(parent: &Parent, size: f32) -> (f32, f32) {
+    let (x, y) = parent.spot;
+    let reach = 256_i16.div_euclid(parent.zoom);
+    let flow = disk(x, y, reach)
+        .filter(|(u, v, _)| parent.river.get(*u, *v) == Some(true))
+        .filter_map(|(u, v, _)| parent.flow.get(u, v))
+        .fold(0.0, f32::max);
+    let long = flow.sqrt() * 27.0 / size;
+    let zoom = f32::from(parent.zoom);
+    if long < zoom * 0.6 {
+        return (1.0, 0.0);
+    }
+    // In the mountains a river goes straight down.
+    let flat = 1.0 / parent.steep.get(x, y).unwrap_or(0.0).mul_add(14.0, 1.0);
+    (long, (long * 0.55 * flat).min(zoom * 1.1))
 }
 
 /// Where a cell lies on the planet, in parts of a tile: 128 along its side.
@@ -688,6 +859,7 @@ impl Scene {
         let slope = self.slope(x, y);
         let far = |grid: &Grid<Shore>| grid.get(x, y).map_or(9_999.0, |s| s.far * self.size);
         let (fresh, sea) = (far(&self.shore), far(&self.coast));
+        let salted = far(&self.salted);
         let water = self.shore.get(x, y).map_or(0.0, |s| s.height);
         // Only flat ground close to the height of the water next to it keeps its own.
         let damp = slope < 0.03
@@ -702,7 +874,9 @@ impl Scene {
             height: height / LEVEL,
             drainage: drain.max(if damp { 0.0 } else { 33.0 }),
             year: self.year(planet, x, y).watered(close.mul_add(0.3, clouds)),
-            salt: if sea < 400.0 {
+            salt: if self.lake.get(x, y) == Some(true) {
+                self.brine.get(x, y).unwrap_or(Salt::Fresh)
+            } else if salted < 400.0 {
                 Salt::Salty
             } else {
                 Salt::Fresh
@@ -855,12 +1029,18 @@ fn seed_of(planet: u16, place: Place) -> u16 {
 
 impl<'a> Draft<'a> {
     fn of(planet: &'a Planet, parent: Parent<'a>, depth: usize, size: f32, place: Place) -> Self {
+        let bends = if depth == 0 {
+            (1.0, 0.0)
+        } else {
+            bends(&parent, size)
+        };
         Self {
             planet,
             parent,
             depth,
             size,
             seed: seed_of(planet.seed, place),
+            bends,
         }
     }
 }

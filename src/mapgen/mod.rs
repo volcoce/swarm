@@ -29,10 +29,13 @@ pub use koppen::Summer;
 pub use koppen::{Climate, Year};
 pub use noise::{Grid, chance, columns, hash, length};
 pub use planet::{HALF, LIMIT, Planet, Tile};
-pub use scene::{AREA, INNER, LEVEL, Place, Scene};
+pub use scene::{AREA, INNER, LEVEL, Place, Scene, Stream};
 pub use sheet::Sheet;
 
-use crate::world::{BOTTOM, Block, Cell, Column, Province, Region, Rock, Terrain, World};
+use crate::{
+    region::Salt,
+    world::{BOTTOM, Block, Cell, Column, Province, Region, Rock, Terrain, World},
+};
 use flora::Flora;
 use links::Zones;
 use relief::Relief;
@@ -108,6 +111,9 @@ fn raise_column(
             region,
             province,
             shallow: relief.shallow.get(x, y) == Some(true),
+            salt: relief.salt.get(x, y).unwrap_or(Salt::Fresh),
+            bank: relief.bank.get(x, y).map_or(0.0, |s| s.far),
+            stream: relief.stream.get(x, y).flatten(),
         },
     );
     let (soil, ground) = soil(region);
@@ -124,8 +130,9 @@ fn raise_column(
     } else if relief.ice.get(x, y) == Some(true) {
         Terrain::Ice
     } else {
-        let far = relief.shore.get(x, y).map_or(9_999.0, |s| s.far);
-        flora.grow(x, y, level, region, far)
+        let far = |grid: &Grid<scene::Shore>| grid.get(x, y).map_or(9_999.0, |s| s.far);
+        let water = (far(&relief.shore), far(&relief.spray));
+        flora.grow(x, y, level, region, water)
     };
     world.set(Cell(x, y, level), Block::Floor(terrain));
 }

@@ -1,7 +1,9 @@
 use crate::{
     direction,
     ground::{ground_color, region_color},
-    mapgen::{AREA, Climate, Dry, INNER, LIMIT, Planet, Scene, Summer, Tile, Year, columns},
+    mapgen::{
+        AREA, Climate, Dry, INNER, LIMIT, Planet, Scene, Summer, Tile, Year, columns, length,
+    },
     plants::{Home, Layer, Look, Plant, homes},
     player::Player,
     region::{Salt, Zone},
@@ -172,7 +174,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 2_713_337_171_328_481_084);
+    assert_eq!(print_of(&again), 6_046_871_246_290_935_951);
 }
 
 #[test]
@@ -951,6 +953,95 @@ fn rivers_run_down_and_never_stop() {
     }
 }
 
+/// Salt stays where the sun takes all the water, and a river that leaves a lake takes it along.
+#[test]
+fn only_lakes_without_a_river_out_are_salty() {
+    let mut salty = 0_usize;
+    for planet in planets() {
+        let lake = |x, y| planet.lake.get(x, y) == Some(true);
+        for (x, y) in columns().filter(|(x, y)| lake(*x, *y)) {
+            let end = planet.outlet.get(x, y);
+            let next = end.filter(|o| *o != (x, y) && !lake(o.0, o.1));
+            if planet.salt(x, y) == Salt::Salty {
+                salty = salty.saturating_add(1);
+                assert_eq!(next, None, "{}: {x}, {y}", planet.seed);
+            }
+        }
+    }
+    assert!(salty > 0);
+}
+
+#[test]
+fn the_caspian_is_salty_and_the_great_lakes_are_fresh() {
+    let earth = Planet::earth().unwrap_or_else(|| Planet::new(0));
+    let lakes = [
+        ("Caspian", (45.0, 56.0), (36.0, 47.0), Salt::Salty),
+        ("Great Lakes", (-93.0, -76.0), (41.0, 49.0), Salt::Fresh),
+        ("Victoria", (31.0, 35.0), (-3.0, 1.0), Salt::Fresh),
+    ];
+    for (name, (west, east), (south, north), salt) in lakes {
+        let inside = |x: i16, y: i16| {
+            let (across, up) = (f32::from(x) * 0.703_125, f32::from(y) * -0.351_562_5);
+            (west..east).contains(&across) && (south..north).contains(&up)
+        };
+        let found: Vec<_> = columns()
+            .filter(|(x, y)| inside(*x, *y) && earth.lake.get(*x, *y) == Some(true))
+            .map(|(x, y)| earth.salt(x, y))
+            .collect();
+        let right = found.iter().filter(|s| **s == salt).count();
+        assert!(
+            !found.is_empty() && share(right, found.len()) > 0.8,
+            "{name}: {right} of {}",
+            found.len()
+        );
+    }
+}
+
+/// The sea climbs into the mouth of a river, and no further.
+#[test]
+fn rivers_are_salty_at_their_mouth_and_fresh_above() {
+    let (mut mixed, mut fresh) = (0_usize, 0_usize);
+    for planet in planets() {
+        let mouth = columns().find(|(x, y)| {
+            let end = planet.outlet.get(*x, *y);
+            x.abs() < LIMIT
+                && y.abs() < LIMIT
+                && planet.river.get(*x, *y) == Some(true)
+                && planet.sea.get(*x, *y) == Some(false)
+                && end.is_some_and(|(u, v)| planet.sea.get(u, v) == Some(true))
+        });
+        let Some(mouth) = mouth else {
+            continue;
+        };
+        let region = Scene::region(planet, mouth);
+        for (x, y) in columns().filter(|(x, y)| region.wet.get(*x, *y) == Some(true)) {
+            let height = region.ground.get(x, y).unwrap_or(0.0);
+            if region.brine.get(x, y) == Some(Salt::Fresh) {
+                fresh = fresh.saturating_add(1);
+            } else {
+                mixed = mixed.saturating_add(1);
+                assert!(height < 1.5, "{}: {x}, {y}: {height}", planet.seed);
+            }
+        }
+    }
+    assert!(mixed > 20 && fresh > mixed, "{mixed} {fresh}");
+}
+
+/// A river is deeper and faster in its middle, and flows somewhere.
+#[test]
+fn rivers_have_banks_and_a_current() {
+    for world in worlds() {
+        let streams: Vec<_> = columns()
+            .filter_map(|(x, y)| world.column(x, y)?.stream)
+            .collect();
+        assert!(streams.len() > 100, "{}", world.planet);
+        let moving = streams.iter().filter(|s| length(s.way.0, s.way.1) > 0.5);
+        assert!(share(moving.count(), streams.len()) > 0.95);
+        assert!(streams.iter().any(|s| s.middle > 0.5));
+        assert!(streams.iter().any(|s| s.middle < 0.5));
+    }
+}
+
 #[test]
 fn snow_stays_on_high_or_cold_ground() {
     for planet in planets() {
@@ -1247,7 +1338,7 @@ fn the_real_earth_gets_its_own_climates() {
 
 /// A sky with a year of its own, over level ground.
 fn sky(warmth: f32, season: f32, (summer, winter): (f32, f32), south: bool) -> Sky {
-    Sky::over(Site {
+    let site = Site {
         year: Year {
             warmth,
             season,
@@ -1257,7 +1348,9 @@ fn sky(warmth: f32, season: f32, (summer, winter): (f32, f32), south: bool) -> S
         south,
         north: if south { -0.7 } else { 0.7 },
         ..Site::default()
-    })
+    };
+    // From the first of March, or of September in the south.
+    Sky::since(site, if south { 64 } else { 16 })
 }
 
 /// What a year looks like on the first morning of each month.
@@ -1372,6 +1465,40 @@ fn days_are_long_in_summer_and_the_night_is_dark() {
     let (june, december) = (light("June"), light("December"));
     assert!(june > december + 4.0, "{june} {december}");
     assert!(december < 14.0 && june < 23.0);
+}
+
+#[test]
+fn the_game_starts_in_the_spring_of_the_place() {
+    let places = [
+        ((12.0, 10.0), (60.0, 60.0), false, "Spring", "March"),
+        ((12.0, 10.0), (60.0, 60.0), true, "Spring", "September"),
+        ((2.0, 16.0), (60.0, 30.0), false, "Spring", "April"),
+        ((2.0, 16.0), (60.0, 30.0), true, "Spring", "October"),
+        ((-10.0, 16.0), (40.0, 10.0), false, "Thaw", "May"),
+        ((16.0, 8.0), (5.0, 90.0), false, "Spring", "March"),
+        ((27.0, 2.0), (260.0, 4.0), false, "Rainy season", "April"),
+        ((27.0, 2.0), (260.0, 4.0), true, "Rainy season", "October"),
+        ((26.0, 1.0), (200.0, 200.0), false, "No seasons", "March"),
+    ];
+    for ((warmth, season), (summer, winter), south, name, month) in places {
+        let site = Site {
+            year: Year {
+                warmth,
+                season,
+                summer,
+                winter,
+            },
+            south,
+            ..Site::default()
+        };
+        let sky = Sky::over(site);
+        assert_eq!(sky.season(), name, "{warmth} {season}");
+        let date = sky.calendar();
+        assert!(
+            date.starts_with("Year 1") && date.contains(month) && date.ends_with("09:00"),
+            "{name}: {date}"
+        );
+    }
 }
 
 #[test]

@@ -29,13 +29,21 @@ struct Cover {
     herbs: f32,
 }
 
+/// The water next to a column.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Edge {
+    Dry,
+    Fresh,
+    Salt,
+}
+
 type Palette = Vec<(Plant, f32)>;
 
 pub struct Flora {
     /// The year of the area at level 0.
     year: Year,
     seed: u16,
-    known: HashMap<(Region, bool, i16, Layer), Palette>,
+    known: HashMap<(Region, Edge, i16, Layer), Palette>,
 }
 
 impl Flora {
@@ -61,14 +69,20 @@ impl Flora {
     }
 
     /// The plants of a layer at a place. No two areas share the same ones in the same numbers.
-    fn palette(&mut self, region: Region, bank: bool, level: i16, layer: Layer) -> &Palette {
+    fn palette(&mut self, region: Region, edge: Edge, level: i16, layer: Layer) -> &Palette {
         let height = level.div_euclid(STEP);
         let year = self.at(height.saturating_mul(STEP));
         let seed = self.seed;
         self.known
-            .entry((region, bank, height, layer))
+            .entry((region, edge, height, layer))
             .or_insert_with(|| {
-                let homes = if bank { &[Home::Bank] } else { homes(region) };
+                let homes = match edge {
+                    Edge::Dry => homes(region),
+                    Edge::Fresh => &[Home::Bank],
+                    // Mangroves stand where the salt water never gets cold.
+                    Edge::Salt if year.coldest() > 15.0 => &[Home::Tide],
+                    Edge::Salt => &[Home::Salt],
+                };
                 let mut found = Plant::suited(&year, homes, |p| p.species().layer() == layer);
                 for (plant, share) in &mut found {
                     let luck = chance(i16::from(plant.number()), 0, 32, seed);
@@ -81,15 +95,15 @@ impl Flora {
     }
 
     /// One plant of a layer. Plants of a kind stand together.
-    fn choose(&mut self, (x, y): (i16, i16), place: (Region, bool, i16), layer: Layer) -> Terrain {
+    fn choose(&mut self, (x, y): (i16, i16), place: (Region, Edge, i16), layer: Layer) -> Terrain {
         let seed = self.seed;
-        let (region, bank, level) = place;
+        let (region, edge, level) = place;
         let scale = match layer {
             Layer::Tree => 26.0,
             Layer::Bush => 15.0,
             Layer::Herb => 11.0,
         };
-        let palette = self.palette(region, bank, level, layer);
+        let palette = self.palette(region, edge, level, layer);
         let mut sum = 0.0;
         let mut shares = [0.0_f32; KINDS];
         for (slot, (plant, share)) in shares.iter_mut().zip(palette) {
@@ -111,7 +125,14 @@ impl Flora {
     }
 
     /// What grows or lies on dry ground.
-    pub fn grow(&mut self, x: i16, y: i16, level: i16, region: Region, water: f32) -> Terrain {
+    pub fn grow(
+        &mut self,
+        x: i16,
+        y: i16,
+        level: i16,
+        region: Region,
+        water: (f32, f32),
+    ) -> Terrain {
         let Cover {
             trees,
             boulders,
@@ -120,12 +141,17 @@ impl Flora {
         } = cover(x, y, region, self.seed);
         // Fresh water feeds its banks, even in a desert.
         let frozen = homes(region).is_empty() || region.peak();
-        let edge = chance(x, y, 12, self.seed).mul_add(3.0, 1.5);
-        let bank = water < edge && !region.salty() && !frozen;
-        let (trees, herbs) = if bank && !region.wetland() {
-            (trees.max(0.07), herbs.max(0.62))
-        } else {
-            (trees, herbs)
+        let reach = chance(x, y, 12, self.seed).mul_add(3.0, 1.5);
+        let edge = match water {
+            _ if frozen || region.wetland() && region.salty() => Edge::Dry,
+            (fresh, _) if fresh < reach => Edge::Fresh,
+            (_, salt) if salt < reach => Edge::Salt,
+            _ => Edge::Dry,
+        };
+        let (trees, herbs) = match edge {
+            Edge::Fresh if !region.wetland() => (trees.max(0.07), herbs.max(0.62)),
+            Edge::Salt => (0.07, herbs.max(0.5)),
+            _ => (trees, herbs),
         };
         // Above the tree line, or north of it, no summer is warm enough.
         let trees = if self.at(level).warmest() < 10.0 {
@@ -144,7 +170,7 @@ impl Flora {
             limit += share;
             if pick < limit {
                 return layer.map_or(Terrain::Boulder, |layer| {
-                    self.choose((x, y), (region, bank, level), layer)
+                    self.choose((x, y), (region, edge, level), layer)
                 });
             }
         }

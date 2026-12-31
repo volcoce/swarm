@@ -8,6 +8,7 @@ use super::{
     noise::{Grid, chance, columns, disk, length, roll},
     scene::Shore,
 };
+use crate::region::Salt;
 use crate::world::{
     BOTTOM, Block, Cell, Grade, HIGH, LOW, Ore, Region, Rock, SIDES, TOP, Terrain, World,
 };
@@ -127,7 +128,7 @@ fn rank_of(world: &World, start: Cell) -> Option<Rank> {
     let fresh = |cell: Cell| {
         SIDES.iter().map(|way| cell.offset(*way, 0)).any(|c| {
             world.block(c) == Some(Block::Floor(Terrain::Water))
-                && !world.region(c.0, c.1).is_some_and(Region::salty)
+                && world.salt(c.0, c.1) == Salt::Fresh
         })
     };
     let free = |c: &Cell| c.2 == start.2 && plain(world.block(*c));

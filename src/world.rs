@@ -2,9 +2,9 @@
 
 pub use crate::region::Region;
 use crate::{
-    mapgen::{Place, Planet, Scene},
+    mapgen::{Place, Planet, Scene, Stream},
     plants::Plant,
-    region::Zone,
+    region::{Salt, Zone},
     sky::{Site, Sky},
 };
 use std::{
@@ -226,6 +226,11 @@ pub struct Column {
     pub province: Province,
     /// Where the bottom of the sea is close.
     pub shallow: bool,
+    /// The salt of its water, and the distance from it to the bank.
+    pub salt: Salt,
+    pub bank: f32,
+    /// How its water runs.
+    pub stream: Option<Stream>,
 }
 
 const BARE: Column = Column {
@@ -234,6 +239,9 @@ const BARE: Column = Column {
     region: Region::Grassland(Zone::Temperate),
     province: Province::Basin,
     shallow: false,
+    salt: Salt::Fresh,
+    bank: 1.0,
+    stream: None,
 };
 
 /// One square piece of the map.
@@ -418,6 +426,10 @@ impl World {
         self.column(x, y).is_some_and(|c| c.shallow)
     }
 
+    pub fn salt(&self, x: i16, y: i16) -> Salt {
+        self.column(x, y).map_or(Salt::Fresh, |c| c.salt)
+    }
+
     pub fn province(&self, x: i16, y: i16) -> Option<Province> {
         self.column(x, y).map(|c| c.province)
     }
@@ -495,7 +507,7 @@ impl World {
 
     /// Whether the water of a cell is hard enough to walk on.
     pub fn frozen(&self, cell: Cell) -> bool {
-        let salty = self.region(cell.0, cell.1).is_some_and(Region::ocean);
+        let salty = self.salt(cell.0, cell.1) == Salt::Salty;
         self.sky.frozen(cell.2, salty)
     }
 

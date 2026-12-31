@@ -15,7 +15,7 @@ The planet is a map of 512 × 512 tiles of about 80 km, as wide as the Earth. Ea
 - **Currents:** the winds push the water, and the equation of its vorticity is followed step by step on a grid of 256 × 256. Wide circles form in each ocean, with narrow and fast currents along its western side that bend and shed eddies. The water carries its heat along, so currents warm or cool the coasts, and cold water rises where the wind pushes the surface away from the land.
 - **Temperature:** it follows the latitude, the height, the currents and the way the air has come. West coasts have mild winters and the east of a continent has harsh ones.
 - **Rain:** the air takes up water over the sea, more over warm water, and carries it with the winds of each season. It falls where the air rises, meets cold air or climbs a mountain, and air that comes down on the far side stays dry for a while. High pressure, cold water and air that flows toward the equator hold it back.
-- **Water:** rivers rise on high ground, wear the land down several times and run downhill to the sea, through lakes. Part of the rain dries up first, most of all in hot and dry land.
+- **Water:** rivers rise on high ground, wear the land down several times and run downhill to the sea, through lakes. Part of the rain dries up first, most of all in hot and dry land. A lake that dries as fast as it fills shrinks until both are equal. No river leaves it, and it is salty. This is how the Caspian comes out salty on the Earth, and the Great Lakes fresh. The Aral Sea and the Great Salt Lake come out fresh, because our rain is too high there. A low lake next to the sea is brackish.
 - **Climates:** each place gets one of the 30 climates of Köppen, from the temperature and the rain of its summer and its winter.
 - **Biomes:** they are those of [Dwarf Fortress](https://dwarffortresswiki.org/index.php/Biome), without its good, evil and savage surroundings. The climate comes first, and height, drainage and salt choose among the biomes that it allows. The limits are those of Dwarf Fortress on its own scales of rain, drainage and temperature. The way from millimeters and degrees to these scales is ours, so that its deserts and grasslands end where those of Köppen do. A glacier also needs a summer that cannot melt it. Mountains under snow and beaches are added.
 
@@ -49,7 +49,7 @@ The player goes closer in three steps, and each map is drawn from the one before
 | District | 20 km | 40 m | hills, streams, small lakes |
 | Area | 1 km | 2 m | slopes, banks, beaches, pools |
 
-- **Relief and water:** the height of the ground is counted in meters all the way down. Rivers keep their course and their water from one map to the next, and their width follows their water: a river that carries a hundred times more is ten times as wide. Water never climbs. Steep ground breaks into ridges, and flat ground stays flat.
+- **Relief and water:** the height of the ground is counted in meters all the way down. Rivers keep their course and their water from one map to the next, and their width follows their water: a river that carries a hundred times more is ten times as wide. Rivers wind, most of all on flat ground, and small ones join large ones in a curve. The sea climbs into their mouths: the water is salty, then brackish, then fresh, and a large river keeps the salt further out. Water never climbs. Steep ground breaks into ridges, and flat ground stays flat.
 - **Climate:** temperature falls with the height of each cell. Biomes change along the slopes, and the ground close to fresh water is greener. Marshes only form on flat ground next to water.
 - **Start:** a place is suggested on every map, with water, slopes, woods and open land close together. Any land can be chosen. An area is only 1 km wide, so most of them show a single landscape and not a sample of everything.
 - **Underground:** the plates decide the rock, in four kinds of large province on a base of granite: sandstone and limestone under quiet lowlands, slate and gneiss under the young ranges, basalt over sandstone around the volcanoes and the sunken valleys, and bare granite under the old worn ranges. The layers are 15 to 40 levels thick, and valleys cut into the lower ones.
@@ -67,7 +67,7 @@ Trees and tall cacti block the way, and all other plants can be crossed. The lis
 
 ## Seasons
 
-The time passes while the player walks. A day takes 20 minutes, a month 8 days and a year 96 days, and a game starts on the first morning of spring, in March north of the equator and in September south of it. `T` makes the time pass 60, 240 and then 960 times faster. The last one shows a whole year in two minutes. On the map of the area (`Tab`), the seasons then pass over the whole kilometer.
+The time passes while the player walks. A day takes 20 minutes, a month 8 days and a year 96 days, and a game starts on the first morning of spring at the chosen place: in March where it is mild, up to two months later where the winter freezes, and half a year later south of the equator. In the tropics, it starts with the rainy season. `T` makes the time pass 60, 240 and then 960 times faster. The last one shows a whole year in two minutes. On the map of the area (`Tab`), the seasons then pass over the whole kilometer.
 
 Everything follows from the summer and the winter that the planet computed for the place:
 

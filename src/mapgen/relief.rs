@@ -4,11 +4,11 @@
 use super::{
     noise::{Grid, columns, disk, smooth},
     planet::Planet,
-    scene::{AREA, Scene, Shore},
+    scene::{AREA, Scene, Shore, Stream, shores},
     water::AROUND,
 };
 use crate::{
-    region::{Region, Zone},
+    region::{Region, Salt, Zone},
     world::{Province, TOP},
 };
 
@@ -23,6 +23,12 @@ pub struct Relief {
     /// The closest fresh water.
     pub shore: Grid<Shore>,
     pub province: Grid<Province>,
+    /// The salt of the water, and the distance to the closest salt water of a river or a lake.
+    pub salt: Grid<Salt>,
+    pub spray: Grid<Shore>,
+    /// Distance from the water of a column to the closest bank.
+    pub bank: Grid<Shore>,
+    pub stream: Grid<Option<Stream>>,
     /// Sea that stays frozen, and sea whose bottom is close.
     pub ice: Grid<bool>,
     pub shallow: Grid<bool>,
@@ -77,16 +83,34 @@ pub fn shape(planet: &Planet, scene: &Scene) -> Relief {
     for (x, y) in columns().filter(|(x, y)| is(&ice, *x, *y)) {
         water.set(x, y, false);
     }
-    let shore = super::scene::shores(
-        |x, y| is(&water, x, y) && !is(&scene.sea, x, y),
+    let salt = Grid::from_fn(|x, y| {
+        let own = scene.brine.get(x, y).unwrap_or(Salt::Fresh);
+        let marsh = region.get(x, y).is_some_and(|r| r.wetland() && r.salty());
+        match own {
+            _ if !is(&water, x, y) => Salt::Fresh,
+            // The tide and the rain mix in the pools of a salt marsh.
+            Salt::Fresh if marsh => Salt::Brackish,
+            own => own,
+        }
+    });
+    let fresh = |x, y| salt.get(x, y) == Some(Salt::Fresh);
+    let shore = shores(|x, y| is(&water, x, y) && fresh(x, y), &scene.ground);
+    let spray = shores(
+        |x, y| is(&water, x, y) && !fresh(x, y) && !is(&scene.sea, x, y),
         &scene.ground,
     );
+    let bank = shores(|x, y| !is(&water, x, y), &scene.ground);
+    // The closest water of any kind keeps a marsh wet.
+    let wet = |x: i16, y: i16| {
+        let far = |grid: &Grid<Shore>| grid.get(x, y).map_or(9_999.0, |s| s.far);
+        far(&shore).min(far(&spray))
+    };
     // A marsh without water is a meadow.
     let region = Grid::from_fn(|x, y| {
         let own = region
             .get(x, y)
             .unwrap_or(Region::Grassland(Zone::Temperate));
-        let far = shore.get(x, y).map_or(0.0, |s| s.far);
+        let far = wet(x, y);
         if own.wetland() && far > 20.0 && scene.coast.get(x, y).is_none_or(|s| s.far > 20.0) {
             scene.biome(planet, x, y).1
         } else {
@@ -98,6 +122,10 @@ pub fn shape(planet: &Planet, scene: &Scene) -> Relief {
         water,
         region,
         shore,
+        spray,
+        bank,
+        salt,
+        stream: scene.stream.clone(),
         province: scene.province.clone(),
         shallow: Grid::from_fn(|x, y| is(&scene.sea, x, y) && get(&scene.ground, x, y) > SHELF),
         ice,
