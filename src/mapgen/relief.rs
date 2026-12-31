@@ -2,7 +2,7 @@
 //! and the climate. Hills, ridges, streams, banks and beaches are added here.
 
 use super::{
-    climate::Site,
+    climate::{Site, frozen},
     noise::{Grid, chance, column, columns, disk, rough, smooth},
     planet::{HALF, Planet, TILE, drainage},
     water::{self, AROUND, SEA, settle},
@@ -376,7 +376,12 @@ fn regions(relief: &Relief, height: &Grid<f32>, given: &Given, area: &Area) -> G
     let coast = shores(&relief.level, |x, y| given.sea.get(x, y), BEACH);
     let first = Grid::from_fn(|x, y| {
         if given.sea.get(x, y) == Some(true) {
-            return if given.bed.get(x, y).is_some_and(Planet::shallow) {
+            // The edge of the ice is broken.
+            let (u, v) = area.on_planet(x, y);
+            let floes = rough(f32::from(u), f32::from(v), 40.0, 4, 62, seed) * 1.6;
+            return if frozen(area.read(&area.planet.warmth, x, y) + floes) {
+                Region::Ice
+            } else if given.bed.get(x, y).is_some_and(Planet::shallow) {
                 Region::Shallows
             } else {
                 Region::Sea
@@ -505,6 +510,11 @@ pub fn shape(planet: &Planet, spot: (i16, i16)) -> Relief {
         }),
     };
     relief.region = regions(&relief, &drain.filled, &given, &area);
+    for (x, y) in columns() {
+        if relief.region.get(x, y) == Some(Region::Ice) {
+            relief.water.set(x, y, false);
+        }
+    }
     add_pools(&mut relief, planet.seed);
     // The pools count as fresh water too.
     let fresh = |x, y| Some(relief.water.get(x, y)? && !is_sea(&given.sea, x, y));

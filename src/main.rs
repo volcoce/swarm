@@ -1,3 +1,4 @@
+mod layers;
 mod mapgen;
 mod overview;
 mod picker;
@@ -184,6 +185,9 @@ async fn main() {
             let held = direction(is_key_down);
             let pressed = direction(is_key_pressed).map(|d| held.unwrap_or(d));
             choice.steer(&planet, held, pressed, dt);
+            if is_key_pressed(KeyCode::V) {
+                choice.turn(&planet);
+            }
             if is_mouse_button_pressed(MouseButton::Left) {
                 choice.click(&planet, mouse);
             }

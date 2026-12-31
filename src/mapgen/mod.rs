@@ -11,6 +11,7 @@ mod plates;
 mod relief;
 mod water;
 
+pub use climate::{cooled, wind};
 pub use noise::{columns, hash};
 pub use planet::{HALF, LIMIT, Planet, Tile};
 
@@ -40,7 +41,9 @@ fn raise(world: &mut World, relief: &Relief) {
         let province = relief.province.get(x, y).unwrap_or(Province::Basin);
         world.set_province(x, y, province);
         let (soil, ground) = match region {
-            Region::Rocky | Region::Snow | Region::Sea | Region::Shallows => (0, Rock::Earth),
+            Region::Rocky | Region::Snow | Region::Sea | Region::Shallows | Region::Ice => {
+                (0, Rock::Earth)
+            }
             Region::Marsh | Region::Jungle => (2, Rock::Earth),
             Region::Desert | Region::Beach => (2, Rock::Sand),
             Region::Meadow | Region::Forest | Region::Taiga | Region::Tundra | Region::Savanna => {
@@ -57,6 +60,8 @@ fn raise(world: &mut World, relief: &Relief) {
         }
         let cover = if relief.water.get(x, y) == Some(true) {
             Terrain::Water
+        } else if region == Region::Ice {
+            Terrain::Ice
         } else {
             let far = relief.shore.get(x, y).map_or(99.0, |s| s.far);
             growth(x, y, region, far, world.seed)
@@ -86,7 +91,7 @@ fn growth(x: i16, y: i16, region: Region, water: f32, seed: u16) -> Terrain {
         Region::Rocky => (0.025, grove.mul_add(0.12, 0.05).clamp(0.01, 0.13), 0.0, 0.0),
         Region::Snow => (0.0, 0.03, 0.0, 0.0),
         Region::Beach => (0.0, 0.006, 0.0, 0.0),
-        Region::Sea | Region::Shallows => (0.0, 0.0, 0.0, 0.0),
+        Region::Sea | Region::Shallows | Region::Ice => (0.0, 0.0, 0.0, 0.0),
         Region::Marsh => (
             0.03,
             0.0,

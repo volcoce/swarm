@@ -57,6 +57,8 @@ struct Force {
     lava: f32,
     /// Height of an island volcano, in levels.
     isle: f32,
+    /// The plate that carries the place.
+    plate: usize,
 }
 
 impl Force {
@@ -79,6 +81,8 @@ pub struct Plates {
     /// Share of young mountains, which have sharp ridges.
     pub sharp: Grid<f32>,
     pub province: Grid<Province>,
+    /// The number of the plate below.
+    pub plate: Grid<u8>,
 }
 
 /// From 1 at the middle to 0 at the given distance.
@@ -179,6 +183,7 @@ impl Draw {
             |(a, b, width, high): &(f32, f32, f32, f32)| high * fade(length(a - u, b - v), *width);
         let mut force = Force {
             lava: fade(closest(&self.hot), LAVA),
+            plate: own,
             isle: self.isles.iter().map(peak).fold(0.0, f32::max),
             ..Force::default()
         };
@@ -253,6 +258,7 @@ pub fn draw(seed: u16) -> Plates {
         .unwrap_or_else(|| Draw::new(0, seed));
     let mut lift = Grid::new(0.0);
     let mut sharp = Grid::new(0.0);
+    let mut plate = Grid::new(0);
     let mut province = Grid::new(Province::Basin);
     for (x, y) in columns() {
         let force = draw.force(x, y);
@@ -261,6 +267,7 @@ pub fn draw(seed: u16) -> Plates {
         let folds = force.old.mul_add(3.2, force.young * 5.0);
         lift.set(x, y, force.rift.mul_add(-3.4, force.base + dome + folds));
         sharp.set(x, y, force.young);
+        plate.set(x, y, u8::try_from(force.plate).unwrap_or(0));
         province.set(x, y, force.province());
     }
     // Where three plates meet, their borders do not quite agree.
@@ -268,5 +275,6 @@ pub fn draw(seed: u16) -> Plates {
         lift: blur(&lift, 1),
         sharp: blur(&sharp, 1),
         province,
+        plate,
     }
 }

@@ -28,6 +28,29 @@ const LAND_PULL: f32 = 0.012;
 const DRIZZLE: f32 = 0.012;
 const LIFTING: f32 = 0.09;
 
+/// Temperature of the sea below which it stays frozen.
+const FREEZING: f32 = -5.4;
+/// The currents of an ocean turn in circles. Along the eastern shores of the sea they carry cold
+/// water in the subtropics and warm water closer to the poles. Along its western shores it is the
+/// other way round. This is the warmth of the eastern shores.
+const GYRES: [(f32, f32); 7] = [
+    (0.0, 0.0),
+    (0.12, -0.9),
+    (0.32, -1.0),
+    (0.46, 0.0),
+    (0.6, 1.0),
+    (0.8, 0.9),
+    (1.0, 0.0),
+];
+/// Distance over which a shore holds its current, and width of sea that lets it turn freely.
+const SHORE: f32 = 36.0;
+const OPEN_SEA: f32 = 60.0;
+/// Tiles of land in a row that stop a current. It goes around smaller islands.
+const BARRIER: i16 = 4;
+/// Degrees and rain that the strongest current brings or takes.
+const STREAM_HEAT: f32 = 9.0;
+const STREAM_RAIN: f32 = 34.0;
+
 /// Bands of rising air, which are wet, and of sinking air, which are dry.
 const BELTS: [(f32, f32); 5] = [
     (0.0, 1.0),
@@ -99,7 +122,71 @@ fn blow(height: &Grid<f32>, sea: &Grid<bool>, eastward: bool) -> Grid<f32> {
     fallen
 }
 
-pub fn climate(height: &Grid<f32>, sea: &Grid<bool>, seed: u16) -> Climate {
+/// How far west or east the closest shore of each tile of sea lies.
+fn shore(sea: &Grid<bool>, eastward: bool) -> Grid<f32> {
+    let mut shore = Grid::new(0.0);
+    for y in LOW..=HIGH {
+        // Beyond the edge lies the open sea.
+        let (mut far, mut land) = (400.0_f32, 0_i16);
+        for i in LOW..=HIGH {
+            let x = if eastward {
+                (-1_i16).saturating_sub(i)
+            } else {
+                i
+            };
+            if sea.get(x, y) == Some(true) {
+                land = 0;
+            } else {
+                land = land.saturating_add(1);
+            }
+            far = if land >= BARRIER { 0.0 } else { far + 1.0 };
+            shore.set(x, y, far);
+        }
+    }
+    shore
+}
+
+/// Warm and cold currents, from -1 to 1. Their effect fades over the land behind the coast.
+pub fn currents(sea: &Grid<bool>) -> Grid<f32> {
+    let (west, east) = (shore(sea, false), shore(sea, true));
+    let water = Grid::from_fn(|x, y| {
+        if sea.get(x, y) != Some(true) {
+            return 0.0;
+        }
+        let (west, east) = (
+            west.get(x, y).unwrap_or(SHORE),
+            east.get(x, y).unwrap_or(SHORE),
+        );
+        let hold = |far: f32| (1.0 - far / SHORE).max(0.0);
+        let turn = ((west + east) / OPEN_SEA).min(1.0);
+        between(&GYRES, latitude(y)) * (hold(east) - hold(west)) * turn
+    });
+    blur(&blur(&water, 6), 6)
+}
+
+/// From -1 where the wind blows to the west to 1 where it blows to the east.
+pub fn wind(y: i16) -> f32 {
+    between(&WINDS, latitude(y)).mul_add(2.0, -1.0)
+}
+
+/// Share of land around each place, from 0 on the open sea to 1 far inland.
+pub fn inland(sea: &Grid<bool>) -> Grid<f32> {
+    let land = Grid::from_fn(|x, y| f32::from(u8::from(sea.get(x, y) == Some(false))));
+    blur(&land, 14)
+}
+
+/// How much warmer the summer is than the whole year, and the winter colder. The sea keeps its
+/// warmth, so the seasons are strong far from it.
+pub fn season(y: i16, inland: f32) -> f32 {
+    latitude(y) * inland.mul_add(24.0, 6.0)
+}
+
+pub fn frozen(warmth: f32) -> bool {
+    warmth < FREEZING
+}
+
+pub fn climate(height: &Grid<f32>, sea: &Grid<bool>, current: &Grid<f32>, seed: u16) -> Climate {
+    let stream = |x, y| current.get(x, y).unwrap_or(0.0);
     let (west, east) = (blow(height, sea, true), blow(height, sea, false));
     let mixed = Grid::from_fn(|x, y| {
         let share = between(&WINDS, latitude(y));
@@ -115,12 +202,15 @@ pub fn climate(height: &Grid<f32>, sea: &Grid<bool>, seed: u16) -> Climate {
     let rain = Grid::from_fn(|x, y| {
         let clouds = rough(f32::from(x), f32::from(y), 60.0, 4, 6, seed) * 34.0;
         let belt = between(&BELTS, latitude(y)).mul_add(14.0, 50.0 + clouds);
+        // Little water rises from a cold current.
+        let belt = stream(x, y).mul_add(STREAM_RAIN, belt);
         (mixed.get(x, y).unwrap_or(mean) - mean)
             .mul_add(70.0, belt)
             .clamp(2.0, 100.0)
     });
     let warmth = Grid::from_fn(|x, y| {
         let local = rough(f32::from(x), f32::from(y), 50.0, 3, 50, seed) * 5.0;
+        let local = stream(x, y).mul_add(STREAM_HEAT, local);
         latitude(y).mul_add(-COOLING, WARM + local)
     });
     Climate { warmth, rain }

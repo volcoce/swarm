@@ -1,13 +1,13 @@
 //! The map of the planet, where the player picks the area to play in.
 
 use crate::{
+    layers::{Layer, Legend, along},
     mapgen::{HALF, LIMIT, Planet, Tile, columns},
-    overview::tile_color,
     view::{GOLD, INK, WHITE, dpi, label},
     world::{Direction, HIGH, LOW, Province, Region},
 };
 use macroquad::prelude::{
-    Color, DrawTextureParams, FilterMode, Texture2D, clear_background, draw_rectangle,
+    Color, DrawTextureParams, FilterMode, Texture2D, clear_background, draw_line, draw_rectangle,
     draw_rectangle_lines, draw_texture_ex, screen_height, screen_width, vec2,
 };
 
@@ -16,6 +16,8 @@ const SIDE: u16 = 512;
 const PANEL: f32 = 400.0;
 const MARGIN: f32 = 20.0;
 const HEAD: f32 = 48.0;
+/// Tiles between two arrows of the wind or of the currents.
+const ARROWS: i16 = 30;
 /// Seconds before a held arrow repeats, and between two steps.
 const WAIT: f32 = 0.3;
 const PACE: f32 = 0.05;
@@ -24,6 +26,7 @@ pub struct Picker {
     texture: Texture2D,
     /// The tile at the middle of the chosen area.
     pub spot: (i16, i16),
+    layer: Layer,
     /// Whether the player can live there.
     pub fine: bool,
     facts: Vec<String>,
@@ -35,13 +38,9 @@ pub struct Picker {
 
 impl Picker {
     pub fn of(planet: &Planet, spot: (i16, i16)) -> Self {
-        let colors: Vec<u8> = columns()
-            .flat_map(|(x, y)| -> [u8; 4] { tile_color(planet, x, y).into() })
-            .collect();
-        let texture = Texture2D::from_rgba8(SIDE, SIDE, &colors);
-        texture.set_filter(FilterMode::Linear);
         let mut picker = Self {
-            texture,
+            texture: paint(planet, Layer::Regions),
+            layer: Layer::Regions,
             spot,
             fine: true,
             facts: Vec::new(),
@@ -57,6 +56,12 @@ impl Picker {
         self.spot = (inside(x), inside(y));
         self.fine = planet.habitable(self.spot);
         self.facts = facts(planet, self.spot);
+    }
+
+    /// Shows another cause of the regions.
+    pub fn turn(&mut self, planet: &Planet) {
+        self.layer = self.layer.next();
+        self.texture = paint(planet, self.layer);
     }
 
     /// Moves the area with the arrows.
@@ -108,6 +113,7 @@ impl Picker {
         let plain = Color::new(1.0, 1.0, 1.0, 1.0);
         draw_texture_ex(&self.texture, left, top, plain, stretch);
         let tile = side / f32::from(SIDE);
+        self.arrows(planet, (left, top), tile);
         let corner = |v: i16, start: f32| {
             (f32::from(v) - f32::from(LOW) - f32::from(HALF) + 0.5).mul_add(tile, start)
         };
@@ -132,10 +138,10 @@ impl Picker {
             WHITE,
         );
         let panel = (left + side) / d + MARGIN;
-        let mut line = HEAD + 20.0;
+        let mut line = self.legend(panel, HEAD + 20.0);
         for text in &self.facts {
             label(text, panel, line, WHITE);
-            line += 28.0;
+            line += 25.0;
         }
         line += 14.0;
         let (note, color) = if self.fine {
@@ -162,6 +168,78 @@ impl Picker {
             label("Esc    Back to the game", panel, line + 28.0, WHITE);
         }
     }
+
+    /// The way of the wind or of the currents.
+    fn arrows(&self, planet: &Planet, (left, top): (f32, f32), tile: f32) {
+        let d = dpi();
+        for (x, y) in columns().filter(|(x, y)| {
+            x.abs() < 240
+                && x.rem_euclid(ARROWS) == ARROWS.div_euclid(2)
+                && y.rem_euclid(ARROWS) == ARROWS.div_euclid(2)
+        }) {
+            let Some((east, south)) = self.layer.stream(planet, x, y) else {
+                continue;
+            };
+            let at = |v: i16, start: f32| (f32::from(v) - f32::from(LOW)).mul_add(tile, start);
+            let (x, y) = (at(x, left), at(y, top));
+            let (east, south) = (east * 9.0 * d, south * 9.0 * d);
+            let end = (x + east, y + south);
+            draw_line(x - east, y - south, end.0, end.1, 1.5 * d, WHITE);
+            for side in [-0.5_f32, 0.5] {
+                let barb = (
+                    south.mul_add(side, east.mul_add(-0.7, end.0)),
+                    east.mul_add(-side, south.mul_add(-0.7, end.1)),
+                );
+                draw_line(end.0, end.1, barb.0, barb.1, 1.5 * d, WHITE);
+            }
+        }
+    }
+
+    /// The name of the layer and how to read it. Gives the next line.
+    fn legend(&self, panel: f32, line: f32) -> f32 {
+        let d = dpi();
+        label(
+            &format!("V    Map: {}", self.layer.name()),
+            panel,
+            line,
+            GOLD,
+        );
+        let next = line + 25.0;
+        match self.layer.legend() {
+            Legend::Note(text) => label(text, panel, next, WHITE),
+            Legend::Scale(scale, low, high) => {
+                label(low, panel, next, WHITE);
+                label(high, panel + 260.0, next, WHITE);
+                for step in 0..40_u8 {
+                    let place = f32::from(step);
+                    let x = place.mul_add(4.0, panel + 80.0) * d;
+                    let color = along(scale, place / 39.0);
+                    draw_rectangle(x, (next - 13.0) * d, 4.5 * d, 15.0 * d, color);
+                }
+            }
+            Legend::Kinds(kinds) => {
+                let mut x = panel;
+                for (_, color, name) in kinds {
+                    let color = Color::from_hex(color);
+                    draw_rectangle(x * d, (next - 11.0) * d, 11.0 * d, 11.0 * d, color);
+                    label(name, x + 15.0, next, WHITE);
+                    let letters = u8::try_from(name.len()).unwrap_or(0);
+                    x += f32::from(letters).mul_add(9.0, 28.0);
+                }
+            }
+        }
+        next + 34.0
+    }
+}
+
+/// Draws a layer of the whole planet once.
+fn paint(planet: &Planet, layer: Layer) -> Texture2D {
+    let colors: Vec<u8> = columns()
+        .flat_map(|(x, y)| -> [u8; 4] { layer.color(planet, x, y).into() })
+        .collect();
+    let texture = Texture2D::from_rgba8(SIDE, SIDE, &colors);
+    texture.set_filter(FilterMode::Linear);
+    texture
 }
 
 /// Left, top and side of the map on the screen.
@@ -193,7 +271,14 @@ fn facts(planet: &Planet, spot: (i16, i16)) -> Vec<String> {
     }
     lines.push(String::new());
     let (warmth, rain) = planet.weather(spot);
-    lines.push(format!("Temperature    {warmth:.0} °C"));
+    let season = planet.season(spot);
+    // Adding zero turns -0 into 0.
+    let degrees = |warmth: f32| warmth.round() + 0.0;
+    lines.push(format!(
+        "Winter {} °C, summer {} °C",
+        degrees(warmth - season),
+        degrees(warmth + season)
+    ));
     let rain = match rain {
         ..35.0 => "dry",
         35.0..60.0 => "moderate",

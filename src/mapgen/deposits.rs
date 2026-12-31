@@ -163,7 +163,7 @@ fn dry_and_flat(world: &World, cell: Cell, radius: i16) -> bool {
     disk(cell.0, cell.1, radius).all(|(x, y, _)| {
         world.top(x, y, TOP).is_some_and(|(c, b)| {
             c.2 == cell.2
-                && matches!(b, Block::Floor(kind) if !matches!(kind, Terrain::Water | Terrain::Ford))
+                && matches!(b, Block::Floor(kind) if !matches!(kind, Terrain::Water | Terrain::Ford | Terrain::Ice))
         })
     })
 }
@@ -182,7 +182,7 @@ pub fn place(world: &mut World, shore: &Grid<Shore>) {
 /// Replaces what covers dry ground. Water, ramps and tunnels stay.
 fn cover(world: &mut World, x: i16, y: i16, kind: Terrain) {
     if let Some((cell, Block::Floor(old))) = world.top(x, y, TOP) {
-        if cell.2 >= 0 && !matches!(old, Terrain::Water | Terrain::Ford) {
+        if cell.2 >= 0 && !matches!(old, Terrain::Water | Terrain::Ford | Terrain::Ice) {
             world.set(cell, Block::Floor(kind));
         }
     }

@@ -132,6 +132,7 @@ fn print_of(world: &World) -> u64 {
             Some(Block::Floor(Terrain::Palm)) => 16,
             Some(Block::Floor(Terrain::Acacia)) => 17,
             Some(Block::Floor(Terrain::Cactus)) => 18,
+            Some(Block::Floor(Terrain::Ice)) => 19,
             Some(Block::Floor(_)) => 10,
         };
         (sum ^ kind).wrapping_mul(0x0100_0000_01b3)
@@ -157,7 +158,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 2_704_964_877_877_130_025);
+    assert_eq!(print_of(&again), 17_379_215_665_631_772_765);
 }
 
 #[test]
@@ -440,6 +441,57 @@ fn it_is_cold_near_the_poles_and_hot_near_the_equator() {
 }
 
 #[test]
+fn currents_warm_one_side_of_the_sea_and_cool_the_other() {
+    // Mean temperature and rain on the coasts of a band of latitudes, west and east of the land.
+    let coasts = |band: std::ops::Range<u16>, eastern: bool| {
+        let mut sum = (0.0, 0.0, 0.0);
+        for planet in planets() {
+            let salt = |x, y| planet.sea.get(x, y) == Some(true);
+            for (x, y) in columns().filter(|(_, y)| band.contains(&y.unsigned_abs())) {
+                let out =
+                    |by: i16| x.saturating_add(if eastern { by } else { by.saturating_neg() });
+                if salt(x, y) || !(1..=30).all(|by| salt(out(by), y)) || salt(out(-6), y) {
+                    continue;
+                }
+                if let (Some(warmth), Some(rain)) = (planet.warmth.get(x, y), planet.rain.get(x, y))
+                {
+                    sum = (sum.0 + warmth, sum.1 + rain, sum.2 + 1.0_f32);
+                }
+            }
+        }
+        assert!(sum.2 > 100.0, "{band:?} {}", sum.2);
+        (sum.0 / sum.2, sum.1 / sum.2)
+    };
+    let (west, east) = (coasts(30..90, false), coasts(30..90, true));
+    assert!(
+        west.0 + 2.0 < east.0 && west.1 + 5.0 < east.1,
+        "{west:?} {east:?}"
+    );
+    let (west, east) = (coasts(150..200, false), coasts(150..200, true));
+    assert!(west.0 > east.0 + 2.0, "{west:?} {east:?}");
+}
+
+#[test]
+fn the_sea_freezes_only_near_the_poles() {
+    for planet in planets() {
+        let ice = tiles(planet).filter(|(_, t)| t.region == Region::Ice);
+        let least = ice.map(|(y, _)| y.abs()).min();
+        assert!(least.is_some_and(|y| y > 165), "{}: {least:?}", planet.seed);
+    }
+}
+
+#[test]
+fn seasons_are_strong_far_from_the_sea_and_the_equator() {
+    for planet in planets() {
+        for (x, y) in columns().filter(|(x, y)| planet.sea.get(*x, *y) == Some(false)) {
+            let season = planet.season((x, y));
+            assert!((0.0..=30.0).contains(&season));
+            assert!(y.abs() > 20 || season < 3.0);
+        }
+    }
+}
+
+#[test]
 fn an_area_looks_like_its_place_on_the_planet() {
     for (planet, world) in pairs() {
         let count = |test: &dyn Fn(Region) -> bool| {
@@ -489,7 +541,12 @@ fn the_sea_lies_at_level_zero_and_has_no_fords() {
     for world in worlds() {
         for (x, y) in columns().filter(|(x, y)| salt(world, *x, *y)) {
             let top = world.top(x, y, TOP);
-            assert_eq!(top, Some((Cell(x, y, 0), Block::Floor(Terrain::Water))));
+            let cover = if world.region(x, y) == Some(Region::Ice) {
+                Terrain::Ice
+            } else {
+                Terrain::Water
+            };
+            assert_eq!(top, Some((Cell(x, y, 0), Block::Floor(cover))));
             coast = coast.saturating_add(1);
         }
         for (x, y) in columns().filter(|(x, y)| world.region(*x, *y) == Some(Region::Beach)) {

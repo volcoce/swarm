@@ -6,18 +6,19 @@ At 1280 × 800 logical pixels the starting view spans about 40 columns, and `Tab
 
 ## Planet
 
-A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same area, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 156,-132` to play in one place directly.
+A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same area, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 90,66` to play in one place directly.
 
 The planet is a map of 512 × 512 tiles. One of its tiles stands for 32 × 32 columns of an area, so an area covers 16 × 16 tiles. The generator follows the order that Dwarf Fortress uses:
 
 - **Plates:** 49 plates carry the continents and the sea, each with its own movement. Where two meet, a long mountain range or a row of islands folds up. Where they part, a valley sinks. Hot spots pour out lava on land and leave rows of volcanic islands in the sea. Ranges that stopped growing long ago are worn down to round hills. Sets of plates that would leave a planet without one of these are drawn again. The sea surrounds the land.
 - **Water:** rivers start at mountain springs, wear the land down several times and run downhill to the sea, through lakes.
 - **Climate:** it is hot at the equator, in the middle of the map, and cold at the poles and with height. The wind comes from the east or the west depending on the latitude. It fills with rain over the sea, loses it where the ground rises and leaves the far side of the mountains dry.
+- **Currents:** the water of the seas turns in circles. In the subtropics it cools and dries the west coasts of the land and warms the east coasts. Closer to the poles it is the other way round. The sea stays frozen near the poles, and the ice can be walked on. Seasons are strong far from the sea and from the equator. For now they are only given as numbers on the planet screen.
 - **Regions:** meadow, forest, marsh, taiga, tundra, savanna, desert, jungle, mountain and snowy peaks follow from height, temperature, rain and drainage.
 
 ## Area
 
-- **Relief and water:** the planet gives the large forms, the coast, the great rivers and lakes, and the climate. Hills, ridges, streams, banks and beaches are added in detail. The sea has no fords, so islands stay out of reach for now.
+- **Relief and water:** the planet gives the large forms, the coast, the great rivers and lakes, and the climate. Hills, ridges, streams, banks and beaches are added in detail. The sea has no fords, so islands stay out of reach unless ice leads to them.
 - **Underground:** the plates also decide the rock, in four kinds of large province on a base of granite: sandstone and limestone under quiet lowlands, slate and gneiss under the young ranges, basalt over sandstone around the hot spots and the sunken valleys, and bare granite under the old worn ranges. Bare mountain ground shows the color of its rock. Caves cover levels −2, −5 and −8, and sloped tunnels join them to the surface.
 - **Ore:** it lies in veins inside the rock and never on open ground, and shows in caves and in cliffs that cut a vein. Lowlands have the most coal, mountains the most copper, and bare granite the most gold. Coal only occurs in sandstone and limestone, and gold only in granite.
 - **Start:** the suggested area is mild, with forest, meadow, rivers and mountains, and the sea where possible. Trees, berries, fresh water and a cave with iron, copper and coal lie within a short walk. Harsher areas may lack water, or ore in the first cave.
@@ -41,7 +42,7 @@ On Apple Silicon, run `bash build-mac.command` to create the app and reveal it i
 
 ## Controls
 
-On the planet, click or use the arrow keys to move the area, then press Enter or click **Play here**.
+On the planet, click or use the arrow keys to move the area, then press Enter or click **Play here**. `V` changes the map: regions, temperature, rain and wind, sea currents, rock, and plates.
 
 | Input | Action |
 | --- | --- |
@@ -54,6 +55,7 @@ On the planet, click or use the arrow keys to move the area, then press Enter or
 | G / H | Toggle the grid / pause and display controls |
 | Esc | Finish the current step and clear the route |
 | Tab | Show or hide the map of the area |
+| V | On the planet, show another map |
 | P | Show the planet, to choose another area. This starts over there. Esc returns to the game. |
 | N | Create the next planet |
 

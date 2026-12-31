@@ -712,8 +712,11 @@ fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) ->
                 block(u, v, w, 0.18, 0xb4_b5_a4);
             }
         }
-        Terrain::Ground if shade >= 48 => {}
-        Terrain::Stone if shade >= 40 => {}
+        Terrain::Ground | Terrain::Stone | Terrain::Ice if shade >= 44 => {}
+        Terrain::Ice => {
+            block(-0.3, -0.08, 0.34, 0.04, 0xa9_cc_dc);
+            block(0.0, -0.04, 0.04, 0.24, 0xa9_cc_dc);
+        }
         Terrain::Stone => {
             block(-0.2, 0.08, 0.1, 0.06, 0x6a_66_62);
             block(0.12, -0.12, 0.07, 0.05, 0x6a_66_62);
@@ -836,6 +839,7 @@ pub const fn region_color(region: Region, province: Province, shade: u8) -> u32 
         Region::Beach => [0xea_db_ae, 0xef_e1_b6, 0xe5_d5_a7],
         Region::Shallows => [0x35_87_ae; 3],
         Region::Sea => [0x25_66_92; 3],
+        Region::Ice => [0xcf_e4_ee, 0xd8_ea_f2, 0xc6_dd_e9],
     };
     pick(colors, shade)
 }

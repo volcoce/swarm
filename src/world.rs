@@ -96,10 +96,12 @@ pub enum Region {
     Beach,
     Shallows,
     Sea,
+    /// Sea that stays frozen. It can be walked on.
+    Ice,
 }
 
 impl Region {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Meadow,
         Self::Forest,
         Self::Rocky,
@@ -113,6 +115,7 @@ impl Region {
         Self::Beach,
         Self::Shallows,
         Self::Sea,
+        Self::Ice,
     ];
 
     /// The tree that grows there.
@@ -140,12 +143,13 @@ impl Region {
             Self::Beach => "Beach",
             Self::Shallows => "Shallow sea",
             Self::Sea => "Sea",
+            Self::Ice => "Sea ice",
         }
     }
 
     /// Whether its water is salt water.
     pub const fn salt(self) -> bool {
-        matches!(self, Self::Shallows | Self::Sea)
+        matches!(self, Self::Shallows | Self::Sea | Self::Ice)
     }
 }
 
@@ -200,6 +204,8 @@ pub enum Terrain {
     Water,
     /// Shallow water that can be crossed on foot.
     Ford,
+    /// The frozen sea.
+    Ice,
     Deposit(Ore, Grade),
 }
 
@@ -218,6 +224,7 @@ impl Terrain {
             Self::Clay => "Clay",
             Self::Water => "Water",
             Self::Ford => "Ford",
+            Self::Ice => "Ice",
             Self::Deposit(ore, grade) => return format!("{} {}", grade.name(), ore.name()),
         }
         .to_owned()

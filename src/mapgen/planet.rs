@@ -3,7 +3,7 @@
 //! detail from what the planet says about it.
 
 use super::{
-    climate::{Site, climate, cooled},
+    climate::{Site, climate, cooled, currents, frozen, inland, season},
     noise::{Grid, columns, disk, rough},
     plates,
     water::{self, AROUND, SEA, SEA_BED, settle, unsettle},
@@ -53,6 +53,12 @@ pub struct Planet {
     pub warmth: Grid<f32>,
     pub rain: Grid<f32>,
     pub province: Grid<Province>,
+    /// Cold and warm currents of the sea, from -1 to 1.
+    pub current: Grid<f32>,
+    /// Share of land around, from 0 to 1.
+    inland: Grid<f32>,
+    /// The number of the plate below.
+    pub plate: Grid<u8>,
     region: Grid<Region>,
 }
 
@@ -88,7 +94,8 @@ impl Planet {
                 settle(bed.get(x, y).unwrap_or(0.0))
             }
         });
-        let before = climate(&height, &sea, seed);
+        let current = currents(&sea);
+        let before = climate(&height, &sea, &current, seed);
         // Small bumps make the rivers wind instead of running side by side down even slopes.
         let bump = |x, y| rough(f32::from(x), f32::from(y), 9.0, 2, 34, seed) * 0.9;
         let height = Grid::from_fn(|x, y| {
@@ -100,7 +107,7 @@ impl Planet {
         let river = water::rivers(&height, &drain, SPRING);
         let lake = water::lakes(&height, &drain, &river, 0.55);
         // The wind meets the mountains as erosion left them.
-        let after = climate(&drain.filled, &sea, seed);
+        let after = climate(&drain.filled, &sea, &current, seed);
         let ground = Grid::from_fn(|x, y| {
             if is_sea(x, y) {
                 bed.get(x, y).unwrap_or(0.0).min(LEAST_DEPTH)
@@ -110,6 +117,9 @@ impl Planet {
         });
         let mut planet = Self {
             seed,
+            inland: inland(&sea),
+            current,
+            plate: plates.plate,
             ground,
             surface: drain.filled,
             sharp: plates.sharp,
@@ -130,7 +140,9 @@ impl Planet {
     fn judge(&self, x: i16, y: i16) -> Region {
         let ground = self.ground.get(x, y).unwrap_or(0.0);
         if self.sea.get(x, y) == Some(true) {
-            return if ground > SHELF {
+            return if frozen(self.warmth.get(x, y).unwrap_or(0.0)) {
+                Region::Ice
+            } else if ground > SHELF {
                 Region::Shallows
             } else {
                 Region::Sea
@@ -187,6 +199,11 @@ impl Planet {
             }
         }
         (sum.0 / sum.2.max(1.0), sum.1 / sum.2.max(1.0))
+    }
+
+    /// How far the summer and the winter go from the mean temperature of the year.
+    pub fn season(&self, (x, y): (i16, i16)) -> f32 {
+        season(y, self.inland.get(x, y).unwrap_or(0.5))
     }
 
     /// Whether there is enough land around a place to play there.
