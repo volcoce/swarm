@@ -1,7 +1,8 @@
 //! What the map of the planet can show: the biomes, or one of their causes at a time.
 
 use crate::{
-    mapgen::{Climate, Planet, cooled, hash},
+    flow::Field,
+    mapgen::{Climate, Grid, Planet, Sheet, Wind, cooled, hash},
     overview::tile_color,
     view::INK,
     world::Province,
@@ -13,7 +14,10 @@ pub enum Layer {
     Regions,
     Climate,
     Temperature,
-    /// Rain and wind in the northern summer and in the northern winter.
+    /// One day in the northern summer and in the northern winter.
+    WindJuly,
+    WindJanuary,
+    /// Rain of these two seasons.
     July,
     January,
     Drainage,
@@ -30,7 +34,9 @@ const HEAT: Scale = [0x2b_3f_8c, 0x5a_9b_d4, 0xe8_e6_d0, 0xf0_a0_4b, 0xb8_32_2e]
 const HEAT_RANGE: (f32, f32) = (-20.0, 32.0);
 const RAIN: Scale = [0xdc_bf_82, 0xc6_cf_8e, 0x6f_b5_8c, 0x2f_82_a8, 0x22_46_8a];
 const SOIL: Scale = [0x3a_6e_74, 0x6f_98_78, 0xb9_bd_86, 0xcf_a0_66, 0xa8_64_40];
-const STREAM: Scale = [0x4f_a3_f0, 0x3a_6f_9e, 0x2a_48_5c, 0x96_54_4c, 0xf0_74_50];
+const STREAM: Scale = [0x4a_9c_ec, 0x2c_5a_8c, 0x14_28_3c, 0x78_3a_38, 0xe8_6c_4c];
+/// Pressure of the air, from storms to calm weather.
+const PRESSURE: Scale = [0x2a_2c_60, 0x26_54_70, 0x2e_60_52, 0x86_6a_30, 0x90_3e_28];
 const ROCK: [(Province, u32, &str); 4] = [
     (Province::Basin, 0xc9_b0_7c, "Sandstone"),
     (Province::Belt, 0x7c_8f_a8, "Slate"),
@@ -78,7 +84,9 @@ impl Layer {
         match self {
             Self::Regions => Self::Climate,
             Self::Climate => Self::Temperature,
-            Self::Temperature => Self::July,
+            Self::Temperature => Self::WindJuly,
+            Self::WindJuly => Self::WindJanuary,
+            Self::WindJanuary => Self::July,
             Self::July => Self::January,
             Self::January => Self::Drainage,
             Self::Drainage => Self::Currents,
@@ -93,8 +101,10 @@ impl Layer {
             Self::Regions => "Biomes",
             Self::Climate => "Köppen climates",
             Self::Temperature => "Temperature",
-            Self::July => "Rain and wind in July",
-            Self::January => "Rain and wind in January",
+            Self::WindJuly => "Wind on a day in July",
+            Self::WindJanuary => "Wind on a day in January",
+            Self::July => "Rain in July",
+            Self::January => "Rain in January",
             Self::Drainage => "Drainage",
             Self::Currents => "Sea currents",
             Self::Rock => "Rock",
@@ -107,6 +117,7 @@ impl Layer {
             Self::Regions => Legend::Note("Press V to see the causes"),
             Self::Climate => Legend::Climates,
             Self::Temperature => Legend::Scale(HEAT, "-20 °C", "32 °C"),
+            Self::WindJuly | Self::WindJanuary => Legend::Scale(PRESSURE, "Low", "High"),
             Self::July | Self::January => Legend::Scale(RAIN, "Dry", "Wet"),
             Self::Drainage => Legend::Scale(SOIL, "Soaked", "Drained"),
             Self::Currents => Legend::Scale(STREAM, "Cold", "Warm"),
@@ -150,6 +161,13 @@ impl Layer {
                 let climate = planet.climate(x, y).unwrap_or(Climate::Tundra);
                 Color::from_hex(climate.card().2)
             }
+            Self::WindJuly | Self::WindJanuary => {
+                let pressure = &self.day(planet).pressure;
+                along(
+                    PRESSURE,
+                    pressure.at(f32::from(x), f32::from(y)).mul_add(0.36, 0.5),
+                )
+            }
             Self::July | Self::January => {
                 let [july, january] = &planet.rains;
                 let rain = if self == Self::July { july } else { january };
@@ -157,8 +175,10 @@ impl Layer {
                 along(RAIN, (number(rain.get(x, y)) / 320.0).max(0.0).sqrt())
             }
             Self::Drainage => along(SOIL, number(planet.drainage.get(x, y)) / 100.0),
+            // No one sees the water move under the ice.
+            Self::Currents if tile.ice => Color::from_hex(0x6c_84_94),
             Self::Currents if salt => {
-                let heat = planet.air.sea.heat.at(f32::from(x), f32::from(y));
+                let heat = planet.air.sea.glow.at(f32::from(x), f32::from(y));
                 along(STREAM, heat.mul_add(0.08, 0.5))
             }
             Self::Currents => Color::from_hex(0x9a_9c_8a),
@@ -185,24 +205,53 @@ impl Layer {
         lit(color, relief * grain * if coast { 0.6 } else { 1.0 })
     }
 
-    /// Where the wind, the water or the plate goes at a place, east and south, if the layer shows
-    /// it. The longest arrow has a length of 1.
-    pub fn stream(self, planet: &Planet, x: i16, y: i16) -> Option<(f32, f32)> {
-        let (u, v) = (f32::from(x), f32::from(y));
-        let [july, january] = &planet.air.winds;
-        let (east, south) = match self {
-            Self::July => (july.east.at(u, v), july.south.at(u, v)),
-            Self::January => (january.east.at(u, v), january.south.at(u, v)),
-            Self::Currents if planet.tile(x, y)?.region.ocean() => {
-                let sea = &planet.air.sea;
-                (sea.east.at(u, v) * 1.6, sea.south.at(u, v) * 1.6)
-            }
-            Self::Plates => {
-                let plate = usize::from(planet.plate.get(x, y)?);
-                planet.drift.get(plate).copied()?
-            }
-            _ => return None,
+    fn day(self, planet: &Planet) -> &Wind {
+        let [july, january] = &planet.air.days;
+        if self == Self::WindJuly {
+            july
+        } else {
+            january
+        }
+    }
+
+    /// The movement of the air or of the water, if the layer shows it.
+    pub fn field(self, planet: &Planet) -> Option<Field> {
+        let grid = |value: &dyn Fn(f32, f32) -> f32| {
+            Grid::from_fn(|x, y| value(f32::from(x), f32::from(y)))
         };
+        match self {
+            Self::WindJuly | Self::WindJanuary => {
+                let wind = self.day(planet);
+                Some(Field {
+                    east: grid(&|x, y| wind.east.at(x, y) * 0.26),
+                    south: grid(&|x, y| wind.south.at(x, y) * 0.26),
+                    fast: 0.75,
+                })
+            }
+            Self::Currents => {
+                let sea = &planet.air.sea;
+                let open = |x: i16, y: i16| {
+                    let tile = planet.tile(x, y);
+                    f32::from(u8::from(tile.is_some_and(|t| t.region.ocean() && !t.ice)))
+                };
+                let flow = |sheet: &Sheet| {
+                    Grid::from_fn(|x, y| sheet.at(f32::from(x), f32::from(y)) * 1.1 * open(x, y))
+                };
+                Some(Field {
+                    east: flow(&sea.east),
+                    south: flow(&sea.south),
+                    fast: 0.4,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// Where the plate goes at a place, east and south, on the map of the plates. The longest
+    /// arrow has a length of 1.
+    pub fn drift(self, planet: &Planet, x: i16, y: i16) -> Option<(f32, f32)> {
+        let plate = usize::from(planet.plate.get(x, y).filter(|_| self == Self::Plates)?);
+        let (east, south) = planet.drift.get(plate).copied()?;
         let whole = east.mul_add(east, south * south).sqrt();
         let scale = whole.max(1.0);
         (whole > 0.12).then_some((east / scale, south / scale))

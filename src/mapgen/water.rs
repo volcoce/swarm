@@ -177,6 +177,50 @@ pub fn rivers(height: &Grid<f32>, drain: &Drain, spring: f32) -> Grid<bool> {
     river
 }
 
+/// The great rivers of a planet. Each one gathers enough water, and rises on high ground, even if
+/// most of its water joins it in the plains.
+pub fn great_rivers(drain: &Drain, spring: f32, highland: f32) -> Grid<bool> {
+    // The highest ground that each place gets water from.
+    let mut top = drain.filled.clone();
+    for (x, y) in drain.order.iter().rev().copied() {
+        if let (Some(own), Some((u, v))) = (top.get(x, y), drain.outlet.get(x, y)) {
+            let below = top.get(u, v).unwrap_or(own);
+            top.set(u, v, below.max(own));
+        }
+    }
+    let high = |grid: &Grid<f32>, x, y| grid.get(x, y).is_some_and(|h| h >= highland);
+    let mut river =
+        Grid::from_fn(|x, y| high(&top, x, y) && drain.flow.get(x, y).is_some_and(|f| f >= spring));
+    // From where it is large enough, each river is followed up to its spring.
+    for start in drain.order.iter().copied() {
+        let mut here = start;
+        while river.get(here.0, here.1) == Some(true) && !high(&drain.filled, here.0, here.1) {
+            let above = |(dx, dy): (i16, i16)| {
+                let place = (here.0.saturating_add(dx), here.1.saturating_add(dy));
+                let joins = place != here && drain.outlet.get(place.0, place.1) == Some(here);
+                joins.then_some(place)
+            };
+            let height = |place: &(i16, i16)| top.get(place.0, place.1).unwrap_or(0.0);
+            let next = AROUND
+                .into_iter()
+                .filter_map(above)
+                .max_by(|a, b| height(a).total_cmp(&height(b)));
+            let wet = AROUND
+                .into_iter()
+                .filter_map(above)
+                .any(|(u, v)| river.get(u, v) == Some(true));
+            match next {
+                Some((u, v)) if !wet => {
+                    river.set(u, v, true);
+                    here = (u, v);
+                }
+                _ => break,
+            }
+        }
+    }
+    river
+}
+
 /// The hollows that a river fills on its way. The others stay dry, and so do
 /// those shallower than the given depth, in levels.
 pub fn lakes(height: &Grid<f32>, drain: &Drain, river: &Grid<bool>, least: f32) -> Grid<bool> {

@@ -4,6 +4,7 @@
 use crate::world::{HIGH, LOW};
 
 /// One value per column of the map.
+#[derive(Clone)]
 pub struct Grid<T>(Vec<T>);
 
 const SIDE: usize = 512;

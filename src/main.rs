@@ -1,3 +1,4 @@
+mod flow;
 mod layers;
 mod mapgen;
 mod overview;
@@ -71,6 +72,14 @@ fn random_seed() -> u16 {
         .unwrap_or_default();
     let [a, b, c, d] = clock.subsec_micros().to_le_bytes();
     u16::from_le_bytes([a, b]) ^ u16::from_le_bytes([d, c])
+}
+
+/// The Earth, or a planet of our own.
+fn make(seed: Option<u16>) -> Planet {
+    seed.map_or_else(
+        || Planet::earth().unwrap_or_else(|| Planet::new(0)),
+        Planet::new,
+    )
 }
 
 /// The area being played.
@@ -166,7 +175,8 @@ async fn main() {
     let smoke = std::env::args_os().any(|arg| arg == "--smoke-test");
     announce("Creating the planet...").await;
     let seed = option("--seed").and_then(|seed| seed.parse().ok());
-    let mut planet = Planet::new(seed.unwrap_or_else(random_seed));
+    let real = std::env::args_os().any(|arg| arg == "--earth");
+    let mut planet = make(seed.or_else(|| (!real).then(random_seed)));
     let mut game = None;
     let mut picker = None;
     match chosen_area().filter(|spot| planet.habitable(*spot)) {
@@ -177,9 +187,10 @@ async fn main() {
     loop {
         let dt = get_frame_time().min(0.1);
         let mouse = mouse_position();
-        if is_key_pressed(KeyCode::N) {
+        let earth = picker.is_some() && is_key_pressed(KeyCode::E);
+        if is_key_pressed(KeyCode::N) || earth {
             announce("Creating the planet...").await;
-            planet = Planet::new(planet.seed.wrapping_add(1));
+            planet = make((!earth).then(|| planet.seed.wrapping_add(1)));
             game = None;
             picker = Some(Picker::of(&planet, planet.suggest()));
         } else if let Some(choice) = &mut picker {

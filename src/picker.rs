@@ -1,6 +1,7 @@
 //! The map of the planet, where the player picks the area to play in.
 
 use crate::{
+    flow::Flow,
     layers::{Layer, Legend, along},
     mapgen::{Climate, HALF, LIMIT, Planet, Tile, columns},
     view::{GOLD, INK, WHITE, dpi, label},
@@ -8,7 +9,7 @@ use crate::{
 };
 use macroquad::prelude::{
     Color, DrawTextureParams, FilterMode, Texture2D, clear_background, draw_line, draw_rectangle,
-    draw_rectangle_lines, draw_texture_ex, screen_height, screen_width, vec2,
+    draw_rectangle_lines, draw_texture_ex, get_frame_time, screen_height, screen_width, vec2,
 };
 
 const SIDE: u16 = 512;
@@ -16,8 +17,8 @@ const SIDE: u16 = 512;
 const PANEL: f32 = 400.0;
 const MARGIN: f32 = 20.0;
 const HEAD: f32 = 48.0;
-/// Tiles between two arrows of the wind or of the currents.
-const ARROWS: i16 = 20;
+/// Tiles between two arrows of the plates.
+const ARROWS: i16 = 30;
 /// Seconds before a held arrow repeats, and between two steps.
 const WAIT: f32 = 0.3;
 const PACE: f32 = 0.05;
@@ -27,6 +28,8 @@ pub struct Picker {
     /// The tile at the middle of the chosen area.
     pub spot: (i16, i16),
     layer: Layer,
+    /// The moving air or water, if the layer shows it.
+    flow: Option<Flow>,
     /// Whether the player can live there.
     pub fine: bool,
     facts: Vec<String>,
@@ -43,6 +46,7 @@ impl Picker {
         let mut picker = Self {
             texture: paint(planet, Layer::Regions),
             layer: Layer::Regions,
+            flow: None,
             spot,
             fine: true,
             facts: Vec::new(),
@@ -66,6 +70,7 @@ impl Picker {
     pub fn turn(&mut self, planet: &Planet) {
         self.layer = self.layer.next();
         self.texture = paint(planet, self.layer);
+        self.flow = self.layer.field(planet).map(Flow::new);
     }
 
     /// Moves the area with the arrows.
@@ -115,7 +120,11 @@ impl Picker {
             ..DrawTextureParams::default()
         };
         let plain = Color::new(1.0, 1.0, 1.0, 1.0);
-        draw_texture_ex(&self.texture, left, top, plain, stretch);
+        draw_texture_ex(&self.texture, left, top, plain, stretch.clone());
+        if let Some(flow) = &mut self.flow {
+            flow.tick(get_frame_time());
+            draw_texture_ex(&flow.texture, left, top, plain, stretch);
+        }
         let tile = side / f32::from(SIDE);
         self.arrows(planet, (left, top), tile);
         let corner = |v: i16, start: f32| {
@@ -134,7 +143,12 @@ impl Picker {
                 color,
             );
         }
-        label(&format!("Planet {:05}", planet.seed), MARGIN, 31.0, GOLD);
+        let heading = if planet.real {
+            "Earth".to_owned()
+        } else {
+            format!("Planet {:05}", planet.seed)
+        };
+        label(&heading, MARGIN, 31.0, GOLD);
         label(
             "Click or use the arrows to choose where to live",
             MARGIN + 150.0,
@@ -167,13 +181,20 @@ impl Picker {
             color,
         );
         line += 42.0;
-        label("N    Another planet", panel, line, WHITE);
+        let mut keys = vec!["N    Another planet"];
+        if !planet.real {
+            keys.push("E    The real Earth");
+        }
         if playing {
-            label("Esc    Back to the game", panel, line + 28.0, WHITE);
+            keys.push("Esc    Back to the game");
+        }
+        for key in keys {
+            label(key, panel, line, WHITE);
+            line += 28.0;
         }
     }
 
-    /// The way of the wind or of the currents.
+    /// The way of the plates.
     fn arrows(&self, planet: &Planet, (left, top): (f32, f32), tile: f32) {
         let d = dpi();
         for (x, y) in columns().filter(|(x, y)| {
@@ -181,7 +202,7 @@ impl Picker {
                 && x.rem_euclid(ARROWS) == ARROWS.div_euclid(2)
                 && y.rem_euclid(ARROWS) == ARROWS.div_euclid(2)
         }) {
-            let Some((east, south)) = self.layer.stream(planet, x, y) else {
+            let Some((east, south)) = self.layer.drift(planet, x, y) else {
                 continue;
             };
             let at = |v: i16, start: f32| (f32::from(v) - f32::from(LOW)).mul_add(tile, start);

@@ -5,8 +5,8 @@
 
 use super::{
     air::north,
-    coarse::{CELLS, Coarse, cells},
-    noise::{chance, length, rough},
+    coarse::{CELLS, Coarse, around, cells},
+    noise::{chance, length},
 };
 
 /// Ages, and steps in each of them. A step stands for a few million years.
@@ -67,18 +67,6 @@ pub struct History {
     now: f32,
     turn: i16,
     seed: u16,
-}
-
-/// Noise that meets itself around the planet.
-fn around(x: f32, y: f32, scale: f32, layers: u8, purpose: u8, seed: u16) -> f32 {
-    let wide = f32::from(CELLS);
-    let share = ((x / wide - 0.75) * 4.0).clamp(0.0, 1.0);
-    let here = rough(x, y, scale, layers, purpose, seed);
-    if share <= 0.0 {
-        return here;
-    }
-    let there = rough(x - wide, y, scale, layers, purpose, seed);
-    (there - here).mul_add(share, here)
 }
 
 /// The shorter way around the planet from one place to another.

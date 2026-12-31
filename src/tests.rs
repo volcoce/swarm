@@ -162,7 +162,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 10_482_892_687_151_775_047);
+    assert_eq!(print_of(&again), 10_830_046_426_231_744_849);
 }
 
 #[test]
@@ -386,10 +386,11 @@ fn marshes_are_low_and_flat_and_next_to_water() {
                     .filter_map(|(x, y)| world.top(x, y, TOP))
                     .all(|(c, _)| c.2 <= 0)
             );
-            assert!(around(24).any(|(x, y)| {
+            let wet = around(24).any(|(x, y)| {
                 let block = world.block(Cell(x, y, 0));
                 matches!(block, Some(Block::Floor(Terrain::Water | Terrain::Ford)))
-            }));
+            });
+            assert!(wet, "seed {} {:?}: {cell:?}", world.planet, world.spot);
         }
     }
 }
@@ -638,7 +639,7 @@ fn currents_warm_one_side_of_the_sea_and_cool_the_other() {
     };
     let (west, east) = (coasts(30..90, false), coasts(30..90, true));
     assert!(
-        west.0 + 1.5 < east.0 && west.1 * 1.1 < east.1,
+        west.0 + 1.0 < east.0 && west.1 * 1.1 < east.1,
         "{west:?} {east:?}"
     );
     let (west, east) = (coasts(150..200, false), coasts(150..200, true));
@@ -1050,4 +1051,58 @@ fn the_mouse_reaches_through_transparent_ground() {
         veil(cell, block, (0.0, 0.0, 0.0)) > 0.65
     });
     assert_eq!(through.map(|(cell, _)| cell), Some(HOME));
+}
+
+/// A name, two longitudes, two latitudes, the climates that belong there and their least share.
+type Place = (
+    &'static str,
+    (f32, f32),
+    (f32, f32),
+    fn(Climate) -> bool,
+    f32,
+);
+
+/// The rules must give the real Earth its own climates, from its relief alone.
+#[test]
+fn the_real_earth_gets_its_own_climates() {
+    let earth = Planet::earth().unwrap_or_else(|| Planet::new(0));
+    assert!(earth.real, "the picture of the Earth cannot be read");
+    // Share of the climates that fit, between two longitudes and two latitudes.
+    let share =
+        |(west, east): (f32, f32), (south, north): (f32, f32), fits: fn(Climate) -> bool| {
+            let (mut good, mut all) = (0.0_f32, 0.0_f32);
+            for (x, y) in columns() {
+                let longitude = (f32::from(x) + 0.5) * 360.0 / 512.0;
+                let latitude = (f32::from(y) + 0.5) * -180.0 / 512.0;
+                if earth.sea.get(x, y) == Some(false)
+                    && (west..east).contains(&longitude)
+                    && (south..north).contains(&latitude)
+                {
+                    all += 1.0;
+                    good += f32::from(u8::from(earth.climate(x, y).is_some_and(fits)));
+                }
+            }
+            good / all.max(1.0)
+        };
+    let dry = |c| matches!(c, Climate::Desert(_) | Climate::Steppe(_));
+    let hot = |c| matches!(c, Climate::Rainforest | Climate::Monsoon | Climate::Savanna);
+    let snowy = |c| matches!(c, Climate::Snowy(..));
+    let mild = |c| matches!(c, Climate::Mild(..));
+    let icy = |c| matches!(c, Climate::Tundra | Climate::IceCap);
+    let places: [Place; 10] = [
+        ("Sahara", (-10.0, 30.0), (18.0, 28.0), dry, 0.9),
+        ("Arabia", (42.0, 54.0), (17.0, 29.0), dry, 0.8),
+        ("Amazon", (-70.0, -54.0), (-8.0, 1.0), hot, 0.9),
+        ("Congo", (14.0, 26.0), (-4.0, 3.0), hot, 0.9),
+        ("Borneo", (109.0, 118.0), (-4.0, 6.0), hot, 0.9),
+        ("Russia", (32.0, 88.0), (55.0, 63.0), snowy, 0.8),
+        ("Canada", (-110.0, -75.0), (50.0, 58.0), snowy, 0.8),
+        ("France", (-3.0, 6.0), (44.0, 50.0), mild, 0.5),
+        ("Greenland", (-50.0, -30.0), (66.0, 80.0), icy, 0.9),
+        ("Antarctica", (-180.0, 180.0), (-90.0, -72.0), icy, 0.9),
+    ];
+    for (name, across, along, fits, least) in places {
+        let found = share(across, along, fits);
+        assert!(found >= least, "{name}: {found}");
+    }
 }

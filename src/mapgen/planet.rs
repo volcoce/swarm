@@ -4,9 +4,10 @@
 
 use super::{
     climate::{Air, Site, Weather, cooled, frozen, inland, runoff, season},
+    earth,
     koppen::{Climate, Year},
     noise::{Grid, columns, disk, rough},
-    plates,
+    plates::{self, Plates},
     water::{self, AROUND, SEA, SEA_BED, settle, unsettle},
 };
 use crate::{
@@ -28,6 +29,8 @@ const SHELF: f32 = -3.6;
 const LEAST_DEPTH: f32 = -2.6;
 /// Rain gathered upstream, in tiles, that makes a river worth a place on the map of a planet.
 const SPRING: f32 = 24.0;
+/// Height, in levels, of the ground where the rivers rise.
+const HIGHLAND: f32 = 1.2;
 
 /// How much better the ground drains with each level of height.
 pub const RUN: f32 = 7.0;
@@ -47,6 +50,8 @@ pub struct Tile {
 
 pub struct Planet {
     pub seed: u16,
+    /// Whether this is the Earth.
+    pub real: bool,
     /// Height of the ground before it is settled, and of the bed of the sea.
     pub ground: Grid<f32>,
     /// Height of the water where there is some, and of the ground elsewhere.
@@ -120,8 +125,17 @@ fn salinity(sea: &Grid<bool>, lake: &Grid<bool>) -> Grid<Salt> {
     salt
 }
 
-impl Planet {
-    pub fn new(seed: u16) -> Self {
+/// The ground of a planet before the rivers.
+pub struct Shape {
+    pub plates: Plates,
+    /// Height of the ground before it is settled, also under the sea.
+    pub bed: Grid<f32>,
+    pub sea: Grid<bool>,
+    pub height: Grid<f32>,
+}
+
+impl Shape {
+    fn draw(seed: u16) -> Self {
         let plates = plates::draw(seed);
         let bed = Grid::from_fn(|x, y| {
             let lift = plates.lift.get(x, y).unwrap_or(0.0);
@@ -145,8 +159,37 @@ impl Planet {
                 settle(bed.get(x, y).unwrap_or(0.0))
             }
         });
-        let inland = inland(&sea);
-        let air = Air::over(&sea, &inland);
+        Self {
+            plates,
+            bed,
+            sea,
+            height,
+        }
+    }
+}
+
+impl Planet {
+    pub fn new(seed: u16) -> Self {
+        Self::form(seed, Shape::draw(seed))
+    }
+
+    /// The real Earth, with the climate that our rules give it.
+    pub fn earth() -> Option<Self> {
+        let mut planet = Self::form(0, earth::shape()?);
+        planet.real = true;
+        Some(planet)
+    }
+
+    fn form(seed: u16, shape: Shape) -> Self {
+        let Shape {
+            plates,
+            bed,
+            sea,
+            height,
+        } = shape;
+        let is_sea = |x, y| sea.get(x, y) == Some(true);
+        let inland = inland(&sea, &height);
+        let air = Air::over(&sea, &height, &inland, seed);
         let left = |weather: &Weather| {
             let [summer, winter] = &weather.rain;
             Grid::from_fn(|x, y| {
@@ -163,7 +206,7 @@ impl Planet {
         });
         let height = water::erode(height, &before, &sea);
         let drain = water::drain(&height, &before, &sea);
-        let river = water::rivers(&height, &drain, SPRING);
+        let river = water::great_rivers(&drain, SPRING, HIGHLAND);
         let lake = water::lakes(&height, &drain, &river, 0.55);
         // The wind meets the mountains as erosion left them.
         let after = air.weather(&drain.filled, seed);
@@ -176,6 +219,7 @@ impl Planet {
         });
         let mut planet = Self {
             seed,
+            real: false,
             season: Grid::from_fn(|x, y| season(y, inland.get(x, y).unwrap_or(0.0))),
             runoff: left(&after),
             drainage: Grid::from_fn(|x, y| {

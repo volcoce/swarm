@@ -595,22 +595,32 @@ pub fn shape(planet: &Planet, spot: (i16, i16)) -> Relief {
     relief
 }
 
-/// Small pools in the marshes, on level ground.
+/// Small pools in the marshes, on level ground. No part of a marsh is far from one.
 fn add_pools(relief: &mut Relief, seed: u16) {
-    for (x, y) in columns() {
-        let flat = || {
-            AROUND.iter().all(|(dx, dy)| {
+    let flat = |relief: &Relief, x: i16, y: i16| {
+        relief.region.get(x, y).is_some_and(Region::wetland)
+            && AROUND.iter().all(|(dx, dy)| {
                 relief
                     .level
                     .get(x.saturating_add(*dx), y.saturating_add(*dy))
                     == relief.level.get(x, y)
             })
-        };
-        if relief.region.get(x, y).is_some_and(Region::wetland)
-            && smooth(f32::from(x), f32::from(y), 7.0, 8, seed) > 0.36
-            && flat()
-        {
+    };
+    for (x, y) in columns() {
+        if smooth(f32::from(x), f32::from(y), 7.0, 8, seed) > 0.36 && flat(relief, x, y) {
             relief.water.set(x, y, true);
+        }
+    }
+    for (x, y) in columns() {
+        if !flat(relief, x, y)
+            || disk(x, y, 14).any(|(u, v, _)| relief.water.get(u, v) == Some(true))
+        {
+            continue;
+        }
+        for (u, v, _) in disk(x, y, 1) {
+            if flat(relief, u, v) {
+                relief.water.set(u, v, true);
+            }
         }
     }
 }

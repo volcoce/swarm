@@ -1,7 +1,7 @@
 //! A coarser view of the planet, for what moves over long distances: plates, winds and currents.
 //! Each of its cells stands for a square of tiles. Its east joins its west, as on a real planet.
 
-use super::noise::{Grid, column};
+use super::noise::{Grid, column, rough};
 use crate::world::LOW;
 
 /// Cells along each side, and tiles along the side of a cell.
@@ -29,6 +29,18 @@ fn slot(x: i16, y: i16) -> usize {
     let row = usize::from(y.clamp(0, CELLS.saturating_sub(1)).unsigned_abs());
     let column = usize::from(x.rem_euclid(CELLS).unsigned_abs());
     row.saturating_mul(COUNT).saturating_add(column)
+}
+
+/// Noise that meets itself around the planet. The place is given in cells.
+pub fn around(x: f32, y: f32, scale: f32, layers: u8, purpose: u8, seed: u16) -> f32 {
+    let wide = f32::from(CELLS);
+    let share = ((x / wide - 0.75) * 4.0).clamp(0.0, 1.0);
+    let here = rough(x, y, scale, layers, purpose, seed);
+    if share <= 0.0 {
+        return here;
+    }
+    let there = rough(x - wide, y, scale, layers, purpose, seed);
+    (there - here).mul_add(share, here)
 }
 
 /// How much the three cells around a place count, for a place from 0 to 1 across the middle one.

@@ -12,32 +12,73 @@ use super::{
 };
 use crate::{
     region::{Region, Salt, Water, Zone},
-    world::HIGH,
+    world::{HIGH, LOW},
 };
+use std::{panic::resume_unwind, thread};
 
-/// Temperature of the sea over the year, by latitude.
-const SEA: [(f32, f32); 10] = [
+/// Temperature of the sea over the year, by latitude. These tables follow what is measured on the
+/// Earth.
+const SEA: [(f32, f32); 9] = [
     (0.0, 27.5),
-    (0.11, 27.3),
-    (0.22, 25.3),
-    (0.33, 21.0),
-    (0.44, 15.5),
-    (0.55, 9.0),
-    (0.66, 3.0),
-    (0.77, -3.0),
-    (0.88, -10.0),
-    (1.0, -18.0),
+    (0.12, 27.2),
+    (0.24, 24.8),
+    (0.36, 20.2),
+    (0.48, 13.0),
+    (0.6, 6.5),
+    (0.72, 1.5),
+    (0.84, -6.0),
+    (1.0, -16.0),
 ];
 /// Degrees that the year far inland stands above the year at sea.
-const CONTINENTAL: [(f32, f32); 5] = [
-    (0.0, 0.5),
-    (0.28, 3.0),
-    (0.45, 0.0),
-    (0.66, -6.0),
-    (1.0, -10.0),
+const CONTINENTAL: [(f32, f32); 9] = [
+    (0.0, 0.0),
+    (0.12, 2.5),
+    (0.24, 4.0),
+    (0.36, 1.7),
+    (0.48, -1.3),
+    (0.6, -6.0),
+    (0.72, -9.7),
+    (0.84, -12.0),
+    (1.0, -8.0),
 ];
+/// How much warmer than the year the summer is at sea.
+const MARITIME: [(f32, f32); 9] = [
+    (0.0, 0.5),
+    (0.12, 1.3),
+    (0.24, 2.3),
+    (0.36, 3.8),
+    (0.48, 3.0),
+    (0.6, 2.6),
+    (0.72, 3.5),
+    (0.84, 9.0),
+    (1.0, 13.0),
+];
+/// How much more it is far inland.
+const EXTREME: [(f32, f32); 9] = [
+    (0.0, 0.2),
+    (0.12, 1.4),
+    (0.24, 6.2),
+    (0.36, 8.0),
+    (0.48, 14.5),
+    (0.6, 18.5),
+    (0.72, 21.5),
+    (0.84, 14.0),
+    (1.0, 6.0),
+];
+/// Share of the air that comes from the west, by latitude. The rest comes from the east.
+const WESTERLY: [(f32, f32); 6] = [
+    (0.0, 0.15),
+    (0.28, 0.2),
+    (0.4, 0.9),
+    (0.66, 0.9),
+    (0.8, 0.6),
+    (1.0, 0.5),
+];
+/// How fast the air takes the nature of the land and of the sea below, for each tile.
+const GROUND: f32 = 0.02;
+const WATER: f32 = 0.05;
 /// Degrees lost with each level of height.
-const LAPSE: f32 = 3.2;
+const LAPSE: f32 = 2.7;
 /// Temperature below which bare rock keeps its snow.
 const FROST: f32 = -8.5;
 /// Temperature above which the sea is tropical.
@@ -76,6 +117,8 @@ pub struct Air {
     season: Coarse<f32>,
     /// Winds of the northern summer and of the northern winter.
     pub winds: [Wind; 2],
+    /// The same on one day, with its storms.
+    pub days: [Wind; 2],
     pub sea: Currents,
 }
 
@@ -88,11 +131,28 @@ pub struct Weather {
     pub rain: [Grid<f32>; 2],
 }
 
+/// Does the same work for both seasons at once.
+fn both<T: Send>(work: impl Fn(f32) -> T + Sync) -> [T; 2] {
+    let [july, january] = SUNS;
+    pair(|| work(july), || work(january)).into()
+}
+
+/// Does two pieces of work at once.
+fn pair<A: Send, B>(first: impl FnOnce() -> A + Send, second: impl FnOnce() -> B) -> (A, B) {
+    thread::scope(|scope| {
+        let first = scope.spawn(first);
+        let second = second();
+        let first = first.join().unwrap_or_else(|panic| resume_unwind(panic));
+        (first, second)
+    })
+}
+
 /// 1 in the northern summer, and -1 in the northern winter.
 const SUNS: [f32; 2] = [1.0, -1.0];
 
 impl Air {
-    pub fn over(sea: &Grid<bool>, inland: &Grid<f32>) -> Self {
+    pub fn over(sea: &Grid<bool>, height: &Grid<f32>, inland: &Grid<f32>, seed: u16) -> Self {
+        let relief = Coarse::mean(|x, y| height.get(x, y).unwrap_or(0.0).max(0.0));
         let land = Coarse::mean(|x, y| f32::from(u8::from(sea.get(x, y) == Some(false))));
         let far = Coarse::mean(|x, y| inland.get(x, y).unwrap_or(0.0));
         let open = Coarse::from_fn(|_, y| between(&SEA, air::north(y).abs()));
@@ -100,26 +160,37 @@ impl Air {
         let still = Coarse::from_fn(|_, y| swing(air::north(y).abs(), 0.0));
         let dry = Coarse::from_fn(|x, y| {
             let far = far.get(x, y);
-            between(&CONTINENTAL, air::north(y).abs()).mul_add(far * far, open.get(x, y))
+            between(&CONTINENTAL, air::north(y).abs()).mul_add(far, open.get(x, y))
         });
-        let winds = SUNS.map(|sun| {
-            // The seasons are opposite on both sides of the equator.
-            let shift = |swing: &Coarse<f32>, y: i16, x| {
-                let side = if air::north(y) < 0.0 { sun } else { -sun };
-                swing.get(x, y) * side
-            };
-            let warmth = Coarse::from_fn(|x, y| dry.get(x, y) + shift(&season, y, x));
-            let open = Coarse::from_fn(|x, y| open.get(x, y) + shift(&still, y, x));
-            Season {
-                sun,
-                land: &land,
-                warmth: &warmth,
-                open: &open,
-            }
-            .wind()
-        });
-        let [summer, winter] = &winds;
-        let sea = ocean::currents(&land, &summer.mean(winter), &open);
+        // The winds make the currents, and the warm and cold water then changes the winds.
+        let blow = |heat: &Coarse<f32>, storms: bool| {
+            both(|sun| {
+                // The seasons are opposite on both sides of the equator.
+                let side = |y: i16| if air::north(y) < 0.0 { sun } else { -sun };
+                let warmth = Coarse::from_fn(|x, y| {
+                    let year = heat.get(x, y).mul_add(1.1, dry.get(x, y));
+                    season.get(x, y).mul_add(side(y), year)
+                });
+                let open = Coarse::from_fn(|x, y| still.get(x, y).mul_add(side(y), open.get(x, y)));
+                let season = Season {
+                    sun,
+                    land: &land,
+                    height: &relief,
+                    warmth: &warmth,
+                    open: &open,
+                    sea: heat,
+                    seed,
+                };
+                season.wind(storms)
+            })
+        };
+        let [summer, winter] = blow(&Coarse::new(0.0), false);
+        let beach = |x: i16, y: i16| {
+            let tile = |v: i16| v.saturating_mul(2).saturating_add(LOW);
+            sea.get(tile(x), tile(y)) == Some(false)
+        };
+        let sea = ocean::currents(&beach, &summer.mean(&winter), &open);
+        let (winds, days) = pair(|| blow(&sea.heat, false), || blow(&sea.heat, true));
         let warmth = Coarse::from_fn(|x, y| sea.heat.get(x, y).mul_add(1.1, dry.get(x, y)));
         Self {
             land,
@@ -127,24 +198,31 @@ impl Air {
             open,
             season,
             winds,
+            days,
             sea,
         }
     }
 
     pub fn weather(&self, height: &Grid<f32>, seed: u16) -> Weather {
         let coarse = Coarse::mean(|x, y| height.get(x, y).unwrap_or(0.0).max(0.0));
-        let mut rains = SUNS.iter().zip(&self.winds).map(|(sun, wind)| {
+        let cold = Coarse::from_fn(|x, y| -self.sea.heat.get(x, y));
+        let [july, january] = &self.winds;
+        let rain = both(|sun| {
+            let wind = if sun > 0.0 { july } else { january };
             let warmth = Coarse::from_fn(|x, y| {
-                let side = if air::north(y) < 0.0 { *sun } else { -*sun };
+                let side = if air::north(y) < 0.0 { sun } else { -sun };
                 self.season.get(x, y).mul_add(side, self.warmth.get(x, y))
             });
             let season = Season {
-                sun: *sun,
+                sun,
                 land: &self.land,
+                height: &coarse,
+                seed,
                 warmth: &warmth,
                 open: &self.open,
+                sea: &cold,
             };
-            let rain = season.rain(wind, &coarse).spread();
+            let rain = season.rain(wind).spread();
             let (east, south) = (wind.east.spread(), wind.south.spread());
             let rain = Grid::from_fn(|x, y| {
                 let (east, south) = (
@@ -164,8 +242,6 @@ impl Air {
             });
             blur(&rain, 1)
         });
-        let first = rains.next();
-        let rain = [first, rains.next()].map(|r| r.unwrap_or_else(|| Grid::new(0.0)));
         let own = self.warmth.spread();
         let warmth = Grid::from_fn(|x, y| {
             let local = rough(f32::from(x), f32::from(y), 50.0, 3, 50, seed);
@@ -180,16 +256,51 @@ pub fn latitude(y: i16) -> f32 {
     f32::from(y).abs() / (f32::from(HIGH) + 1.0)
 }
 
-/// Share of land around each place, from 0 on the open sea to 1 far inland.
-pub fn inland(sea: &Grid<bool>) -> Grid<f32> {
+/// How much the air of each place is that of the land, from 0 on the open sea to 1 far inland. The
+/// air keeps the nature of the places it comes from: west coasts are mild and east coasts are not.
+/// Mountains keep the air of the sea out.
+pub fn inland(sea: &Grid<bool>, height: &Grid<f32>) -> Grid<f32> {
     let land = Grid::from_fn(|x, y| f32::from(u8::from(sea.get(x, y) == Some(false))));
-    blur(&land, 14)
+    let mut carried = Grid::new(0.0_f32);
+    for y in LOW..=HIGH {
+        let west = between(&WESTERLY, latitude(y));
+        for (east, share) in [(true, west), (false, 1.0 - west)] {
+            let mut air = 0.0_f32;
+            // The first turn around the planet only prepares the air.
+            for turn in 0..2_u8 {
+                for step in LOW..=HIGH {
+                    let x = if east {
+                        step
+                    } else {
+                        HIGH.saturating_add(LOW).saturating_sub(step)
+                    };
+                    let own = land.get(x, y).unwrap_or(0.0);
+                    let high = height.get(x, y).unwrap_or(0.0).clamp(0.0, 6.0);
+                    let speed = if own > 0.5 {
+                        GROUND.mul_add(high, GROUND)
+                    } else {
+                        WATER
+                    };
+                    air = (own - air).mul_add(speed, air);
+                    if turn > 0 {
+                        let sum = carried.get(x, y).unwrap_or(0.0);
+                        carried.set(x, y, air.mul_add(share, sum));
+                    }
+                }
+            }
+        }
+    }
+    let (near, carried) = (blur(&land, 14), blur(&carried, 4));
+    Grid::from_fn(|x, y| {
+        let get = |grid: &Grid<f32>| grid.get(x, y).unwrap_or(0.0);
+        get(&near).mul_add(0.35, get(&carried) * 0.65)
+    })
 }
 
 /// How much warmer the summer is than the whole year, and the winter colder. The sea keeps its
 /// warmth, so the seasons are strong far from it.
 fn swing(latitude: f32, inland: f32) -> f32 {
-    latitude * inland.mul_add(26.0, 5.5)
+    between(&EXTREME, latitude).mul_add(inland, between(&MARITIME, latitude))
 }
 
 pub fn season(y: i16, inland: f32) -> f32 {

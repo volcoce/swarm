@@ -6,6 +6,7 @@ mod climate;
 mod coarse;
 mod crust;
 mod deposits;
+mod earth;
 mod geology;
 mod koppen;
 mod links;
@@ -14,19 +15,18 @@ mod ocean;
 mod planet;
 mod plates;
 mod relief;
+mod sheet;
 mod tables;
 mod water;
 
+pub use air::Wind;
 pub use climate::cooled;
 pub use koppen::Climate;
-pub use noise::{columns, hash};
-pub use planet::{HALF, LIMIT, Planet, Tile};
 #[cfg(test)]
-pub use {
-    air::Wind,
-    koppen::{Dry, Summer, Year},
-    noise::Grid,
-};
+pub use koppen::{Dry, Summer, Year};
+pub use noise::{Grid, columns, hash};
+pub use planet::{HALF, LIMIT, Planet, Tile};
+pub use sheet::Sheet;
 
 use crate::world::{BOTTOM, Block, Cell, Province, Region, Rock, Terrain, World};
 use links::Zones;

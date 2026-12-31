@@ -11,14 +11,33 @@ A seed from 0 to 65535 decides everything. The same seed gives the same planet, 
 The planet is a map of 512 × 512 tiles. One of its tiles stands for 32 × 32 columns of an area, so an area covers 16 × 16 tiles. Each step follows from the ones before it:
 
 - **Plates:** twelve plates carry the continents and the sea bed for three ages, and each age breaks the crust along other lines. Sea bed is born where plates part, sinks deeper as it ages, and dives under its neighbor where they meet, which raises coastal ranges and arcs of volcanoes. Continents that collide slow each other down and fold into high ranges. Ranges of the first ages end up far from any border, worn down to round hills. Hot spots stay in place and leave rows of islands behind them. The largest continent is beginning to break along a sunken valley. Planets that lack one of these are drawn again. The sea surrounds the map.
-- **Winds:** they are computed for July and for January from the pressure of the air, which sinks around 30 degrees and rises near the equator and around 60. The belts follow the sun. Land is hotter than the sea in summer and colder in winter, which bends the winds and makes monsoons. The rotation of the planet turns them aside.
-- **Currents:** the winds push the water, and the coasts and the rotation close its way into circles in each ocean (the model of Stommel). The water carries its heat along, so currents warm or cool the coasts, and cold water rises where the wind pushes the surface away from the land.
-- **Rain:** the air takes up water over the sea, more over warm water, and carries it with the winds of each season. It falls where the air rises, meets cold air or climbs a mountain, and the far side stays dry.
-- **Water:** rivers start at mountain springs, wear the land down several times and run downhill to the sea, through lakes. Part of the rain dries up first, most of all in hot and dry land.
+- **Winds:** they are computed for July and for January from the pressure of the air, which sinks around 30 degrees and rises near the equator and around 60. The belts follow the sun, and go further over a wide and high continent. Land is hotter than the sea in summer and colder in winter, which bends the winds and makes monsoons. The rotation of the planet turns them aside, and the air goes around mountains. The map shows one day of each season, with its storms.
+- **Currents:** the winds push the water, and the equation of its vorticity is followed step by step on a grid of 256 × 256. Wide circles form in each ocean, with narrow and fast currents along its western side that bend and shed eddies. The water carries its heat along, so currents warm or cool the coasts, and cold water rises where the wind pushes the surface away from the land.
+- **Temperature:** it follows the latitude, the height, the currents and the way the air has come. West coasts have mild winters and the east of a continent has harsh ones.
+- **Rain:** the air takes up water over the sea, more over warm water, and carries it with the winds of each season. It falls where the air rises, meets cold air or climbs a mountain, and the far side stays dry. High pressure and cold water hold it back.
+- **Water:** rivers rise on high ground, wear the land down several times and run downhill to the sea, through lakes. Part of the rain dries up first, most of all in hot and dry land.
 - **Climates:** each place gets one of the 30 climates of Köppen, from the temperature and the rain of its summer and its winter.
 - **Biomes:** they are those of [Dwarf Fortress](https://dwarffortresswiki.org/index.php/Biome), without its good, evil and savage surroundings. The climate comes first, and height, drainage and salt choose among the biomes that it allows. The limits are those of Dwarf Fortress on its own scales of rain, drainage and temperature. The way from millimeters and degrees to these scales is ours, so that its deserts and grasslands end where those of Köppen do. A glacier also needs a summer that cannot melt it. Mountains under snow and beaches are added.
 
-Simplified: there are two seasons and no months in between, the pressure of the air is a formula and not a full simulation of the atmosphere, the currents have one depth and do not change with the seasons, and storms are only an average. The map is flat, so land near the poles looks as wide as at the equator. The seasons do not pass in the game yet. Ideas such as evaporation and dry air on the way down come from reading [Azgaar's Fantasy Map Generator](https://github.com/Azgaar/Fantasy-Map-Generator) (MIT license), and the exact limits of the biomes from reading [DFHack](https://github.com/DFHack/dfhack) (Zlib license). None of their code is used.
+Simplified: there are two seasons and no months in between, the pressure of the air is a formula and not a full simulation of the atmosphere, the currents have one depth and do not change with the seasons, and the storms on the maps of the wind are drawn from noise and do not move the rain. The map is flat, so land near the poles looks as wide as at the equator. The seasons do not pass in the game yet. Ideas such as evaporation and dry air on the way down come from reading [Azgaar's Fantasy Map Generator](https://github.com/Azgaar/Fantasy-Map-Generator) (MIT license), and the exact limits of the biomes from reading [DFHack](https://github.com/DFHack/dfhack) (Zlib license). None of their code is used.
+
+## Earth
+
+`E` on the planet, or `cargo run --release --locked -- --earth`, opens the real Earth. Only its relief, its sea bed and its plates are given. Winds, currents, temperature, rain, climates, rivers and biomes come from the same rules as everywhere else, with no special case. The constants of these rules were adjusted on it, so the results below show how well the rules can fit, not how they would do on another real planet.
+
+| Compared with measurements | Result |
+| --- | --- |
+| Main group of Köppen, without Antarctica | right on 73 % of the land |
+| Exact climate among 30, without Antarctica | right on 44 % of the land |
+| Temperature of the year | 2.4 °C off on average |
+| Rain of the year | 847 mm on average for 795 mm measured, 471 mm off in a given place |
+| Wind over the sea, where it blows over 3 m/s | within 45 degrees on 79 % of the sea in July and 82 % in January |
+| Strong currents away from the equator | within 45 degrees on 77 % of their surface |
+| Family of biomes | right on 49 % of the land |
+
+Known faults: northern India and Cuba are too dry, northern China and Somalia too wet, Patagonia and the Namib not dry enough, winters too dry in eastern North America and southern China, and the sea off Peru, California and Namibia is not cold enough. Great rivers often take another way than the real ones, because one tile is up to 78 km wide. Rock is guessed from the relief. The movement of plates cannot be tested from the Earth of today. Instead, four planets of our own were compared with it: they have about the same share of land and of high ground, but no plateau as high as Tibet.
+
+The relief in `src/mapgen/earth.png` is a mean of ETOPO1 (NOAA, public domain), and its plates come from PB2002 (Bird, 2003). The measurements are not in the repository: temperature and rain from CRU CL 2.0 (New et al., 2002), climates from Beck et al. (2023, CC BY 4.0), winds from QuikSCAT, sea temperature from ERSST v5, currents from OSCAR, rivers from Natural Earth, and biomes from Ecoregions 2017 (Resolve, CC BY 4.0).
 
 ## Area
 
@@ -46,7 +65,7 @@ On Apple Silicon, run `bash build-mac.command` to create the app and reveal it i
 
 ## Controls
 
-On the planet, click or use the arrow keys to move the area, then press Enter or click **Play here**. `V` changes the map: biomes, Köppen climates, temperature, rain and wind in July and in January, drainage, sea currents, rock, and plates.
+On the planet, click or use the arrow keys to move the area, then press Enter or click **Play here**. `V` changes the map: biomes, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates.
 
 | Input | Action |
 | --- | --- |
@@ -62,6 +81,7 @@ On the planet, click or use the arrow keys to move the area, then press Enter or
 | V | On the planet, show another map |
 | P | Show the planet, to choose another area. This starts over there. Esc returns to the game. |
 | N | Create the next planet |
+| E | On the planet, open the real Earth |
 
 ## Checks
 
