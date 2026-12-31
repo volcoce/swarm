@@ -21,18 +21,18 @@ mod tables;
 mod water;
 
 pub use air::Wind;
-pub use climate::cooled;
-pub use koppen::Climate;
+pub use climate::{LAPSE, cooled};
+pub use koppen::{Climate, Year};
 #[cfg(test)]
-pub use koppen::{Dry, Summer, Year};
-pub use noise::{Grid, columns, hash};
+pub use koppen::{Dry, Summer};
+pub use noise::{Grid, chance, columns, hash, length};
 pub use planet::{HALF, LIMIT, Planet, Tile};
-pub use scene::{AREA, INNER, Place, Scene};
+pub use scene::{AREA, INNER, LEVEL, Place, Scene};
 pub use sheet::Sheet;
 
 use crate::world::{BOTTOM, Block, Cell, Column, Province, Region, Rock, Terrain, World};
 use links::Zones;
-use noise::{chance, rough, smooth};
+use noise::{rough, smooth};
 use relief::Relief;
 
 pub fn fill(world: &mut World, planet: &Planet, scene: &Scene) {

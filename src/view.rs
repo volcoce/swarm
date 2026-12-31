@@ -1,6 +1,7 @@
 //! Draws the map from above at a slight tilt: one level up shifts a tile up the screen.
 
 use crate::region::{Region, Salt, Water, Zone};
+use crate::sky::{Fall, sheds, wind_name};
 use crate::{
     mapgen::{AREA, hash},
     overview::Overview,
@@ -37,6 +38,8 @@ pub struct View {
     pub overview: Option<Overview>,
     /// The level chosen by hand, instead of the whole landscape.
     cut: Option<i16>,
+    /// Seconds since the game started, for the rain and the snow.
+    time: f32,
     /// Column and row at the middle of the screen, the row being shifted by its height.
     center: (f32, f32),
 }
@@ -52,6 +55,7 @@ impl Default for View {
             level: 0,
             overview: None,
             cut: None,
+            time: 0.0,
             center: (0.0, 0.0),
         }
     }
@@ -399,6 +403,7 @@ impl View {
 
     pub fn track(&mut self, world: &World, player: &Player, dt: f32) {
         self.blocked = (self.blocked - dt).max(0.0);
+        self.time = (self.time + dt) % 1_000.0;
         if self.follow {
             self.cut = None;
             self.level = player.cell.2;
@@ -500,7 +505,8 @@ impl View {
                 }
                 if let Block::Floor(kind) = block {
                     let at = canvas.middle(world, *cell);
-                    decoration(*kind, shade, at, scale, |hex| canvas.tone(hex, cell.2));
+                    let dress = Dress::of(world, *cell, *kind, shade);
+                    decoration(*kind, dress, at, scale, |hex| canvas.tone(hex, cell.2));
                 }
             }
             if y == player.cell.1.max(next) && sees(player.cell) {
@@ -513,6 +519,9 @@ impl View {
                 };
                 explorer(at.x, at.y - hop, (scale / 32.0).max(0.82 * dpi()));
             }
+        }
+        if self.landscape(world, player) {
+            air(world, player.cell.2, self.time);
         }
         self.marks(world, player, &canvas, self.pick(world, player, mouse));
     }
@@ -579,6 +588,31 @@ impl View {
         }
     }
 
+    /// The date and the weather, under the name of the planet.
+    fn weather(world: &World, player: &Player) {
+        let (sky, level) = (&world.sky, player.cell.2);
+        let fall = match sky.fall(level) {
+            Fall::None => "Dry",
+            Fall::Rain => "Rain",
+            Fall::Snow => "Snow",
+        };
+        let speed = match sky.speed() {
+            1 => "T  Faster".to_owned(),
+            speed => format!("T  Time x{speed}"),
+        };
+        let text = format!(
+            "{}  ·  {}  ·  {} °C  ·  {fall}  ·  {}  ·  {speed}",
+            sky.calendar(),
+            sky.season(),
+            sky.warmth(level).round() + 0.0,
+            wind_name(sky.wind()),
+        );
+        let letters = u8::try_from(text.chars().count()).unwrap_or(u8::MAX);
+        let (d, width) = (dpi(), f32::from(letters).mul_add(9.0, 28.0));
+        draw_rectangle(14.0 * d, 62.0 * d, width * d, 34.0 * d, INK);
+        label(&text, 26.0, 84.0, WHITE);
+    }
+
     fn hud(&self, world: &World, player: &Player, hover: Option<(Cell, Block)>) {
         let d = dpi();
         let bottom = screen_height() / d - 14.0;
@@ -590,6 +624,7 @@ impl View {
             41.0,
             WHITE,
         );
+        Self::weather(world, player);
         let Cell(col, row, level) = player.cell;
         let meters = f32::from(level).mul_add(AREA, world.base);
         let terrain = hover.map_or_else(String::new, |(_, block)| block.name());
@@ -623,8 +658,8 @@ impl View {
         }
         if self.help {
             let x = (screen_width() / d).mul_add(0.5, -174.0);
-            let y = (screen_height() / d).mul_add(0.5, -204.0);
-            draw_rectangle(x * d, y * d, 348.0 * d, 408.0 * d, INK);
+            let y = (screen_height() / d).mul_add(0.5, -220.0);
+            draw_rectangle(x * d, y * d, 348.0 * d, 440.0 * d, INK);
             let mut line = y + 32.0;
             for text in [
                 "CONTROLS    ·    H to close",
@@ -637,6 +672,7 @@ impl View {
                 "Tab    Map of the area",
                 "Space    Recenter     0    Reset zoom",
                 "G    Grid     Esc    Stop",
+                "T    Time faster, then back to normal",
                 "P    Planet, to choose another area",
                 "N    New planet",
             ] {
@@ -655,7 +691,134 @@ fn level_name(level: i16) -> String {
     }
 }
 
-fn tree(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color) {
+/// How the season changes what grows on a tile.
+#[derive(Clone, Copy)]
+struct Dress {
+    shade: u8,
+    /// Whether its leaves have fallen.
+    bare: bool,
+    /// How far its leaves have turned, from 0 to 1.
+    gold: f32,
+    /// Whether snow lies on it.
+    white: bool,
+    /// Whether the water is frozen.
+    ice: bool,
+}
+
+impl Dress {
+    fn of(world: &World, cell: Cell, kind: Terrain, shade: u8) -> Self {
+        let outside = world.outdoors(cell);
+        let band = world.sky.band(cell.2);
+        // Each tree has its own days.
+        let luck = f32::from(shade) / 256.0;
+        let sheds = sheds(kind) && outside;
+        Self {
+            shade,
+            bare: sheds && band.leaf < luck.mul_add(0.5, 0.2),
+            gold: if sheds {
+                (band.gold.mul_add(1.6, -(luck * 0.6))).clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            white: outside && band.snow > 6.0,
+            ice: matches!(kind, Terrain::Water | Terrain::Ford) && world.frozen(cell),
+        }
+    }
+
+    /// The color of leaves.
+    fn leaf(self, hex: u32) -> u32 {
+        let autumn = match self.shade.rem_euclid(3) {
+            0 => 0xd0_8a_2c,
+            1 => 0xc4_5a_2e,
+            _ => 0xd8_b0_3c,
+        };
+        let hex = mix(hex, autumn, self.gold * 0.8);
+        if self.white { mix(hex, SNOW, 0.5) } else { hex }
+    }
+}
+
+/// The color of a tree on the map of the area.
+pub fn crown(world: &World, cell: Cell, kind: Terrain, shade: u8, hex: u32) -> u32 {
+    let dress = Dress::of(world, cell, kind, shade);
+    if dress.bare {
+        mix(0x7a_66_4e, SNOW, if dress.white { 0.5 } else { 0.0 })
+    } else {
+        dress.leaf(hex)
+    }
+}
+
+const SNOW: u32 = 0xee_f3_f7;
+
+/// A color between two others.
+fn mix(from: u32, to: u32, share: f32) -> u32 {
+    let [_, red, green, blue] = from.to_be_bytes();
+    let [_, more_red, more_green, more_blue] = to.to_be_bytes();
+    let blend = |first: u8, second: u8| {
+        let value = (f32::from(second) - f32::from(first)).mul_add(share, f32::from(first));
+        (0..=255_u8)
+            .rev()
+            .find(|n| f32::from(*n) <= value + 0.5)
+            .unwrap_or(0)
+    };
+    u32::from_be_bytes([
+        0,
+        blend(red, more_red),
+        blend(green, more_green),
+        blend(blue, more_blue),
+    ])
+}
+
+/// The light of the hour, and the rain or the snow that falls.
+fn air(world: &World, level: i16, time: f32) {
+    let sky = &world.sky;
+    let (width, height, d) = (screen_width(), screen_height(), dpi());
+    // When the days pass too fast, the nights would only flicker.
+    if sky.speed() <= 60 {
+        let dark = (1.0 - sky.light()) * 0.45;
+        draw_rectangle(0.0, 0.0, width, height, Color::new(0.03, 0.06, 0.2, dark));
+    }
+    let fall = sky.fall(level);
+    if fall == Fall::None {
+        return;
+    }
+    let (east, _) = sky.wind();
+    let (speed, long, color) = if fall == Fall::Rain {
+        (900.0, 15.0, Color::new(0.75, 0.87, 0.95, 0.5))
+    } else {
+        (110.0, 0.0, Color::new(1.0, 1.0, 1.0, 0.85))
+    };
+    let lean = (east * 0.25).clamp(-0.8, 0.8);
+    for drop in 0..220_i16 {
+        let [across, down, fine, more] = hash(drop, 0, 91).map(f32::from);
+        let pace = fine.mul_add(0.002, 0.8);
+        let y = more
+            .mul_add(4.0, down.mul_add(256.0, time * speed * pace * d))
+            .rem_euclid(height + 40.0);
+        let sway = if fall == Fall::Snow {
+            (time + down).sin() * 12.0
+        } else {
+            0.0
+        };
+        let share = (across.mul_add(256.0, fine) / 65_536.0).mul_add(1.4, -0.2);
+        let x = share.mul_add(width, y.mul_add(lean, sway * d));
+        if fall == Fall::Rain {
+            draw_line(
+                x,
+                y,
+                (long * lean).mul_add(-d, x),
+                long.mul_add(-d, y),
+                1.3 * d,
+                color,
+            );
+        } else {
+            let size = fine.mul_add(0.008, 2.0) * d;
+            draw_rectangle(x, y, size, size, color);
+        }
+    }
+}
+
+fn tree(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32) -> Color) {
+    let shade = dress.shade;
     let (x, y) = (at.x, at.y);
     let block = |u: f32, v: f32, w: f32, h: f32, c| {
         draw_rectangle(u.mul_add(s, x), v.mul_add(s, y), w * s, h * s, color(c));
@@ -663,6 +826,22 @@ fn tree(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color
     match kind {
         Terrain::Oak => {
             block(-0.06, -0.05, 0.13, 0.36, 0x6f_50_38);
+            if dress.bare {
+                let twig = color(if dress.white { 0xb5_a9_a0 } else { 0x7d_60_48 });
+                for (left, top, right, end) in [
+                    (0.0, 0.05, -0.24, -0.34),
+                    (0.0, 0.05, 0.26, -0.3),
+                    (0.0, 0.0, 0.04, -0.52),
+                    (-0.12, -0.14, -0.3, -0.18),
+                    (0.13, -0.12, 0.14, -0.4),
+                    (0.02, -0.26, -0.12, -0.46),
+                ] {
+                    let place = |u: f32, v: f32| vec2(u.mul_add(s, x), v.mul_add(s, y));
+                    let (from, to) = (place(left, top), place(right, end));
+                    draw_line(from.x, from.y, to.x, to.y, s * 0.045, twig);
+                }
+                return;
+            }
             for (u, v, r, c) in [
                 (-0.18_f32, -0.22_f32, 0.2_f32, 0x3f_7a_3a),
                 (0.19, -0.2, 0.2, 0x35_6b_34),
@@ -670,7 +849,12 @@ fn tree(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color
                 (0.02, -0.16, 0.18, 0x49_86_3f),
             ] {
                 let r = f32::from(shade).mul_add(0.000_2, r);
-                draw_circle(u.mul_add(s, x), v.mul_add(s, y), r * s, color(c));
+                draw_circle(
+                    u.mul_add(s, x),
+                    v.mul_add(s, y),
+                    r * s,
+                    color(dress.leaf(c)),
+                );
             }
         }
         Terrain::Pine => {
@@ -683,13 +867,13 @@ fn tree(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color
                     vec2(w.mul_add(-s, x), base),
                     vec2(x, base),
                     top,
-                    color(0x43_84_56),
+                    color(dress.leaf(0x43_84_56)),
                 );
                 draw_triangle(
                     vec2(x, base),
                     vec2(w.mul_add(s, x), base),
                     top,
-                    color(0x23_5c_49),
+                    color(dress.leaf(0x23_5c_49)),
                 );
             }
         }
@@ -709,8 +893,13 @@ fn tree(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color
         }
         Terrain::Acacia => {
             block(-0.05, -0.2, 0.1, 0.5, 0x7a_5a_3c);
-            block(-0.46, -0.34, 0.92, 0.16, 0x7c_8a_3a);
-            block(-0.32, -0.46, 0.64, 0.14, 0x93_a1_45);
+            if dress.bare {
+                block(-0.4, -0.28, 0.8, 0.05, 0x8a_6c_4c);
+                block(-0.26, -0.38, 0.52, 0.04, 0x8a_6c_4c);
+                return;
+            }
+            block(-0.46, -0.34, 0.92, 0.16, dress.leaf(0x7c_8a_3a));
+            block(-0.32, -0.46, 0.64, 0.14, dress.leaf(0x93_a1_45));
         }
         Terrain::Mangrove => {
             for (u, h) in [(-0.2, 0.26), (-0.07, 0.34), (0.06, 0.34), (0.18, 0.26)] {
@@ -731,12 +920,15 @@ fn tree(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color
     }
 }
 
-fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) -> Color) {
+fn decoration(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32) -> Color) {
+    let shade = dress.shade;
     let (x, y) = (at.x, at.y);
     let block = |u: f32, v: f32, w: f32, h: f32, c| {
         draw_rectangle(u.mul_add(s, x), v.mul_add(s, y), w * s, h * s, color(c));
     };
     match kind {
+        Terrain::Water if dress.ice => {}
+        Terrain::Ground if dress.white => {}
         Terrain::Water => block(-0.18, -0.05, 0.37, 0.05, 0x77_c8_cb),
         Terrain::Ford => {
             for (u, v, w) in [
@@ -762,12 +954,22 @@ fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) ->
             block(-0.11, 0.03, 0.06, 0.13, 0x70_80_4b);
         }
         Terrain::Shrub => {
-            block(-0.24, -0.02, 0.48, 0.22, 0x6f_82_40);
-            block(-0.14, -0.12, 0.3, 0.14, 0x84_96_4c);
+            let leaf = |hex| {
+                if dress.bare {
+                    mix(dress.leaf(hex), 0x8a_72_54, 0.7)
+                } else {
+                    dress.leaf(hex)
+                }
+            };
+            block(-0.24, -0.02, 0.48, 0.22, leaf(0x6f_82_40));
+            block(-0.14, -0.12, 0.3, 0.14, leaf(0x84_96_4c));
         }
         Terrain::Berries => {
-            block(-0.28, -0.14, 0.56, 0.38, 0x2f_6b_3f);
-            block(-0.2, -0.26, 0.4, 0.2, 0x3f_84_4b);
+            block(-0.28, -0.14, 0.56, 0.38, dress.leaf(0x2f_6b_3f));
+            block(-0.2, -0.26, 0.4, 0.2, dress.leaf(0x3f_84_4b));
+            if dress.bare {
+                return;
+            }
             for (u, v) in [(-0.16, -0.12), (0.08, -0.18), (0.14, 0.04), (-0.06, 0.08)] {
                 block(u, v, 0.1, 0.1, 0xd8_3a_4e);
             }
@@ -794,7 +996,7 @@ fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) ->
         | Terrain::Acacia
         | Terrain::Cactus
         | Terrain::Mangrove => {
-            tree(kind, shade, at, s, color);
+            tree(kind, dress, at, s, color);
         }
         Terrain::Deposit(ore, grade) => nuggets(ore_color(ore), grade, at, s, color),
     }
@@ -942,8 +1144,29 @@ const fn shallow_color(region: Region) -> u32 {
     }
 }
 
-/// The color of a block seen from above.
+/// The color of a block seen from above, on the present day.
 pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
+    let white = || {
+        let [luck, ..] = hash(cell.0, cell.1, world.seed.wrapping_add(7));
+        // Snow lies in drifts of a few tiles.
+        let [drift, ..] = hash(cell.0.div_euclid(3), cell.1.div_euclid(3), world.seed);
+        let luck = f32::from(luck).mul_add(0.4, f32::from(drift) * 0.6) / 256.0;
+        world.sky.band(cell.2).white(luck) && world.outdoors(cell)
+    };
+    match block {
+        Block::Floor(Terrain::Water | Terrain::Ford) if world.frozen(cell) => {
+            let ice = pick([0xb4_d3_e0, 0xbd_da_e5, 0xab_cc_db], shade);
+            if white() { mix(ice, SNOW, 0.6) } else { ice }
+        }
+        Block::Floor(Terrain::Water | Terrain::Ford) => bare_color(world, cell, block, shade),
+        Block::Floor(_) if white() => pick([SNOW, 0xe6_ed_f3, 0xf5_f8_fa], shade),
+        Block::Ramp(_) if white() => 0xd6_d9_d8,
+        _ => bare_color(world, cell, block, shade),
+    }
+}
+
+/// The color of a block without snow nor ice.
+fn bare_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
     let pick = |colors| pick(colors, shade);
     match block {
         Block::Air => 0x14_18_1c,
@@ -976,7 +1199,12 @@ pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 
                 return FRESH;
             }
             let province = world.province(cell.0, cell.1).unwrap_or(Province::Basin);
-            region_color(region, province, shade)
+            let color = region_color(region, province, shade);
+            if region.woods() || region.open_land() || region.wetland() {
+                mix(color, 0xb4_9c_68, world.sky.band(cell.2).faded() * 0.6)
+            } else {
+                color
+            }
         }
     }
 }

@@ -4,7 +4,7 @@ use crate::{
     layers::{Scale, along},
     mapgen::{Planet, Scene, columns, hash},
     player::Player,
-    view::{FRESH, GOLD, INK, WHITE, dpi, label, region_color, surface_color},
+    view::{FRESH, GOLD, INK, WHITE, crown, dpi, label, region_color, surface_color},
     world::{Block, Cell, HIGH, LOW, Province, TOP, Terrain, World},
 };
 use macroquad::prelude::{
@@ -28,13 +28,17 @@ pub fn pixels(world: &World) -> Vec<u8> {
                 return [0; 4];
             };
             let [shade, ..] = hash(x, y, world.seed);
-            let color = Color::from_hex(match block {
+            let trees = match block {
                 Block::Floor(Terrain::Oak) => 0x4a_7a_3a,
                 Block::Floor(Terrain::Pine) => 0x2f_6a_4a,
                 Block::Floor(Terrain::Palm) => 0x1f_66_38,
                 Block::Floor(Terrain::Acacia) => 0x86_8f_3f,
                 Block::Floor(Terrain::Cactus) => 0x5d_8f_58,
                 Block::Floor(Terrain::Mangrove) => 0x2c_5c_44,
+                _ => 0,
+            };
+            let color = Color::from_hex(match block {
+                Block::Floor(kind) if kind.tree() => crown(world, cell, kind, shade, trees),
                 Block::Floor(Terrain::Boulder) => 0x86_84_7a,
                 Block::Ramp(_)
                     if cell.2 < 0 || world.block(Cell(x, y, cell.2)) == Some(Block::Air) =>
@@ -178,8 +182,12 @@ impl Overview {
         let place = [tile, region, district].map(|(x, y)| format!("{x},{y}"));
         label(&format!("Area {}", place.join(",")), 16.0, 31.0, GOLD);
         label(
-            "Circle: you  ·  Square: start  ·  1 km across  ·  Tab to close",
-            380.0,
+            &format!(
+                "{}  ·  {}  ·  1 km across  ·  T Faster  ·  Tab Close",
+                world.sky.calendar(),
+                world.sky.season(),
+            ),
+            330.0,
             31.0,
             WHITE,
         );

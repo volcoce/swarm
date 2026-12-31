@@ -78,6 +78,16 @@ impl Player {
         held: Option<Direction>,
         pressed: Option<Direction>,
     ) {
+        // The ice may melt under the feet, or on the way.
+        if !world.open(self.cell) {
+            self.stop();
+            self.path.clear();
+            self.progress = 0.0;
+            self.cell = world.ashore(self.cell);
+        } else if self.path.front().is_some_and(|next| !world.open(*next)) {
+            self.path.clear();
+            self.progress = 0.0;
+        }
         if let Some(dir) = pressed {
             self.stop();
             self.queued = Some(dir);

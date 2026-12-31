@@ -78,7 +78,7 @@ const WESTERLY: [(f32, f32); 6] = [
 const GROUND: f32 = 0.02;
 const WATER: f32 = 0.05;
 /// Degrees lost with each level of height.
-const LAPSE: f32 = 2.7;
+pub const LAPSE: f32 = 2.7;
 /// Temperature below which bare rock keeps its snow.
 const FROST: f32 = -8.5;
 /// Temperature above which the sea is tropical.

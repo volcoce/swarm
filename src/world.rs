@@ -4,6 +4,7 @@ pub use crate::region::Region;
 use crate::{
     mapgen::{Place, Planet, Scene},
     region::Zone,
+    sky::{Site, Sky},
 };
 use std::{
     cmp::Reverse,
@@ -381,6 +382,8 @@ pub struct World {
     pub base: f32,
     /// Where the player begins.
     pub start: Cell,
+    /// The date and the weather.
+    pub sky: Sky,
     chunks: Vec<Chunk>,
 }
 
@@ -391,6 +394,8 @@ impl World {
         world.planet = planet.seed;
         world.place = scene.place;
         crate::mapgen::fill(&mut world, planet, scene);
+        let Cell(x, y, level) = world.start;
+        world.sky = Sky::over(Site::of(planet, scene, (x, y), level));
         world
     }
 
@@ -401,6 +406,7 @@ impl World {
             place: Place::default(),
             base: 0.0,
             start: Cell::default(),
+            sky: Sky::over(Site::default()),
             chunks: vec![Chunk::new(); CHUNKS],
         }
     }
@@ -500,7 +506,35 @@ impl World {
     }
 
     pub fn open(&self, cell: Cell) -> bool {
-        self.block(cell).is_some_and(Block::open)
+        match self.block(cell) {
+            Some(Block::Floor(Terrain::Water)) => self.frozen(cell),
+            block => block.is_some_and(Block::open),
+        }
+    }
+
+    /// Whether the water of a cell is hard enough to walk on.
+    pub fn frozen(&self, cell: Cell) -> bool {
+        let salty = self.region(cell.0, cell.1).is_some_and(Region::ocean);
+        self.sky.frozen(cell.2, salty)
+    }
+
+    /// The closest ground for somebody whose ice has melted.
+    pub fn ashore(&self, cell: Cell) -> Cell {
+        let mut seen = HashSet::from([cell]);
+        let mut frontier = VecDeque::from([cell]);
+        while let Some(next) = frontier.pop_front() {
+            if self.open(next) {
+                return next;
+            }
+            for way in SIDES {
+                let other = next.offset(way, 0);
+                let near = matches!(self.block(other), Some(block) if block.open() || block == Block::Floor(Terrain::Water));
+                if near && seen.insert(other) {
+                    frontier.push_back(other);
+                }
+            }
+        }
+        cell
     }
 
     /// The first thing met when looking straight down a column from a level.

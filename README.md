@@ -19,7 +19,7 @@ The planet is a map of 512 × 512 tiles of about 80 km, as wide as the Earth. Ea
 - **Climates:** each place gets one of the 30 climates of Köppen, from the temperature and the rain of its summer and its winter.
 - **Biomes:** they are those of [Dwarf Fortress](https://dwarffortresswiki.org/index.php/Biome), without its good, evil and savage surroundings. The climate comes first, and height, drainage and salt choose among the biomes that it allows. The limits are those of Dwarf Fortress on its own scales of rain, drainage and temperature. The way from millimeters and degrees to these scales is ours, so that its deserts and grasslands end where those of Köppen do. A glacier also needs a summer that cannot melt it. Mountains under snow and beaches are added.
 
-Simplified: there are two seasons and no months in between, the pressure of the air is a formula and not a full simulation of the atmosphere, the currents have one depth and do not change with the seasons, and the storms on the maps of the wind are drawn from noise and do not move the rain. The map is flat, so land near the poles looks as wide as at the equator. The seasons do not pass in the game yet. Ideas such as evaporation and dry air on the way down come from reading [Azgaar's Fantasy Map Generator](https://github.com/Azgaar/Fantasy-Map-Generator) (MIT license), and the exact limits of the biomes from reading [DFHack](https://github.com/DFHack/dfhack) (Zlib license). None of their code is used.
+Simplified: there are two seasons and no months in between, the pressure of the air is a formula and not a full simulation of the atmosphere, the currents have one depth and do not change with the seasons, and the storms on the maps of the wind are drawn from noise and do not move the rain. The map is flat, so land near the poles looks as wide as at the equator. Ideas such as evaporation and dry air on the way down come from reading [Azgaar's Fantasy Map Generator](https://github.com/Azgaar/Fantasy-Map-Generator) (MIT license), and the exact limits of the biomes from reading [DFHack](https://github.com/DFHack/dfhack) (Zlib license). None of their code is used.
 
 ## Earth
 
@@ -59,6 +59,21 @@ The player goes closer in three steps, and each map is drawn from the one before
 
 The generator is in `src/mapgen`. The map is stored in pieces of 32 × 32 columns and slices of 8 levels, and a slice that is all rock or all air takes no room. The amounts are first guesses to adjust by playing.
 
+## Seasons
+
+The time passes while the player walks. A day takes 20 minutes, a month 8 days and a year 96 days, and a game starts on the first morning of spring, in March north of the equator and in September south of it. `T` makes the time pass 60, 240 and then 960 times faster. The last one shows a whole year in two minutes. On the map of the area (`Tab`), the seasons then pass over the whole kilometer.
+
+Everything follows from the summer and the winter that the planet computed for the place:
+
+- **Temperature:** it swings between the winter and the summer of the place, with milder and colder spells of a few days, and between the day and the night. High ground is colder, by 2.7 degrees for each 490 m.
+- **Rain and snow:** the rain of a year is the one of the climate. The wet season has more wet days, and water falls as snow below 1 degree. The wind turns from the one of July to the one of January.
+- **Snow:** it piles up on the ground in patches and then everywhere, and melts by a few millimeters for each warm day.
+- **Ice:** it thickens on still and running water when it freezes for long. From 8 cm it carries the player, who goes back to the shore when it melts. The sea needs a harder cold.
+- **Plants:** grass turns green with warmth and rain. Oaks lose their leaves in autumn, after these turn yellow and red. In the tropics leaves fall in the dry season. Pines and palms stay green.
+- **Light:** the days are long in summer and short in winter, and more so toward the poles. Nights are only a little darker for now, and are not drawn when the time runs faster than 60 times.
+
+Below the equator the seasons are the other way around. Where no month is cold, the screen names a dry and a rainy season instead. The length of the year and of the day, and the speeds of snow, ice and leaves, are first guesses to adjust by playing. Rivers do not flood or dry up, there are no storms, and cold does not hurt the player yet.
+
 ## Levels
 
 There are 400 levels of 2 m: 64 below the lowest ground of the area and 335 above it. This holds the steepest square kilometers of the Himalayas, which climb by 600 m. Most areas climb by 20 to 150 m, and use 10 to 75 of these levels. `BOTTOM` and `TOP` in `src/world.rs` set these limits, and relief, caves and ores follow them. An area takes about 2 s to create and 90 MB of memory.
@@ -92,6 +107,7 @@ On the planet, click or use the arrow keys to move the frame, then press Enter o
 | Tab | Show or hide the map of the area |
 | V | On the planet, show another map |
 | P | Show the planet, to choose another area. This starts over there. Esc returns to the game. |
+| T | Make the time pass faster, then at its normal pace again |
 | N | Create the next planet |
 | E | On the planet, open the real Earth |
 

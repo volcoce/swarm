@@ -3,6 +3,7 @@ use crate::{
     direction,
     mapgen::{AREA, Climate, Dry, INNER, LIMIT, Planet, Scene, Summer, Tile, Year, columns},
     player::Player,
+    sky::{Fall, Site, Sky},
     view::{cell_at, veil},
     world::{
         BOTTOM, Block, Cell, Grade, HIGH, LOW, Ore, Province, Region, Rock, SIDES, TOP, Terrain,
@@ -1238,4 +1239,163 @@ fn the_real_earth_gets_its_own_climates() {
         let found = share(across, along, fits);
         assert!(found >= least, "{name}: {found}");
     }
+}
+
+/// A sky with a year of its own, over level ground.
+fn sky(warmth: f32, season: f32, (summer, winter): (f32, f32), south: bool) -> Sky {
+    Sky::over(Site {
+        year: Year {
+            warmth,
+            season,
+            summer,
+            winter,
+        },
+        south,
+        north: if south { -0.7 } else { 0.7 },
+        ..Site::default()
+    })
+}
+
+/// What a year looks like on the first morning of each month.
+fn months<T>(sky: &mut Sky, look: impl Fn(&Sky) -> T) -> Vec<(String, T)> {
+    (0..12)
+        .map(|_| {
+            let seen = (sky.calendar(), look(sky));
+            for _ in 0..192 {
+                sky.tick(50.0);
+            }
+            seen
+        })
+        .collect()
+}
+
+#[test]
+fn winter_brings_snow_and_ice_and_summer_takes_them_away() {
+    for south in [false, true] {
+        let mut sky = sky(3.0, 14.0, (70.0, 50.0), south);
+        let year = months(&mut sky, |s| {
+            (s.band(0), s.warmth(0), s.season(), s.frozen(0, false))
+        });
+        for (date, (band, warmth, season, frozen)) in year {
+            let deep = date.contains(if south { "July" } else { "January" });
+            let high = date.contains(if south { "January" } else { "July" });
+            if deep {
+                assert!(
+                    band.snow > 10.0 && frozen && warmth < 0.0,
+                    "{date} {band:?}"
+                );
+                assert_eq!(season, "Winter");
+                assert!(band.leaf < 0.1 && band.green < 0.2, "{date} {band:?}");
+            }
+            if high {
+                assert!(
+                    band.snow <= 0.0 && !frozen && warmth > 5.0,
+                    "{date} {band:?}"
+                );
+                assert_eq!(season, "Summer");
+                assert!(band.leaf > 0.8 && band.green > 0.6, "{date} {band:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn leaves_turn_before_they_fall() {
+    let mut sky = sky(9.0, 10.0, (80.0, 80.0), false);
+    let mut gold = 0.0_f32;
+    for (date, band) in months(&mut sky, |s| s.band(0)) {
+        if date.contains("November") {
+            gold = band.gold;
+        }
+        if date.contains("June") {
+            assert!(band.gold < 0.05 && band.leaf > 0.8, "{band:?}");
+        }
+    }
+    assert!(gold > 0.2, "{gold}");
+}
+
+#[test]
+fn hot_places_have_a_dry_and_a_rainy_season_and_no_snow() {
+    let mut sky = sky(27.0, 2.0, (260.0, 4.0), false);
+    let (mut wet, mut dry) = (0_u32, 0_u32);
+    for _ in 0..2_304 {
+        sky.tick(50.0);
+        assert_ne!(sky.fall(0), Fall::Snow);
+        let count = if sky.season() == "Rainy season" {
+            &mut wet
+        } else {
+            &mut dry
+        };
+        *count = count.saturating_add(u32::from(sky.fall(0) == Fall::Rain));
+    }
+    assert!(wet > dry.saturating_mul(2), "{wet} {dry}");
+}
+
+/// The rain of a year in the game is the one that the planet computed.
+#[test]
+fn a_year_brings_the_rain_of_the_climate() {
+    let mut sky = sky(15.0, 8.0, (110.0, 50.0), false);
+    let mut sum = 0.0_f32;
+    for _ in 0..23_040 {
+        sky.tick(50.0);
+        sum += sky.shower();
+    }
+    let year = sum / 10.0;
+    assert!((year - 960.0).abs() < 110.0, "{year}");
+}
+
+#[test]
+fn high_ground_is_colder_and_keeps_its_snow_longer() {
+    let sky = sky(4.0, 12.0, (80.0, 80.0), false);
+    assert!(sky.warmth(0) > sky.warmth(250) + 2.0);
+    assert!(sky.band(250).snow > sky.band(0).snow);
+}
+
+#[test]
+fn days_are_long_in_summer_and_the_night_is_dark() {
+    let mut sky = sky(3.0, 14.0, (70.0, 50.0), false);
+    let mut light = |month: &str| {
+        while !sky.calendar().contains(month) {
+            sky.tick(50.0);
+        }
+        let mut sum = 0.0_f32;
+        for _ in 0..24 {
+            sum += sky.light();
+            sky.tick(50.0);
+        }
+        sum
+    };
+    let (june, december) = (light("June"), light("December"));
+    assert!(june > december + 4.0, "{june} {december}");
+    assert!(december < 14.0 && june < 23.0);
+}
+
+#[test]
+fn the_time_key_goes_around() {
+    let mut sky = Sky::over(Site::default());
+    let first = sky.speed();
+    sky.hurry();
+    assert!(sky.speed() > first);
+    for _ in 0..3 {
+        sky.hurry();
+    }
+    assert_eq!(sky.speed(), first);
+}
+
+#[test]
+fn ice_carries_the_player_until_it_melts() {
+    let mut world = sample();
+    for x in 3..=9 {
+        for y in -3..=3 {
+            world.set(Cell(x, y, 0), Block::Floor(Terrain::Water));
+        }
+    }
+    let lake = Cell(6, 0, 0);
+    assert!(!world.open(lake));
+    world.sky = sky(-20.0, 5.0, (40.0, 40.0), false);
+    assert!(world.open(lake) && world.path(HOME, lake).is_some());
+    let mut player = Player::at(lake);
+    world.sky = Sky::over(Site::default());
+    player.tick(&world, 0.1, None, None);
+    assert!(world.open(player.cell) && player.cell != lake);
 }

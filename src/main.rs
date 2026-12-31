@@ -5,6 +5,7 @@ mod overview;
 mod picker;
 mod player;
 mod region;
+mod sky;
 mod view;
 mod world;
 
@@ -129,6 +130,9 @@ impl Game {
                 None
             };
         }
+        if is_key_pressed(KeyCode::T) {
+            world.sky.hurry();
+        }
         if is_key_pressed(KeyCode::Space) {
             view.follow = true;
         }
@@ -170,8 +174,17 @@ impl Game {
             if held.is_some() || pressed.is_some() {
                 view.follow = true;
             }
+            world.sky.tick(dt);
             player.tick(world, dt, held, pressed);
             view.track(world, player, dt);
+        }
+        // When the time is sped up, the seasons also pass on the map, one day after the other.
+        if view.overview.is_some() && world.sky.speed() > 1 {
+            let day = world.sky.day();
+            world.sky.tick(dt);
+            if world.sky.day() != day {
+                view.overview = Some(Overview::of(world));
+            }
         }
         view.draw(world, player, mouse);
     }
