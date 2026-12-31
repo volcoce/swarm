@@ -9,7 +9,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 18
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Install pinned Rust toolchain
@@ -27,12 +27,11 @@ jobs:
         run: cargo test --workspace --locked
       - name: Build and verify application
         run: bash build-mac.command
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
-          name: Swarm-Apple-Silicon
           path: dist/Swarm-macOS-arm64.zip
           if-no-files-found: error
-          compression-level: 0
+          archive: false
       - name: Open a native window and render a frame
         timeout-minutes: 2
         run: '"$SWARM_APP/Contents/MacOS/Swarm" --smoke-test'

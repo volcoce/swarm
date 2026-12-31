@@ -20,7 +20,7 @@ mkdir -p "$app/Contents/MacOS"
 cp macos/Info.plist "$app/Contents/Info.plist"
 plutil -lint "$app/Contents/Info.plist"
 install -m 755 target/aarch64-apple-darwin/release/swarm "$app/Contents/MacOS/Swarm"
-lipo -verify_arch arm64 "$app/Contents/MacOS/Swarm"
+lipo "$app/Contents/MacOS/Swarm" -verify_arch arm64
 codesign --force --sign - "$app"
 codesign --verify --strict --verbose "$app"
 ditto -c -k --keepParent "$app" "$stage/Swarm-macOS-arm64.zip"
