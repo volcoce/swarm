@@ -164,6 +164,7 @@ impl Air {
         });
         // The winds make the currents, and the warm and cold water then changes the winds.
         let blow = |heat: &Coarse<f32>, storms: bool| {
+            let cold = Coarse::from_fn(|x, y| -heat.get(x, y));
             both(|sun| {
                 // The seasons are opposite on both sides of the equator.
                 let side = |y: i16| if air::north(y) < 0.0 { sun } else { -sun };
@@ -178,7 +179,7 @@ impl Air {
                     height: &relief,
                     warmth: &warmth,
                     open: &open,
-                    sea: heat,
+                    sea: &cold,
                     seed,
                 };
                 season.wind(storms)

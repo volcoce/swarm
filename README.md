@@ -11,10 +11,10 @@ A seed from 0 to 65535 decides everything. The same seed gives the same planet, 
 The planet is a map of 512 × 512 tiles. One of its tiles stands for 32 × 32 columns of an area, so an area covers 16 × 16 tiles. Each step follows from the ones before it:
 
 - **Plates:** twelve plates carry the continents and the sea bed for three ages, and each age breaks the crust along other lines. Sea bed is born where plates part, sinks deeper as it ages, and dives under its neighbor where they meet, which raises coastal ranges and arcs of volcanoes. Continents that collide slow each other down and fold into high ranges. Ranges of the first ages end up far from any border, worn down to round hills. Hot spots stay in place and leave rows of islands behind them. The largest continent is beginning to break along a sunken valley. Planets that lack one of these are drawn again. The sea surrounds the map.
-- **Winds:** they are computed for July and for January from the pressure of the air, which sinks around 30 degrees and rises near the equator and around 60. The belts follow the sun, and go further over a wide and high continent. Land is hotter than the sea in summer and colder in winter, which bends the winds and makes monsoons. The rotation of the planet turns them aside, and the air goes around mountains. The map shows one day of each season, with its storms.
+- **Winds:** they are computed for July and for January from the pressure of the air, which sinks around 30 degrees and rises near the equator and around 60. The belts move toward the air that holds the most heat and moisture, which lies far inland in summer over a wide continent. Land is hotter than the sea in summer and colder in winter, and rain heats the air above it. The air answers to this heat over thousands of kilometers, which bends the winds and makes monsoons, and rain and winds are computed three times in turn. The rotation of the planet turns them aside, and the air goes around mountains. The map shows one day of each season, with its storms.
 - **Currents:** the winds push the water, and the equation of its vorticity is followed step by step on a grid of 256 × 256. Wide circles form in each ocean, with narrow and fast currents along its western side that bend and shed eddies. The water carries its heat along, so currents warm or cool the coasts, and cold water rises where the wind pushes the surface away from the land.
 - **Temperature:** it follows the latitude, the height, the currents and the way the air has come. West coasts have mild winters and the east of a continent has harsh ones.
-- **Rain:** the air takes up water over the sea, more over warm water, and carries it with the winds of each season. It falls where the air rises, meets cold air or climbs a mountain, and the far side stays dry. High pressure and cold water hold it back.
+- **Rain:** the air takes up water over the sea, more over warm water, and carries it with the winds of each season. It falls where the air rises, meets cold air or climbs a mountain, and air that comes down on the far side stays dry for a while. High pressure, cold water and air that flows toward the equator hold it back.
 - **Water:** rivers rise on high ground, wear the land down several times and run downhill to the sea, through lakes. Part of the rain dries up first, most of all in hot and dry land.
 - **Climates:** each place gets one of the 30 climates of Köppen, from the temperature and the rain of its summer and its winter.
 - **Biomes:** they are those of [Dwarf Fortress](https://dwarffortresswiki.org/index.php/Biome), without its good, evil and savage surroundings. The climate comes first, and height, drainage and salt choose among the biomes that it allows. The limits are those of Dwarf Fortress on its own scales of rain, drainage and temperature. The way from millimeters and degrees to these scales is ours, so that its deserts and grasslands end where those of Köppen do. A glacier also needs a summer that cannot melt it. Mountains under snow and beaches are added.
@@ -23,19 +23,19 @@ Simplified: there are two seasons and no months in between, the pressure of the 
 
 ## Earth
 
-`E` on the planet, or `cargo run --release --locked -- --earth`, opens the real Earth. Only its relief, its sea bed and its plates are given. Winds, currents, temperature, rain, climates, rivers and biomes come from the same rules as everywhere else, with no special case. The constants of these rules were adjusted on it, so the results below show how well the rules can fit, not how they would do on another real planet.
+`E` on the planet, or `cargo run --release --locked -- --earth`, opens the real Earth. Only its relief, its sea bed and its plates are given. Winds, currents, temperature, rain, climates, rivers and biomes come from the same rules as everywhere else, with no special case. The constants of these rules were adjusted on it, so the results below show how well the rules can fit. To test the rules on ground that they had not seen, the constants were also adjusted from a random start on Europe, Africa, Asia and Oceania alone. They reached 80 % there, and then 72 % on the two Americas (61 % before). That is the better guess for another planet. With two seasons only, the real temperature and rain would themselves give 92 %.
 
 | Compared with measurements | Result |
 | --- | --- |
-| Main group of Köppen, without Antarctica | right on 73 % of the land |
-| Exact climate among 30, without Antarctica | right on 44 % of the land |
-| Temperature of the year | 2.4 °C off on average |
-| Rain of the year | 847 mm on average for 795 mm measured, 471 mm off in a given place |
-| Wind over the sea, where it blows over 3 m/s | within 45 degrees on 79 % of the sea in July and 82 % in January |
-| Strong currents away from the equator | within 45 degrees on 77 % of their surface |
+| Main group of Köppen, without Antarctica | right on 77 % of the land |
+| Exact climate among 30, without Antarctica | right on 47 % of the land |
+| Temperature of the year | 2.3 °C off on average |
+| Rain of the year | 855 mm on average for 795 mm measured, 427 mm off in a given place |
+| Wind over the sea, where it blows over 3 m/s | within 45 degrees on 83 % of the sea in July and in January |
+| Strong currents away from the equator | within 45 degrees on 74 % of their surface |
 | Family of biomes | right on 49 % of the land |
 
-Known faults: northern India and Cuba are too dry, northern China and Somalia too wet, Patagonia and the Namib not dry enough, winters too dry in eastern North America and southern China, and the sea off Peru, California and Namibia is not cold enough. Great rivers often take another way than the real ones, because one tile is up to 78 km wide. Rock is guessed from the relief. The movement of plates cannot be tested from the Earth of today. Instead, four planets of our own were compared with it: they have about the same share of land and of high ground, but no plateau as high as Tibet.
+Known faults: Somalia, northern China and Patagonia are too wet, the summer rain of India stops too far south, summers are too wet and winters too dry in eastern North America and southern China, the Mediterranean lacks its dry summer, and the sea off Peru, California and Namibia is not cold enough. Great rivers often take another way than the real ones, because one tile is up to 78 km wide. Rock is guessed from the relief. The movement of plates cannot be tested from the Earth of today. Instead, four planets of our own were compared with it: they have about the same share of land and of high ground, but no plateau as high as Tibet.
 
 The relief in `src/mapgen/earth.png` is a mean of ETOPO1 (NOAA, public domain), and its plates come from PB2002 (Bird, 2003). The measurements are not in the repository: temperature and rain from CRU CL 2.0 (New et al., 2002), climates from Beck et al. (2023, CC BY 4.0), winds from QuikSCAT, sea temperature from ERSST v5, currents from OSCAR, rivers from Natural Earth, and biomes from Ecoregions 2017 (Resolve, CC BY 4.0).
 

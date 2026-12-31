@@ -20,7 +20,7 @@ const LEAK: f32 = 0.014;
 const ROUGH: f32 = 0.015;
 const VISCOUS: f32 = 0.1;
 /// How strongly the wind turns the water.
-const PUSH: f32 = 0.07;
+const PUSH: f32 = 0.0793;
 const STRONGEST: f32 = 0.004;
 /// One over the square of the distance over which the surface of the sea adjusts, in cells.
 const STRETCH: f32 = 0.03;
@@ -30,7 +30,7 @@ const HASTE: f32 = 1.7;
 /// Share of its heat that the water gives back in a step.
 const LOSS: f32 = 0.003;
 /// Degrees that water rising from the deep takes along a coast.
-const UPWELLING: f32 = 5.0;
+const UPWELLING: f32 = 5.5;
 
 pub struct Currents {
     /// The water as it moves on one day, east and south, and the degrees that it brings or takes.

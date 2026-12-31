@@ -10,7 +10,7 @@ pub fn layer(province: Province, cell: Cell, ground: i16, seed: u16) -> Rock {
     let depth = f32::from(ground).mul_add(0.3, wave * 1.2) - f32::from(cell.2);
     let stack: &[(f32, Rock)] = match province {
         Province::Basin => &[(1.4, Rock::Sandstone), (6.0, Rock::Limestone)],
-        Province::Belt => &[(2.6, Rock::Slate), (6.2, Rock::Gneiss)],
+        Province::Belt => &[(2.6, Rock::Slate), (5.9, Rock::Gneiss)],
         Province::Lava => &[(2.8, Rock::Basalt), (5.6, Rock::Sandstone)],
         Province::Shield => &[],
     };
