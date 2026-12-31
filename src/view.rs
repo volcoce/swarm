@@ -1,21 +1,22 @@
 //! Draws the map from above at a slight tilt: one level up shifts a tile up the screen.
 
-use crate::region::{Region, Salt, Water, Zone};
-use crate::sky::{Fall, sheds, wind_name};
 use crate::{
+    foliage,
+    ground::{FRESH, SNOW, ground_color, mix, pick, shallow_color},
     mapgen::{AREA, hash},
     overview::Overview,
+    plants::{Look, Plant},
     player::Player,
+    sky::{Fall, wind_name},
     world::{
-        BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Province, Rock, TOP, Terrain, World,
+        BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Province, Region, Rock, TOP,
+        Terrain, World,
     },
 };
 use macroquad::prelude::{
     Color, Vec2, clear_background, draw_circle, draw_hexagon, draw_line, draw_rectangle, draw_text,
     draw_triangle, screen_height, screen_width, vec2,
 };
-/// The color of rivers and lakes.
-pub const FRESH: u32 = 0x39_9e_ad;
 pub const INK: Color = Color::from_hex(0x19_2d_31);
 pub const GOLD: Color = Color::from_hex(0xff_da_79);
 pub const WHITE: Color = Color::from_hex(0xff_fc_e5);
@@ -93,7 +94,7 @@ pub fn veil(cell: Cell, block: Block, (x, y, height): (f32, f32, f32)) -> f32 {
         return 1.0;
     }
     let tree = if matches!(block, Block::Floor(kind) if kind.tree()) {
-        0.3
+        1.1
     } else {
         0.0
     };
@@ -475,7 +476,7 @@ impl View {
                 .filter(|(cell, block)| {
                     // High ground reaches the screen from far away, and so does the foot of a cliff.
                     let at = |z: i16| f32::from(z).mul_add(-LIFT, f32::from(y)) - self.center.1;
-                    let reach = half_height / scale + 1.5;
+                    let reach = half_height / scale + 2.5;
                     at(roof(*cell, *block)) < reach && at(foot(world, *cell, ceiling)) > -reach
                 })
                 .map(|(cell, block)| {
@@ -627,7 +628,15 @@ impl View {
         Self::weather(world, player);
         let Cell(col, row, level) = player.cell;
         let meters = f32::from(level).mul_add(AREA, world.base);
-        let terrain = hover.map_or_else(String::new, |(_, block)| block.name());
+        let terrain = hover.map_or_else(String::new, |(cell, block)| {
+            let state = if let Block::Floor(Terrain::Plant(plant)) = block {
+                let [shade, ..] = hash(cell.0, cell.1, world.seed);
+                look_of(world, cell, plant, shade).words()
+            } else {
+                ""
+            };
+            format!("{}{state}", block.name())
+        });
         let region = if world.outdoors(player.cell) {
             world.region(col, row).map_or("", Region::name)
         } else {
@@ -691,81 +700,37 @@ fn level_name(level: i16) -> String {
     }
 }
 
-/// How the season changes what grows on a tile.
+/// What the season does to a tile.
 #[derive(Clone, Copy)]
 struct Dress {
     shade: u8,
-    /// Whether its leaves have fallen.
-    bare: bool,
-    /// How far its leaves have turned, from 0 to 1.
-    gold: f32,
+    /// How the plant of the tile looks.
+    look: Option<(Plant, Look)>,
     /// Whether snow lies on it.
     white: bool,
     /// Whether the water is frozen.
     ice: bool,
 }
 
+/// How a plant looks on the present day.
+pub fn look_of(world: &World, cell: Cell, plant: Plant, shade: u8) -> Look {
+    let date = world.sky.date() + if world.sky.south() { 0.5 } else { 0.0 };
+    let luck = f32::from(shade) / 256.0;
+    plant.look(&world.sky.band(cell.2), date, luck)
+}
+
 impl Dress {
     fn of(world: &World, cell: Cell, kind: Terrain, shade: u8) -> Self {
-        let outside = world.outdoors(cell);
-        let band = world.sky.band(cell.2);
-        // Each tree has its own days.
-        let luck = f32::from(shade) / 256.0;
-        let sheds = sheds(kind) && outside;
         Self {
             shade,
-            bare: sheds && band.leaf < luck.mul_add(0.5, 0.2),
-            gold: if sheds {
-                (band.gold.mul_add(1.6, -(luck * 0.6))).clamp(0.0, 1.0)
-            } else {
-                0.0
+            look: match kind {
+                Terrain::Plant(plant) => Some((plant, look_of(world, cell, plant, shade))),
+                _ => None,
             },
-            white: outside && band.snow > 6.0,
+            white: world.sky.band(cell.2).snow > 6.0 && world.outdoors(cell),
             ice: matches!(kind, Terrain::Water | Terrain::Ford) && world.frozen(cell),
         }
     }
-
-    /// The color of leaves.
-    fn leaf(self, hex: u32) -> u32 {
-        let autumn = match self.shade.rem_euclid(3) {
-            0 => 0xd0_8a_2c,
-            1 => 0xc4_5a_2e,
-            _ => 0xd8_b0_3c,
-        };
-        let hex = mix(hex, autumn, self.gold * 0.8);
-        if self.white { mix(hex, SNOW, 0.5) } else { hex }
-    }
-}
-
-/// The color of a tree on the map of the area.
-pub fn crown(world: &World, cell: Cell, kind: Terrain, shade: u8, hex: u32) -> u32 {
-    let dress = Dress::of(world, cell, kind, shade);
-    if dress.bare {
-        mix(0x7a_66_4e, SNOW, if dress.white { 0.5 } else { 0.0 })
-    } else {
-        dress.leaf(hex)
-    }
-}
-
-const SNOW: u32 = 0xee_f3_f7;
-
-/// A color between two others.
-fn mix(from: u32, to: u32, share: f32) -> u32 {
-    let [_, red, green, blue] = from.to_be_bytes();
-    let [_, more_red, more_green, more_blue] = to.to_be_bytes();
-    let blend = |first: u8, second: u8| {
-        let value = (f32::from(second) - f32::from(first)).mul_add(share, f32::from(first));
-        (0..=255_u8)
-            .rev()
-            .find(|n| f32::from(*n) <= value + 0.5)
-            .unwrap_or(0)
-    };
-    u32::from_be_bytes([
-        0,
-        blend(red, more_red),
-        blend(green, more_green),
-        blend(blue, more_blue),
-    ])
 }
 
 /// The light of the hour, and the rain or the snow that falls.
@@ -817,109 +782,6 @@ fn air(world: &World, level: i16, time: f32) {
     }
 }
 
-fn tree(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32) -> Color) {
-    let shade = dress.shade;
-    let (x, y) = (at.x, at.y);
-    let block = |u: f32, v: f32, w: f32, h: f32, c| {
-        draw_rectangle(u.mul_add(s, x), v.mul_add(s, y), w * s, h * s, color(c));
-    };
-    match kind {
-        Terrain::Oak => {
-            block(-0.06, -0.05, 0.13, 0.36, 0x6f_50_38);
-            if dress.bare {
-                let twig = color(if dress.white { 0xb5_a9_a0 } else { 0x7d_60_48 });
-                for (left, top, right, end) in [
-                    (0.0, 0.05, -0.24, -0.34),
-                    (0.0, 0.05, 0.26, -0.3),
-                    (0.0, 0.0, 0.04, -0.52),
-                    (-0.12, -0.14, -0.3, -0.18),
-                    (0.13, -0.12, 0.14, -0.4),
-                    (0.02, -0.26, -0.12, -0.46),
-                ] {
-                    let place = |u: f32, v: f32| vec2(u.mul_add(s, x), v.mul_add(s, y));
-                    let (from, to) = (place(left, top), place(right, end));
-                    draw_line(from.x, from.y, to.x, to.y, s * 0.045, twig);
-                }
-                return;
-            }
-            for (u, v, r, c) in [
-                (-0.18_f32, -0.22_f32, 0.2_f32, 0x3f_7a_3a),
-                (0.19, -0.2, 0.2, 0x35_6b_34),
-                (0.0, -0.4, 0.23, 0x57_94_45),
-                (0.02, -0.16, 0.18, 0x49_86_3f),
-            ] {
-                let r = f32::from(shade).mul_add(0.000_2, r);
-                draw_circle(
-                    u.mul_add(s, x),
-                    v.mul_add(s, y),
-                    r * s,
-                    color(dress.leaf(c)),
-                );
-            }
-        }
-        Terrain::Pine => {
-            let height = 0.7 + f32::from(shade) / 1100.0;
-            block(-0.06, 0.0, 0.13, 0.3, 0x76_51_3a);
-            for (v, w) in [(0.17_f32, 0.38_f32), (-0.04, 0.31), (-0.24, 0.22)] {
-                let base = v.mul_add(s, y);
-                let top = vec2(x, (height * s).mul_add(-0.56, base));
-                draw_triangle(
-                    vec2(w.mul_add(-s, x), base),
-                    vec2(x, base),
-                    top,
-                    color(dress.leaf(0x43_84_56)),
-                );
-                draw_triangle(
-                    vec2(x, base),
-                    vec2(w.mul_add(s, x), base),
-                    top,
-                    color(dress.leaf(0x23_5c_49)),
-                );
-            }
-        }
-        Terrain::Palm => {
-            block(-0.05, -0.34, 0.1, 0.62, 0x8d_6a_45);
-            for (u, v, w, h, c) in [
-                (-0.42, -0.42, 0.4, 0.1, 0x26_63_3a),
-                (0.02, -0.42, 0.4, 0.1, 0x1c_50_33),
-                (-0.32, -0.6, 0.3, 0.1, 0x36_7d_45),
-                (0.03, -0.6, 0.3, 0.1, 0x2a_69_3d),
-                (-0.46, -0.34, 0.1, 0.16, 0x26_63_3a),
-                (0.36, -0.34, 0.1, 0.16, 0x1c_50_33),
-                (-0.12, -0.52, 0.24, 0.14, 0x36_7d_45),
-            ] {
-                block(u, v, w, h, c);
-            }
-        }
-        Terrain::Acacia => {
-            block(-0.05, -0.2, 0.1, 0.5, 0x7a_5a_3c);
-            if dress.bare {
-                block(-0.4, -0.28, 0.8, 0.05, 0x8a_6c_4c);
-                block(-0.26, -0.38, 0.52, 0.04, 0x8a_6c_4c);
-                return;
-            }
-            block(-0.46, -0.34, 0.92, 0.16, dress.leaf(0x7c_8a_3a));
-            block(-0.32, -0.46, 0.64, 0.14, dress.leaf(0x93_a1_45));
-        }
-        Terrain::Mangrove => {
-            for (u, h) in [(-0.2, 0.26), (-0.07, 0.34), (0.06, 0.34), (0.18, 0.26)] {
-                block(u, -0.02, 0.05, h, 0x7c_5c_48);
-            }
-            block(-0.2, -0.06, 0.42, 0.07, 0x7c_5c_48);
-            block(-0.4, -0.36, 0.8, 0.3, 0x2f_66_4a);
-            block(-0.28, -0.5, 0.56, 0.2, 0x3e_7c_55);
-        }
-        Terrain::Cactus => {
-            block(-0.08, -0.4, 0.16, 0.68, 0x4c_8a_52);
-            block(-0.28, -0.2, 0.1, 0.24, 0x4c_8a_52);
-            block(-0.28, -0.02, 0.22, 0.09, 0x4c_8a_52);
-            block(0.18, -0.28, 0.1, 0.24, 0x3b_74_45);
-            block(0.06, -0.1, 0.22, 0.09, 0x3b_74_45);
-        }
-        _ => {}
-    }
-}
-
 fn decoration(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32) -> Color) {
     let shade = dress.shade;
     let (x, y) = (at.x, at.y);
@@ -953,36 +815,9 @@ fn decoration(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32)
             block(-0.21, 0.07, 0.06, 0.11, 0x70_80_4b);
             block(-0.11, 0.03, 0.06, 0.13, 0x70_80_4b);
         }
-        Terrain::Shrub => {
-            let leaf = |hex| {
-                if dress.bare {
-                    mix(dress.leaf(hex), 0x8a_72_54, 0.7)
-                } else {
-                    dress.leaf(hex)
-                }
-            };
-            block(-0.24, -0.02, 0.48, 0.22, leaf(0x6f_82_40));
-            block(-0.14, -0.12, 0.3, 0.14, leaf(0x84_96_4c));
-        }
-        Terrain::Berries => {
-            block(-0.28, -0.14, 0.56, 0.38, dress.leaf(0x2f_6b_3f));
-            block(-0.2, -0.26, 0.4, 0.2, dress.leaf(0x3f_84_4b));
-            if dress.bare {
-                return;
-            }
-            for (u, v) in [(-0.16, -0.12), (0.08, -0.18), (0.14, 0.04), (-0.06, 0.08)] {
-                block(u, v, 0.1, 0.1, 0xd8_3a_4e);
-            }
-        }
-        Terrain::Reeds => {
-            for (u, h) in [
-                (-0.26_f32, 0.42_f32),
-                (-0.1, 0.58),
-                (0.06, 0.46),
-                (0.2, 0.54),
-            ] {
-                block(u, 0.25 - h, 0.05, h, 0x9a_a3_4f);
-                block(u - 0.02, 0.2 - h, 0.09, 0.15, 0x6e_4a_2e);
+        Terrain::Plant(_) => {
+            if let Some((plant, look)) = dress.look {
+                foliage::draw(plant, &look, (shade, dress.white), at, s, &color);
             }
         }
         Terrain::Clay => {
@@ -990,14 +825,6 @@ fn decoration(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32)
             block(0.0, 0.08, 0.3, 0.12, 0x9c_5f_47);
         }
         Terrain::Boulder => nuggets(0xa2_ab_a3, Grade::Rich, at, s, color),
-        Terrain::Oak
-        | Terrain::Pine
-        | Terrain::Palm
-        | Terrain::Acacia
-        | Terrain::Cactus
-        | Terrain::Mangrove => {
-            tree(kind, dress, at, s, color);
-        }
         Terrain::Deposit(ore, grade) => nuggets(ore_color(ore), grade, at, s, color),
     }
 }
@@ -1060,90 +887,6 @@ const fn face_color(rock: Rock) -> u32 {
     }
 }
 
-const fn pick([a, b, c]: [u32; 3], shade: u8) -> u32 {
-    match shade {
-        0..85 => a,
-        85..170 => b,
-        _ => c,
-    }
-}
-
-/// The color of the ground of a region. Bare ground has the color of the rock below.
-pub const fn region_color(region: Region, province: Province, shade: u8) -> u32 {
-    let base: u32 = match region {
-        Region::Mountain => match province {
-            Province::Belt => 0x8f_9a_a3,
-            Province::Lava => 0x74_74_7a,
-            Province::Shield => 0xb9_9a_92,
-            Province::Basin => 0xc4_ac_7e,
-        },
-        Region::Snow => 0xe2_e8_ec,
-        Region::Glacier => 0xd3_e8_f2,
-        Region::Tundra => 0xa8_ab_8c,
-        Region::Taiga => 0x6d_8f_72,
-        Region::Conifers(Zone::Temperate) => 0x62_90_58,
-        Region::Conifers(Zone::Tropical) => 0x72_9a_4a,
-        Region::Broadleaf => 0x78_a5_52,
-        Region::DryBroadleaf => 0x8c_a0_48,
-        Region::MoistBroadleaf => 0x4a_8e_46,
-        Region::Grassland(Zone::Temperate) => 0xa6_c4_6c,
-        Region::Grassland(Zone::Tropical) => 0xc4_c4_66,
-        Region::Savanna(Zone::Temperate) => 0xb4_bd_6c,
-        Region::Savanna(Zone::Tropical) => 0xc8_b6_5a,
-        Region::Shrubland(Zone::Temperate) => 0x99_a8_66,
-        Region::Shrubland(Zone::Tropical) => 0xac_a4_52,
-        Region::Marsh(Zone::Temperate, Salt::Salty) => 0x8e_97_78,
-        Region::Marsh(Zone::Temperate, _) => 0x7e_90_62,
-        Region::Marsh(Zone::Tropical, Salt::Salty) => 0x88_97_66,
-        Region::Marsh(Zone::Tropical, _) => 0x76_94_4e,
-        Region::Swamp(Zone::Temperate, Salt::Salty) => 0x6c_7c_5e,
-        Region::Swamp(Zone::Temperate, _) => 0x64_76_4a,
-        Region::Swamp(Zone::Tropical, Salt::Salty) => 0x58_78_54,
-        Region::Swamp(Zone::Tropical, _) => 0x4e_74_40,
-        Region::Mangrove => 0x4a_6c_52,
-        Region::SandDesert => 0xe4_cc_8e,
-        Region::Wasteland => 0xba_a8_8e,
-        Region::Badlands => 0xc4_8a_60,
-        Region::Beach => 0xea_db_ae,
-        Region::Lake(_, Salt::Fresh) => return FRESH,
-        Region::Lake(_, Salt::Brackish) => return 0x46_98_9c,
-        Region::Lake(_, Salt::Salty) => return 0x58_9e_92,
-        Region::Ocean(Water::Arctic) => return 0x35_5f_80,
-        Region::Ocean(Water::Temperate) => return 0x25_66_92,
-        Region::Ocean(Water::Tropical) => return 0x1f_7c_a4,
-    };
-    let [_, r, g, b] = base.to_be_bytes();
-    let lighter = [
-        0,
-        r.saturating_add(7),
-        g.saturating_add(7),
-        b.saturating_add(6),
-    ];
-    let darker = [
-        0,
-        r.saturating_sub(7),
-        g.saturating_sub(7),
-        b.saturating_sub(6),
-    ];
-    pick(
-        [
-            base,
-            u32::from_be_bytes(lighter),
-            u32::from_be_bytes(darker),
-        ],
-        shade,
-    )
-}
-
-/// The sea where its bottom is close.
-const fn shallow_color(region: Region) -> u32 {
-    match region {
-        Region::Ocean(Water::Arctic) => 0x4a_78_96,
-        Region::Ocean(Water::Tropical) => 0x3f_a6_b8,
-        _ => 0x35_87_ae,
-    }
-}
-
 /// The color of a block seen from above, on the present day.
 pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
     let white = || {
@@ -1199,12 +942,7 @@ fn bare_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
                 return FRESH;
             }
             let province = world.province(cell.0, cell.1).unwrap_or(Province::Basin);
-            let color = region_color(region, province, shade);
-            if region.woods() || region.open_land() || region.wetland() {
-                mix(color, 0xb4_9c_68, world.sky.band(cell.2).faded() * 0.6)
-            } else {
-                color
-            }
+            ground_color(region, province, shade, &world.sky.band(cell.2))
         }
     }
 }

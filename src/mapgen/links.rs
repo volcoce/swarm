@@ -118,13 +118,11 @@ pub const fn back((dx, dy): Direction) -> Direction {
 }
 
 /// Ground that a ramp may replace.
-pub const fn plain(block: Option<Block>) -> bool {
-    matches!(
-        block,
-        Some(Block::Floor(
-            Terrain::Ground | Terrain::Shrub | Terrain::Reeds | Terrain::Berries
-        ))
-    )
+pub fn plain(block: Option<Block>) -> bool {
+    match block {
+        Some(Block::Floor(Terrain::Plant(plant))) => !plant.tree(),
+        block => block == Some(Block::Floor(Terrain::Ground)),
+    }
 }
 
 fn can_climb(world: &World, cell: Cell, way: Direction) -> bool {

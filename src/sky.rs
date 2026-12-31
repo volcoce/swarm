@@ -3,8 +3,8 @@
 //! the weather hour after hour, at every height.
 
 use crate::{
-    mapgen::{AREA, LAPSE, LEVEL, Planet, Scene, Year, chance, length},
-    world::{BOTTOM, Terrain},
+    mapgen::{AREA, Climate, Dry, LAPSE, LEVEL, Planet, Scene, Year, chance, length},
+    world::BOTTOM,
 };
 use std::f32::consts::TAU;
 
@@ -56,11 +56,15 @@ pub struct Band {
     /// Centimeters of ice on fresh water.
     pub ice: f32,
     /// Mean temperature of the last days.
-    mild: f32,
+    pub mild: f32,
     /// How green the grass is, from 0 to 1.
     pub green: f32,
-    /// Leaves on the trees that lose them, from 0 to 1.
+    /// Leaves on the trees that lose them in the cold, from 0 to 1.
     pub leaf: f32,
+    /// Leaves on the trees that lose them in a dry season.
+    pub sap: f32,
+    /// How new the leaves of the spring are.
+    pub fresh: f32,
     /// How yellow and red these leaves are.
     pub gold: f32,
     /// The greenest that the grass has been.
@@ -184,6 +188,11 @@ impl Sky {
             self.part = left;
             self.pass();
         }
+    }
+
+    /// Whether the place is in the southern half, where the seasons are the other way around.
+    pub const fn south(&self) -> bool {
+        self.site.south
     }
 
     /// Days since the first one.
@@ -318,11 +327,13 @@ impl Sky {
         let days = STRETCH / real(HOURS);
         // Water that the plants would drink in a month at this temperature.
         let month = self.month();
+        let top = self.site.year.warmest();
         let mut bands = std::mem::take(&mut self.bands);
         for (index, band) in bands.iter_mut().enumerate() {
             let level = i16::try_from(index).unwrap_or(0).saturating_mul(BAND);
             let warmth = self.warmth(level);
-            band.pass(warmth, water, month, cooling, days);
+            let summer = f32::from(level).mul_add(-LAPSE * AREA / LEVEL, top);
+            band.pass(warmth, (water, month), (cooling, summer), days);
         }
         self.bands = bands;
         // Salt water freezes later, and the deep gives its heat back for a long time.
@@ -346,25 +357,83 @@ impl Sky {
         level > BOTTOM && ice >= FIRM
     }
 
+    /// The mean temperature of the date, without the weather of the day.
+    fn normal(&self) -> f32 {
+        self.summer()
+            .mul_add(self.site.year.season, self.site.year.warmth)
+    }
+
+    /// The name of the season. Each climate has its own.
     pub fn season(&self) -> &'static str {
         let Site { year, .. } = self.site;
-        // In the tropics of Köppen no month is cold, and only the rain changes.
-        if year.season < 5.0 || year.warmth - year.season >= 18.0 {
-            let (low, high) = (year.summer.min(year.winter), year.summer.max(year.winter));
-            return if high < low * 1.5 {
-                "No seasons"
-            } else if self.month() > (low + high) * 0.5 {
-                "Rainy season"
-            } else {
-                "Dry season"
-            };
-        }
+        let normal = self.normal();
         let quarter = (self.date() + if self.site.south { 0.5 } else { 0.0 }).fract();
-        // From the first of March, June, September and December.
-        match quarter {
-            q if !(2.0 / 12.0..11.0 / 12.0).contains(&q) => "Winter",
-            q if q < 5.0 / 12.0 => "Spring",
-            q if q < 8.0 / 12.0 => "Summer",
+        let rising = (HOTTEST - 0.5..HOTTEST).contains(&quarter);
+        let (low, high) = (year.summer.min(year.winter), year.summer.max(year.winter));
+        match year.climate() {
+            Climate::IceCap => {
+                if self.summer() > 0.0 {
+                    "Polar summer"
+                } else {
+                    "Polar winter"
+                }
+            }
+            Climate::Tundra | Climate::Snowy(..) => self.cold_season(normal, rising),
+            // In the tropics of Köppen no month is cold, and only the rain changes.
+            _ if year.season < 5.0 || year.coldest() >= 18.0 => {
+                if high < low * 1.5 {
+                    "No seasons"
+                } else if self.month() > (low + high) * 0.5 {
+                    "Rainy season"
+                } else {
+                    "Dry season"
+                }
+            }
+            // The ground heats up until the rains of the monsoon come.
+            Climate::Mild(Dry::Winter, _) if year.warmth >= 16.0 => {
+                if self.month() > (low + high) * 0.5 {
+                    "Monsoon"
+                } else if rising && normal > year.season.mul_add(-0.3, year.warmth) {
+                    "Hot dry season"
+                } else {
+                    "Cool dry season"
+                }
+            }
+            Climate::Mild(Dry::Summer, _) => match quarter {
+                q if !(2.0 / 12.0..11.0 / 12.0).contains(&q) => "Wet winter",
+                q if q < 5.0 / 12.0 => "Spring",
+                q if q < 9.0 / 12.0 => "Dry summer",
+                _ => "First rains",
+            },
+            Climate::Desert(true) => {
+                if normal >= year.warmth {
+                    "Hot season"
+                } else {
+                    "Cool season"
+                }
+            }
+            _ if year.coldest() < 0.0 => self.cold_season(normal, rising),
+            // From the first of March, June, September and December.
+            _ => match quarter {
+                q if !(2.0 / 12.0..11.0 / 12.0).contains(&q) => "Winter",
+                q if q < 5.0 / 12.0 => "Spring",
+                q if q < 8.0 / 12.0 => "Summer",
+                _ => "Autumn",
+            },
+        }
+    }
+
+    /// Where the winter freezes, the seasons follow the temperature, and not the calendar.
+    fn cold_season(&self, normal: f32, rising: bool) -> &'static str {
+        let long = self.site.year.warmest() < 10.0;
+        let warm = if long { 4.0 } else { 11.0 };
+        match (normal, rising) {
+            (t, _) if t < 0.0 && long => "Long winter",
+            (t, _) if t < 0.0 => "Winter",
+            (t, _) if t >= warm && long => "Short summer",
+            (t, _) if t >= warm => "Summer",
+            (_, true) if long => "Thaw",
+            (_, true) => "Spring",
             _ => "Autumn",
         }
     }
@@ -385,7 +454,14 @@ impl Sky {
 }
 
 impl Band {
-    fn pass(&mut self, warmth: f32, water: f32, month: f32, cooling: bool, days: f32) {
+    /// One hour at a temperature. The height of the summer sets when the plants wake and rest.
+    fn pass(
+        &mut self,
+        warmth: f32,
+        (water, month): (f32, f32),
+        (cooling, summer): (bool, f32),
+        days: f32,
+    ) {
         // Snow melts by 4 millimeters for each degree and day.
         if warmth < 1.0 {
             self.snow += water;
@@ -396,26 +472,43 @@ impl Band {
             |from: f32, to: f32, time: f32| (to - from).mul_add((days / time).min(1.0), from);
         self.mild = follow(self.mild, warmth, 9.0);
         // Grass needs warmth and rain.
-        let warm = ((self.mild - 3.0) / 6.0).clamp(0.0, 1.0);
+        let warm = ((self.mild + 1.0) / 8.0).clamp(0.0, 1.0);
         let thirst = self.mild.max(0.0).mul_add(1.8, 8.0);
         let damp = (month / thirst).clamp(0.0, 1.0);
         self.green = follow(self.green, warm * damp, 14.0);
         self.peak = self.peak.max(self.green);
+        // Plants of the far north do with less warmth.
+        let wake = ((summer - 5.0) * 0.45).clamp(0.0, 5.0);
+        self.leaf = follow(self.leaf, ((self.mild - wake) / 5.0).clamp(0.0, 1.0), 7.0);
         // Trees drink from deeper than grass, and only shed in a real drought.
-        let leaf = ((self.mild - 5.0) / 5.0).clamp(0.0, 1.0) * (damp * 5.0).min(1.0);
-        self.leaf = follow(self.leaf, leaf, 7.0);
+        self.sap = follow(self.sap, (damp * 2.5).min(1.0), 12.0);
+        let fresh = if cooling || self.leaf < 0.15 {
+            0.0
+        } else {
+            ((17.0 - self.mild) / 7.0).clamp(0.0, 1.0)
+        };
+        self.fresh = follow(self.fresh, fresh, 6.0);
         let gold = if cooling {
-            ((13.0 - self.mild) / 5.0).clamp(0.0, 1.0)
+            (((summer - 3.0).min(13.0) - self.mild) / 5.0).clamp(0.0, 1.0)
         } else {
             0.0
         };
-        let dry = (damp.mul_add(-4.0, 1.0)).max(0.0);
-        self.gold = follow(self.gold, gold.max(dry), 7.0);
+        self.gold = follow(self.gold, gold, 7.0);
     }
 
     /// How far the grass is from its best color, from 0 to 1.
     pub fn faded(&self) -> f32 {
         1.0 - (self.green / self.peak.max(0.05)).min(1.0)
+    }
+
+    /// How much of the fading comes from the cold, and not from a drought.
+    pub fn chill(&self) -> f32 {
+        ((7.0 - self.mild) / 8.0).clamp(0.0, 1.0)
+    }
+
+    /// Whether the low plants have dried out.
+    pub fn withered(&self) -> bool {
+        self.green < self.peak * 0.45
     }
 
     /// Whether snow hides a tile. It covers the ground in patches first.
@@ -454,12 +547,4 @@ pub fn wind_name((east, south): (f32, f32)) -> &'static str {
         .find(|i| near(f32::from(*i)))
         .and_then(|i| names.get(usize::from(i)).copied())
         .unwrap_or("Wind W")
-}
-
-/// Trees that lose their leaves in the cold or in a dry season.
-pub const fn sheds(kind: Terrain) -> bool {
-    matches!(
-        kind,
-        Terrain::Oak | Terrain::Acacia | Terrain::Shrub | Terrain::Berries
-    )
 }

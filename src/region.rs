@@ -1,8 +1,6 @@
 //! The biomes. Their list is the one of Dwarf Fortress. Two more look different on the ground:
 //! mountains under snow, and beaches.
 
-use crate::world::Terrain;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Zone {
     Temperate,
@@ -96,39 +94,6 @@ impl Region {
         Self::Ocean(Water::Temperate),
         Self::Ocean(Water::Tropical),
     ];
-
-    /// The tree that is most common there.
-    pub const fn tree(self) -> Terrain {
-        match self {
-            Self::Broadleaf
-            | Self::Grassland(Temperate)
-            | Self::Savanna(Temperate)
-            | Self::Shrubland(Temperate)
-            | Self::Marsh(Temperate, _)
-            | Self::Swamp(Temperate, _) => Terrain::Oak,
-            Self::DryBroadleaf
-            | Self::Grassland(Tropical)
-            | Self::Savanna(Tropical)
-            | Self::Shrubland(Tropical)
-            | Self::Wasteland => Terrain::Acacia,
-            Self::MoistBroadleaf
-            | Self::Marsh(Tropical, _)
-            | Self::Swamp(Tropical, _)
-            | Self::Beach => Terrain::Palm,
-            Self::Mangrove => Terrain::Mangrove,
-            Self::SandDesert | Self::Badlands => Terrain::Cactus,
-            _ => Terrain::Pine,
-        }
-    }
-
-    /// The tree that grows in groups among the others.
-    pub const fn other_tree(self) -> Terrain {
-        match self {
-            Self::Broadleaf => Terrain::Pine,
-            Self::DryBroadleaf | Self::MoistBroadleaf | Self::Swamp(Tropical, _) => Terrain::Oak,
-            _ => self.tree(),
-        }
-    }
 
     pub const fn name(self) -> &'static str {
         match self {

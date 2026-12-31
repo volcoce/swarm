@@ -184,12 +184,12 @@ fn dry_and_flat(world: &World, cell: Cell, radius: i16) -> bool {
     })
 }
 
-pub fn place(world: &mut World, shore: &Grid<Shore>) {
+pub fn place(world: &mut World, shore: &Grid<Shore>, needs: [Terrain; 2]) {
     let start = world.start;
     for (x, y, _) in disk(start.0, start.1, 4) {
         cover(world, x, y, Terrain::Ground);
     }
-    essentials(world);
+    essentials(world, needs);
     clay(world, shore);
     veins(world);
     first_ores(world);
@@ -226,8 +226,8 @@ fn walk(world: &World, start: Cell, limit: u16) -> HashMap<Cell, u16> {
     steps
 }
 
-/// A grove and a few berry bushes, at a different place on every map.
-fn essentials(world: &mut World) {
+/// A grove and a few plants to eat from, at a different place on every map.
+fn essentials(world: &mut World, needs: [Terrain; 2]) {
     let seed = world.seed;
     let mut spots: Vec<_> = walk(world, world.start, *NEAR.end())
         .into_iter()
@@ -237,9 +237,7 @@ fn essentials(world: &mut World) {
         .collect();
     spots.sort_by_key(|c| (roll(c.0, c.1, 20, seed), *c));
     let mut taken: Vec<Cell> = Vec::new();
-    let region = world.region(world.start.0, world.start.1);
-    let tree = region.map_or(Terrain::Pine, Region::tree);
-    for kind in [tree, Terrain::Berries] {
+    for kind in needs {
         // Room for the whole patch first, then whatever is left.
         let spot = [(2, 7.0), (1, 5.0), (0, 3.0)]
             .into_iter()

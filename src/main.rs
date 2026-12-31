@@ -1,8 +1,12 @@
+mod flora;
 mod flow;
+mod foliage;
+mod ground;
 mod layers;
 mod mapgen;
 mod overview;
 mod picker;
+mod plants;
 mod player;
 mod region;
 mod sky;

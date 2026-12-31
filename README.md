@@ -55,9 +55,15 @@ The player goes closer in three steps, and each map is drawn from the one before
 - **Underground:** the plates decide the rock, in four kinds of large province on a base of granite: sandstone and limestone under quiet lowlands, slate and gneiss under the young ranges, basalt over sandstone around the volcanoes and the sunken valleys, and bare granite under the old worn ranges. The layers are 15 to 40 levels thick, and valleys cut into the lower ones.
 - **Caves:** there is a floor of caves every 10 levels. Sloped tunnels join them to each other and to the surface, and some open straight into a hillside. Limestone has the most. Deep caves may have no way in.
 - **Ore:** it lies inside the rock and never on open ground, and shows in caves. Copper is found from 2 levels below the ground, coal from 6, iron from 12 and gold from 30. Coal only occurs in sandstone and limestone, and gold only in granite. Deposits grow larger and richer with depth and away from the start.
-- **What the suggested place offers:** trees, berries, fresh water and a cave with a little copper within a walk of about 160 m. Iron, coal and gold must be looked for in depth, or in another area. Harsh places may lack water, trees or a cave.
+- **What the suggested place offers:** trees, plants to eat, fresh water and a cave with a little copper within a walk of about 160 m. Iron, coal and gold must be looked for in depth, or in another area. Harsh places may lack water, trees or a cave.
 
 The generator is in `src/mapgen`. The map is stored in pieces of 32 × 32 columns and slices of 8 levels, and a slice that is all rock or all air takes no room. The amounts are first guesses to adjust by playing.
+
+## Plants
+
+220 kinds of real plants grow on the ground: trees, bushes, flowers, grasses, ferns, mosses, mushrooms, reeds and cacti. Each one has the biomes where it lives, its coldest and its warmest month, and how much water it needs. On each area the game keeps those that suit the climate, gives each a different luck, and lets them grow in patches. Two forests of the same biome therefore do not hold the same trees. The banks of rivers and lakes have plants of their own, even in a desert, and no tree grows where the warmest month stays under 10 degrees, apart from a small grove near the start.
+
+Trees and tall cacti block the way, and all other plants can be crossed. The list is in `src/flora.rs`. The limits are rounded from where the plants grow on the Earth and were not measured one by one. Plants of all continents are mixed, on the real Earth too: a cactus may stand in the Sahara. There are no animals, and plants do not spread, die or give anything yet.
 
 ## Seasons
 
@@ -69,10 +75,23 @@ Everything follows from the summer and the winter that the planet computed for t
 - **Rain and snow:** the rain of a year is the one of the climate. The wet season has more wet days, and water falls as snow below 1 degree. The wind turns from the one of July to the one of January.
 - **Snow:** it piles up on the ground in patches and then everywhere, and melts by a few millimeters for each warm day.
 - **Ice:** it thickens on still and running water when it freezes for long. From 8 cm it carries the player, who goes back to the shore when it melts. The sea needs a harder cold.
-- **Plants:** grass turns green with warmth and rain. Oaks lose their leaves in autumn, after these turn yellow and red. In the tropics leaves fall in the dry season. Pines and palms stay green.
+- **Plants:** each kind blooms and bears fruit in its own months. New leaves are bright in spring. Oaks, birches and larches turn yellow, orange or red in autumn and stand bare in winter. In the tropics, thorn trees and baobabs lose their leaves in the dry season instead. Mushrooms only come out in autumn. Pointing at a plant tells whether it is in bloom, in fruit or without leaves.
+- **Ground:** each biome has its own colors when it grows, in a drought, in the cold and when the leaves turn. Grass turns green with warmth and rain, so a steppe stays pale, a savanna goes from gold to green, and a rain forest never changes.
 - **Light:** the days are long in summer and short in winter, and more so toward the poles. Nights are only a little darker for now, and are not drawn when the time runs faster than 60 times.
 
-Below the equator the seasons are the other way around. Where no month is cold, the screen names a dry and a rainy season instead. The length of the year and of the day, and the speeds of snow, ice and leaves, are first guesses to adjust by playing. Rivers do not flood or dry up, there are no storms, and cold does not hurt the player yet.
+The names of the seasons follow the climate too:
+
+| Climate | Seasons |
+| --- | --- |
+| Temperate | winter, spring, summer, autumn |
+| Cold | the same, but winter lasts as long as it freezes and summer starts at 11 degrees |
+| Tundra | long winter, thaw, short summer, autumn |
+| Dry summer | wet winter, spring, dry summer, first rains |
+| Subtropical monsoon | cool dry season, hot dry season, monsoon |
+| Tropical | rainy season and dry season, or none where it rains all year |
+| Hot desert | cool season and hot season |
+
+Below the equator the seasons are the other way around. The length of the year and of the day, and the speeds of snow, ice and leaves, are first guesses to adjust by playing. Rivers do not flood or dry up, there are no storms, and cold does not hurt the player yet.
 
 ## Levels
 

@@ -1,8 +1,10 @@
-use crate::region::Zone;
 use crate::{
     direction,
+    ground::{ground_color, region_color},
     mapgen::{AREA, Climate, Dry, INNER, LIMIT, Planet, Scene, Summer, Tile, Year, columns},
+    plants::{Home, Layer, Look, Plant, homes},
     player::Player,
+    region::{Salt, Zone},
     sky::{Fall, Site, Sky},
     view::{cell_at, veil},
     world::{
@@ -69,6 +71,10 @@ fn salt(world: &World, x: i16, y: i16) -> bool {
     world.region(x, y).is_some_and(Region::ocean)
 }
 
+fn plant(name: &str) -> Terrain {
+    Plant::named(name).map_or(Terrain::Ground, Terrain::Plant)
+}
+
 /// A plain with a tree to the west, a hill to the north-west and a cave to the south.
 fn sample() -> World {
     let mut world = World::empty(0);
@@ -85,7 +91,7 @@ fn sample() -> World {
             }
         }
     }
-    world.set(Cell(-6, 0, 0), Block::Floor(Terrain::Pine));
+    world.set(Cell(-6, 0, 0), Block::Floor(plant("Scots pine")));
     world.set(Cell(0, 8, 0), Block::Air);
     world.set(Cell(0, 8, -1), Block::Ramp((0, -1)));
     world
@@ -138,15 +144,9 @@ fn print_of(world: &World) -> u64 {
             Block::Solid(Rock::Sand) => 15,
             Block::Ramp(_) => 6,
             Block::Floor(Terrain::Water) => 7,
-            Block::Floor(Terrain::Pine) => 8,
             Block::Floor(Terrain::Deposit(..)) => 9,
-            Block::Floor(Terrain::Palm) => 16,
-            Block::Floor(Terrain::Acacia) => 17,
-            Block::Floor(Terrain::Cactus) => 18,
             Block::Floor(Terrain::Ice) => 19,
-            Block::Floor(Terrain::Oak) => 20,
-            Block::Floor(Terrain::Mangrove) => 21,
-            Block::Floor(Terrain::Shrub) => 22,
+            Block::Floor(Terrain::Plant(plant)) => u64::from(plant.number()).saturating_add(100),
             Block::Floor(_) => 10,
         };
         (sum ^ kind).wrapping_mul(0x0100_0000_01b3)
@@ -172,7 +172,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 11_897_703_252_489_707_276);
+    assert_eq!(print_of(&again), 2_713_337_171_328_481_084);
 }
 
 #[test]
@@ -283,11 +283,12 @@ fn almost_everything_on_the_mainland_can_be_reached_on_foot() {
 fn missing(world: &World) -> Vec<String> {
     let steps = reach(world);
     let within = |limit: u32| steps.iter().filter(move |(_, n)| **n <= limit);
-    let beside = |limit, kind: Block| {
+    let beside = |limit, fits: fn(Terrain) -> bool| {
         within(limit).any(|(c, _)| {
-            SIDES
-                .iter()
-                .any(|way| world.block(c.offset(*way, 0)) == Some(kind))
+            SIDES.iter().any(|way| {
+                let block = world.block(c.offset(*way, 0));
+                matches!(block, Some(Block::Floor(kind)) if fits(kind))
+            })
         })
     };
     let mut found = Vec::new();
@@ -297,11 +298,11 @@ fn missing(world: &World) -> Vec<String> {
         matches!(block, Some(Block::Floor(Terrain::Deposit(Ore::Copper, _))))
     });
     found.push(("copper".to_owned(), copper));
-    for kind in [Terrain::Water, Terrain::Berries] {
-        found.push((format!("{kind:?}"), beside(60, Block::Floor(kind))));
-    }
-    let trees = [Terrain::Oak, Terrain::Pine, Terrain::Palm, Terrain::Acacia];
-    let tree = trees.iter().any(|kind| beside(32, Block::Floor(*kind)));
+    let water = beside(60, |kind| kind == Terrain::Water);
+    found.push(("water".to_owned(), water));
+    let food = beside(60, |kind| matches!(kind, Terrain::Plant(p) if p.food()));
+    found.push(("food".to_owned(), food));
+    let tree = beside(32, |kind| matches!(kind, Terrain::Plant(p) if p.wood()));
     found.push(("tree".to_owned(), tree));
     found.push((
         "cave".to_owned(),
@@ -1024,7 +1025,10 @@ fn the_map_has_an_edge() {
 fn the_search_gives_up_on_a_closed_clearing() {
     let mut world = sample();
     for way in [(0, -1), (1, 0), (0, 1), (-1, 0)] {
-        world.set(Cell(8, 0, 0).offset(way, 0), Block::Floor(Terrain::Pine));
+        world.set(
+            Cell(8, 0, 0).offset(way, 0),
+            Block::Floor(plant("Scots pine")),
+        );
     }
     assert!(world.path(HOME, Cell(8, 0, 0)).is_none());
     assert!(world.path(HOME, Cell(12, 0, 0)).is_some());
@@ -1398,4 +1402,263 @@ fn ice_carries_the_player_until_it_melts() {
     world.sky = Sky::over(Site::default());
     player.tick(&world, 0.1, None, None);
     assert!(world.open(player.cell) && player.cell != lake);
+}
+
+/// The state of the plants and of the ground at the start of each month.
+fn growth(sky: &mut Sky, name: &str) -> Vec<Look> {
+    let found = Plant::named(name);
+    let look = |s: &Sky| found.map(|p| p.look(&s.band(0), s.date(), 0.5));
+    let year: Vec<_> = months(sky, look)
+        .into_iter()
+        .filter_map(|(_, look)| look)
+        .collect();
+    assert_eq!(year.len(), 12, "{name}");
+    year
+}
+
+/// Months since March of the first look that fits.
+fn first(year: &[Look], fits: fn(&Look) -> bool) -> Option<usize> {
+    year.iter().position(fits)
+}
+
+#[test]
+fn plants_follow_the_seasons() {
+    let mut sky = sky(10.0, 9.0, (80.0, 70.0), false);
+    let oak = growth(&mut sky, "Oak");
+    // From March: bare, then green from May, then bare again before January.
+    assert!(oak.first().is_some_and(|l| l.bare));
+    assert!(oak.get(3..7).is_some_and(|l| l.iter().all(|l| !l.bare)));
+    assert!(oak.get(10).is_some_and(|l| l.bare));
+    let pine = growth(&mut sky, "Scots pine");
+    assert!(pine.iter().all(|l| !l.bare));
+    let cherry = growth(&mut sky, "Crab apple");
+    let (bloom, fruit) = (
+        first(&cherry, |l| l.bloom.is_some()),
+        first(&cherry, |l| l.fruit.is_some()),
+    );
+    assert!(bloom < fruit && bloom >= Some(1) && fruit <= Some(8));
+    let mushroom = growth(&mut sky, "Boletus");
+    assert!(mushroom.iter().any(|l| l.hidden) && mushroom.iter().any(|l| !l.hidden));
+}
+
+#[test]
+fn trees_of_the_tropics_shed_in_the_dry_season_only() {
+    let mut sky = sky(26.0, 3.0, (200.0, 1.0), false);
+    let year = growth(&mut sky, "Umbrella thorn");
+    let bare = year.iter().filter(|l| l.bare).count();
+    assert!((1..=6).contains(&bare), "{bare}");
+    // June to September.
+    assert!(year.get(3..7).is_some_and(|l| l.iter().all(|l| !l.bare)));
+    // An oak would keep its leaves there, and an evergreen keeps them everywhere.
+    let ficus = growth(&mut sky, "Strangler fig");
+    assert!(ficus.iter().all(|l| !l.bare));
+}
+
+fn year(coldest: f32, warmest: f32, summer: f32, winter: f32) -> Year {
+    Year {
+        warmth: (coldest + warmest) * 0.5,
+        season: (warmest - coldest) * 0.5,
+        summer,
+        winter,
+    }
+}
+
+/// The names of the plants of a layer that live in a biome under a climate.
+fn growing(region: Region, year: &Year, layer: Layer) -> Vec<&'static str> {
+    Plant::suited(year, homes(region), |p| p.species().layer() == layer)
+        .into_iter()
+        .map(|(p, _)| p.name())
+        .collect()
+}
+
+#[test]
+fn plants_live_where_they_do_on_earth() {
+    let known = [
+        (
+            Region::Taiga,
+            year(-38.0, 17.0, 60.0, 15.0),
+            "Siberian larch",
+            "Oak",
+        ),
+        (
+            Region::Broadleaf,
+            year(3.0, 19.0, 55.0, 55.0),
+            "Oak",
+            "Kapok",
+        ),
+        (
+            Region::Broadleaf,
+            year(3.0, 19.0, 55.0, 55.0),
+            "Beech",
+            "Magnolia",
+        ),
+        (
+            Region::MoistBroadleaf,
+            year(26.0, 27.0, 150.0, 220.0),
+            "Kapok",
+            "Oak",
+        ),
+        (
+            Region::Savanna(Zone::Tropical),
+            year(20.0, 27.0, 130.0, 10.0),
+            "Baobab",
+            "Cork oak",
+        ),
+        (
+            Region::Savanna(Zone::Temperate),
+            year(8.0, 26.0, 10.0, 80.0),
+            "Cork oak",
+            "Baobab",
+        ),
+        (
+            Region::SandDesert,
+            year(11.0, 32.0, 15.0, 10.0),
+            "Saguaro",
+            "Birch",
+        ),
+        (
+            Region::Mangrove,
+            year(24.0, 28.0, 200.0, 150.0),
+            "Red mangrove",
+            "Willow",
+        ),
+        (
+            Region::Beach,
+            year(25.0, 28.0, 150.0, 90.0),
+            "Coconut palm",
+            "Scots pine",
+        ),
+        (
+            Region::Swamp(Zone::Temperate, Salt::Fresh),
+            year(10.0, 28.0, 130.0, 110.0),
+            "Bald cypress",
+            "Raffia palm",
+        ),
+    ];
+    for (region, year, lives, never) in known {
+        let found = growing(region, &year, Layer::Tree);
+        assert!(found.contains(&lives), "{region:?}: {found:?}");
+        assert!(!found.contains(&never), "{region:?}: {found:?}");
+    }
+    // Whatever the climate, something can grow on each kind of soil.
+    for region in Region::ALL {
+        for coldest in [-45.0_f32, -20.0, 0.0, 12.0, 25.0] {
+            for rain in [2.0, 30.0, 90.0, 300.0] {
+                let year = year(coldest, coldest.mul_add(0.55, 20.0), rain, rain);
+                let herbs = growing(region, &year, Layer::Herb);
+                assert_eq!(herbs.is_empty(), homes(region).is_empty(), "{region:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_kind_of_plant_grows_somewhere() {
+    let climates = (-9..6_i8).flat_map(|c| (0..9_i8).map(move |h| (c, h)));
+    let mut seen = HashSet::new();
+    for (cold, more) in climates {
+        for rain in [1.0_f32, 5.0, 12.0, 25.0, 45.0, 80.0, 130.0, 220.0] {
+            let coldest = f32::from(cold) * 5.0;
+            let year = year(coldest, f32::from(more).mul_add(5.0, coldest), rain, rain);
+            let places = Region::ALL.map(homes).into_iter();
+            for homes in places.chain([[Home::Bank].as_slice()]) {
+                for layer in [Layer::Tree, Layer::Bush, Layer::Herb] {
+                    let found = Plant::suited(&year, homes, |p| p.species().layer() == layer);
+                    seen.extend(found.into_iter().map(|(p, _)| p));
+                }
+            }
+        }
+    }
+    let lost: Vec<_> = Plant::all()
+        .filter(|p| !seen.contains(p))
+        .map(Plant::name)
+        .collect();
+    assert!(lost.is_empty(), "{lost:?}");
+}
+
+/// The distance between two colors.
+fn contrast(a: u32, b: u32) -> f32 {
+    let (a, b) = (a.to_be_bytes(), b.to_be_bytes());
+    let sum: f32 = a
+        .iter()
+        .zip(b)
+        .map(|(a, b)| f32::from(a.abs_diff(b)) * f32::from(a.abs_diff(b)))
+        .sum();
+    sum.sqrt()
+}
+
+#[test]
+fn each_biome_has_its_own_color() {
+    let land = Region::ALL.iter().filter(|r| !r.ocean() && !r.lake());
+    let colors: Vec<_> = land
+        .map(|r| (r.name(), region_color(*r, Province::Belt, 0)))
+        .collect();
+    for (index, (name, color)) in colors.iter().enumerate() {
+        for (other, near) in colors.iter().skip(index.saturating_add(1)) {
+            let far = contrast(*color, *near);
+            assert!(far > 14.0, "{name} and {other}: {far}");
+        }
+    }
+}
+
+#[test]
+fn the_ground_changes_color_with_the_season_of_its_climate() {
+    let shown = |region, sky: &mut Sky| {
+        months(sky, |s| {
+            ground_color(region, Province::Basin, 0, &s.band(0))
+        })
+    };
+    let most = |colors: &[(String, u32)]| {
+        let pairs = colors
+            .iter()
+            .flat_map(|a| colors.iter().map(move |b| (a, b)));
+        pairs.map(|(a, b)| contrast(a.1, b.1)).fold(0.0, f32::max)
+    };
+    let savanna = shown(
+        Region::Savanna(Zone::Tropical),
+        &mut sky(26.0, 3.0, (200.0, 1.0), false),
+    );
+    let woods = shown(Region::Broadleaf, &mut sky(10.0, 11.0, (80.0, 70.0), false));
+    let jungle = shown(
+        Region::MoistBroadleaf,
+        &mut sky(26.0, 1.0, (200.0, 180.0), false),
+    );
+    assert!(most(&savanna) > 40.0 && most(&woods) > 50.0);
+    assert!(most(&jungle) < 5.0, "{jungle:?}");
+}
+
+#[test]
+fn each_climate_names_its_own_seasons() {
+    let names = |warmth, season, rain| {
+        let mut sky = sky(warmth, season, rain, false);
+        let mut seen: Vec<_> = months(&mut sky, Sky::season)
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        seen.sort_unstable();
+        seen.dedup();
+        seen
+    };
+    assert_eq!(names(26.0, 1.0, (200.0, 190.0)), ["No seasons"]);
+    assert_eq!(
+        names(26.0, 3.0, (200.0, 1.0)),
+        ["Dry season", "Rainy season"]
+    );
+    assert_eq!(
+        names(22.0, 8.0, (250.0, 5.0)),
+        ["Cool dry season", "Hot dry season", "Monsoon"]
+    );
+    assert_eq!(
+        names(16.0, 8.0, (6.0, 90.0)),
+        ["Dry summer", "First rains", "Spring", "Wet winter"]
+    );
+    assert_eq!(
+        names(11.0, 8.0, (60.0, 60.0)),
+        ["Autumn", "Spring", "Summer", "Winter"]
+    );
+    assert_eq!(
+        names(-10.0, 17.0, (40.0, 15.0)),
+        ["Autumn", "Long winter", "Short summer", "Thaw"]
+    );
+    assert_eq!(names(24.0, 8.0, (3.0, 3.0)), ["Cool season", "Hot season"]);
 }

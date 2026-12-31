@@ -1,10 +1,12 @@
 //! The whole map on one screen.
 
 use crate::{
+    foliage::crown_color,
+    ground::{FRESH, mix, region_color},
     layers::{Scale, along},
     mapgen::{Planet, Scene, columns, hash},
     player::Player,
-    view::{FRESH, GOLD, INK, WHITE, crown, dpi, label, region_color, surface_color},
+    view::{GOLD, INK, WHITE, dpi, label, look_of, surface_color},
     world::{Block, Cell, HIGH, LOW, Province, TOP, Terrain, World},
 };
 use macroquad::prelude::{
@@ -28,17 +30,21 @@ pub fn pixels(world: &World) -> Vec<u8> {
                 return [0; 4];
             };
             let [shade, ..] = hash(x, y, world.seed);
-            let trees = match block {
-                Block::Floor(Terrain::Oak) => 0x4a_7a_3a,
-                Block::Floor(Terrain::Pine) => 0x2f_6a_4a,
-                Block::Floor(Terrain::Palm) => 0x1f_66_38,
-                Block::Floor(Terrain::Acacia) => 0x86_8f_3f,
-                Block::Floor(Terrain::Cactus) => 0x5d_8f_58,
-                Block::Floor(Terrain::Mangrove) => 0x2c_5c_44,
-                _ => 0,
-            };
             let color = Color::from_hex(match block {
-                Block::Floor(kind) if kind.tree() => crown(world, cell, kind, shade, trees),
+                Block::Floor(Terrain::Plant(plant)) => {
+                    let look = look_of(world, cell, plant, shade);
+                    let white = world.sky.band(cell.2).snow > 6.0;
+                    let ground = surface_color(world, cell, block, shade);
+                    // Low plants let the ground show between them.
+                    let part = if plant.tree() {
+                        1.0
+                    } else if look.hidden || white {
+                        0.0
+                    } else {
+                        0.35
+                    };
+                    mix(ground, crown_color(&look, white), part)
+                }
                 Block::Floor(Terrain::Boulder) => 0x86_84_7a,
                 Block::Ramp(_)
                     if cell.2 < 0 || world.block(Cell(x, y, cell.2)) == Some(Block::Air) =>
