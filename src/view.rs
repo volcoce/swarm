@@ -2,7 +2,7 @@
 
 use crate::region::{Region, Salt, Water, Zone};
 use crate::{
-    mapgen::hash,
+    mapgen::{AREA, hash},
     overview::Overview,
     player::Player,
     world::{
@@ -21,8 +21,8 @@ pub const WHITE: Color = Color::from_hex(0xff_fc_e5);
 
 /// Height of one level on screen, in tiles.
 const LIFT: f32 = 0.5;
-/// Rows between a tile and the place where its height puts it on screen, at most.
-const REACH: f32 = 7.0;
+/// Levels listed above and below the viewed one.
+const RUNGS: i16 = 7;
 /// Opacity of the high ground that hides the player.
 const VEIL: f32 = 0.3;
 
@@ -68,8 +68,8 @@ pub fn label(text: &str, x: f32, y: f32, color: Color) {
 /// Lower levels fade into the distance and higher ones catch a little more light.
 fn tone(hex: u32, depth: i16, clarity: f32) -> Color {
     let color = Color::from_hex(hex);
-    let keep = clarity.powi(i32::from(depth.max(0)));
-    let light = 0.05 * f32::from(depth.min(0).saturating_neg());
+    let keep = clarity.powi(i32::from(depth.max(0))).max(0.45);
+    let light = (0.012 * f32::from(depth.min(0).saturating_neg())).min(0.3);
     let fade = |value: f32, far: f32| {
         let value = (1.0 - value).mul_add(light, value);
         (value - far).mul_add(keep, far)
@@ -127,9 +127,7 @@ pub fn cell_at(
     shown: impl Fn(Cell, Block) -> bool,
 ) -> Option<(Cell, Block)> {
     let column = (LOW..=HIGH).find(|c| (x - f32::from(*c)).abs() <= 0.5)?;
-    let rows = (LOW..=HIGH)
-        .rev()
-        .filter(|row| (f32::from(*row) - y).abs() < REACH);
+    let rows = (LOW..=HIGH).rev();
     rows.into_iter().find_map(|row| {
         let (cell, block) = world.top(column, row, level)?;
         let [nw, ne, _, _] = corners(cell, block);
@@ -368,7 +366,10 @@ impl View {
         self.follow = false;
         let (low, high) = (f32::from(LOW), f32::from(HIGH));
         self.center.0 = (self.center.0 + x / self.scale()).clamp(low, high);
-        self.center.1 = (self.center.1 + y / self.scale()).clamp(low - REACH, high + REACH);
+        self.center.1 = (self.center.1 + y / self.scale()).clamp(
+            f32::from(TOP).mul_add(-LIFT, low),
+            f32::from(BOTTOM).mul_add(-LIFT, high),
+        );
     }
 
     /// Whether the whole landscape shows. Under a roof, or while looking at a chosen level,
@@ -446,9 +447,9 @@ impl View {
             bared: false,
             // The open landscape stays bright from a summit. A cut needs stronger depth.
             clarity: if self.landscape(world, player) {
-                0.92
+                0.988
             } else {
-                0.76
+                0.93
             },
             grid: self.grid,
         };
@@ -463,13 +464,15 @@ impl View {
                 .is_some_and(|(top, _)| top == cell)
         };
         for y in LOW..=HIGH {
-            // Raised and sunken tiles reach the screen from a few rows away.
-            if (f32::from(y) - self.center.1).abs() > half_height / scale + REACH {
-                continue;
-            }
             let row: Vec<_> = columns
                 .iter()
                 .filter_map(|x| world.top(*x, y, ceiling))
+                .filter(|(cell, block)| {
+                    // High ground reaches the screen from far away, and so does the foot of a cliff.
+                    let at = |z: i16| f32::from(z).mul_add(-LIFT, f32::from(y)) - self.center.1;
+                    let reach = half_height / scale + 1.5;
+                    at(roof(*cell, *block)) < reach && at(foot(world, *cell, ceiling)) > -reach
+                })
                 .map(|(cell, block)| {
                     let bared = world
                         .top(cell.0, cell.1.saturating_add(1), ceiling)
@@ -548,7 +551,8 @@ impl View {
     fn ladder(&self, player: &Player) {
         let d = dpi();
         let x = screen_width() / d - 80.0;
-        let rows = f32::from(TOP.saturating_sub(BOTTOM)) + 1.0;
+        let shown = self.level.saturating_sub(RUNGS)..=self.level.saturating_add(RUNGS);
+        let rows = f32::from(RUNGS).mul_add(2.0, 1.0);
         draw_rectangle(
             x * d,
             71.0 * d,
@@ -557,7 +561,11 @@ impl View {
             INK,
         );
         let mut y = 77.0;
-        for z in (BOTTOM..=TOP).rev() {
+        for z in shown.rev() {
+            if !(BOTTOM..=TOP).contains(&z) {
+                y += 24.0;
+                continue;
+            }
             let viewed = z == self.level;
             if viewed {
                 draw_rectangle((x + 6.0) * d, y * d, 54.0 * d, 24.0 * d, GOLD);
@@ -583,7 +591,7 @@ impl View {
             WHITE,
         );
         let Cell(col, row, level) = player.cell;
-        let level = level_name(level);
+        let meters = f32::from(level).mul_add(AREA, world.base);
         let terrain = hover.map_or_else(String::new, |(_, block)| block.name());
         let region = if world.outdoors(player.cell) {
             world.region(col, row).map_or("", Region::name)
@@ -591,7 +599,7 @@ impl View {
             "Underground"
         };
         let status = format!(
-            "{col}, {row}  ·  {region}  ·  Level {level}  ·  {} steps  ·  {terrain}",
+            "{col}, {row}  ·  {region}  ·  {meters} m above the sea  ·  {} steps  ·  {terrain}",
             player.steps
         );
         let letters = u8::try_from(status.chars().count()).unwrap_or(u8::MAX);

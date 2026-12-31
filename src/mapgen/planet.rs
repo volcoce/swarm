@@ -8,23 +8,21 @@ use super::{
     koppen::{Climate, Year},
     noise::{Grid, columns, disk, rough},
     plates::{self, Plates},
-    water::{self, AROUND, SEA, SEA_BED, settle, unsettle},
+    water::{self, AROUND, SEA, settle, unsettle},
 };
 use crate::{
     region::{Region, Salt, Water, Zone},
     world::{HIGH, LOW, Province},
 };
 
-/// Columns of an area that one tile of the planet stands for.
-pub const TILE: i16 = 32;
-/// Half the side of an area, in tiles of the planet.
-pub const HALF: i16 = 8;
+/// Half the side of a region, in tiles of the planet.
+pub const HALF: i16 = 2;
+/// Half the side of the country around a good place to live.
+const COUNTRY: i16 = 8;
 /// The area must not leave the planet.
 pub const LIMIT: i16 = 244;
 /// Ground this low is open sea for certain.
 const DEEP: f32 = -4.0;
-/// Down to this height, the sea is shallow.
-const SHELF: f32 = -3.6;
 /// The sea is at least this deep, so that small bumps never dry it.
 const LEAST_DEPTH: f32 = -2.6;
 /// Rain gathered upstream, in tiles, that makes a river worth a place on the map of a planet.
@@ -308,9 +306,13 @@ impl Planet {
         })
     }
 
-    /// The tiles of the area around a place.
-    pub fn area(&self, (x, y): (i16, i16)) -> impl Iterator<Item = Tile> + '_ {
-        let span = HALF.saturating_neg()..HALF;
+    /// The tiles of the region around a place.
+    pub fn area(&self, place: (i16, i16)) -> impl Iterator<Item = Tile> + '_ {
+        self.around(place, HALF)
+    }
+
+    fn around(&self, (x, y): (i16, i16), half: i16) -> impl Iterator<Item = Tile> + '_ {
+        let span = half.saturating_neg()..half;
         span.clone().flat_map(move |dy| {
             span.clone()
                 .filter_map(move |dx| self.tile(x.saturating_add(dx), y.saturating_add(dy)))
@@ -332,9 +334,17 @@ impl Planet {
         (sum.0 / sum.2.max(1.0), sum.1 / sum.2.max(1.0))
     }
 
-    /// Whether there is enough land around a place to play there.
-    pub fn habitable(&self, place: (i16, i16)) -> bool {
-        let dry = self.area(place).filter(|t| !t.region.ocean() && !t.lake);
+    /// Whether there is any land close to the middle of the region around a place.
+    pub fn habitable(&self, (x, y): (i16, i16)) -> bool {
+        let near = disk(x, y, 1).filter_map(|(u, v, _)| self.tile(u, v));
+        near.into_iter().any(|t| !t.region.ocean() && !t.lake)
+    }
+
+    /// Whether there is land everywhere close to a place, and enough further away.
+    fn spacious(&self, place: (i16, i16)) -> bool {
+        let dry = self
+            .around(place, COUNTRY)
+            .filter(|t| !t.region.ocean() && !t.lake);
         let middle = disk(place.0, place.1, 2).all(|(x, y, _)| {
             self.tile(x, y)
                 .is_some_and(|t| !t.region.ocean() && !t.lake)
@@ -346,7 +356,7 @@ impl Planet {
     pub fn suggest(&self) -> (i16, i16) {
         let score = |place: (i16, i16)| {
             let share = |test: &dyn Fn(Tile) -> bool, most: f32| {
-                let count = self.area(place).filter(|t| test(*t)).count();
+                let count = self.around(place, COUNTRY).filter(|t| test(*t)).count();
                 (f32::from(u8::try_from(count).unwrap_or(u8::MAX)) / 256.0).min(most) / most
             };
             let woods = share(
@@ -366,7 +376,7 @@ impl Planet {
                 .mul_add(-4.0, share(&peak, 0.14));
             let coast = share(&|t| t.region.ocean(), 0.08);
             let water = share(&|t| t.river || t.lake, 0.06);
-            // The start is near the middle, and its cave needs rock with coal and iron.
+            // Caves are common in the rock of old seas, and it holds coal and iron.
             let middle = |test: &dyn Fn(Tile) -> bool| {
                 let tiles = disk(place.0, place.1, 4).filter_map(|(x, y, _)| self.tile(x, y));
                 f32::from(u8::try_from(tiles.filter(|t| test(*t)).count()).unwrap_or(0))
@@ -401,7 +411,7 @@ impl Planet {
             .filter(|(x, y)| {
                 let tile = self.tile(*x, *y);
                 tile.is_some_and(|t| t.region.open_land() || t.region.woods())
-                    && self.habitable((*x, *y))
+                    && self.spacious((*x, *y))
             })
             .map(|place| (score(place), place))
             .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
@@ -411,14 +421,5 @@ impl Planet {
                 land.find(|place| self.habitable(*place)).map(|p| (0.0, p))
             })
             .map_or((0, 0), |(_, place)| place)
-    }
-
-    /// Whether the sea covers ground of this height if it can reach it.
-    pub fn drowned(ground: f32) -> bool {
-        ground < SEA_BED
-    }
-
-    pub fn shallow(ground: f32) -> bool {
-        ground > SHELF
     }
 }

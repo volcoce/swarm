@@ -13,7 +13,7 @@ use macroquad::prelude::{
     is_key_pressed, is_mouse_button_down, is_mouse_button_pressed, mouse_position, mouse_wheel,
     next_frame, screen_height, screen_width,
 };
-use mapgen::Planet;
+use mapgen::{Planet, Scene};
 use overview::Overview;
 use picker::Picker;
 use player::Player;
@@ -45,11 +45,18 @@ fn option(name: &str) -> Option<String> {
     std::env::args().skip_while(|arg| arg != name).nth(1)
 }
 
-/// The place asked for with `--area`, such as `-102,126`.
-fn chosen_area() -> Option<(i16, i16)> {
-    let text = option("--area")?;
-    let (x, y) = text.split_once(',')?;
-    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+/// The place asked for with `--area`: a tile such as `-102,126`, then a cell of its region and one
+/// of its district, if any.
+fn chosen_area() -> Vec<(i16, i16)> {
+    let text = option("--area").unwrap_or_default();
+    let numbers: Vec<i16> = text
+        .split(',')
+        .map_while(|number| number.trim().parse().ok())
+        .collect();
+    numbers
+        .chunks_exact(2)
+        .filter_map(|pair| Some((*pair.first()?, *pair.last()?)))
+        .collect()
 }
 
 /// Shows a line of text while something long is being made.
@@ -90,8 +97,8 @@ struct Game {
 }
 
 impl Game {
-    fn new(planet: &Planet, spot: (i16, i16)) -> Self {
-        let world = World::new(planet, spot);
+    fn new(planet: &Planet, scene: &Scene) -> Self {
+        let world = World::new(planet, scene);
         let player = Player::at(world.start);
         let view = View::of(&world, &player);
         Self {
@@ -135,7 +142,7 @@ impl Game {
             let wheel = mouse_wheel().1.clamp(-2.0, 2.0);
             let scale = f32::from(u8::from(is_key_pressed(KeyCode::Equal)))
                 - f32::from(u8::from(is_key_pressed(KeyCode::Minus)));
-            view.zoom = (view.zoom * 1.2_f32.powf(wheel + scale)).clamp(0.42, 3.6);
+            view.zoom = (view.zoom * 1.2_f32.powf(wheel + scale)).clamp(0.3, 3.6);
             if is_key_pressed(KeyCode::Key0) {
                 view.zoom = 1.0;
             }
@@ -179,8 +186,12 @@ async fn main() {
     let mut planet = make(seed.or_else(|| (!real).then(random_seed)));
     let mut game = None;
     let mut picker = None;
-    match chosen_area().filter(|spot| planet.habitable(*spot)) {
-        Some(spot) => game = Some(Game::new(&planet, spot)),
+    let area = chosen_area();
+    match area.first().filter(|spot| planet.habitable(**spot)) {
+        Some(tile) => {
+            let scene = Scene::found(&planet, *tile, area.get(1), area.get(2));
+            game = Some(Game::new(&planet, &scene));
+        }
         None => picker = Some(Picker::of(&planet, planet.suggest())),
     }
     let mut last_mouse = mouse_position();
@@ -207,21 +218,29 @@ async fn main() {
             let enter = is_key_pressed(KeyCode::Enter)
                 || is_key_pressed(KeyCode::KpEnter)
                 || (is_mouse_button_pressed(MouseButton::Left) && choice.on_button(mouse));
-            let spot = choice.spot;
+            let back = is_key_pressed(KeyCode::Escape);
             if (enter || smoke) && choice.fine {
                 next_frame().await;
-                announce("Creating the area...").await;
-                game = Some(Game::new(&planet, spot));
-                picker = None;
-            } else if game.is_some()
-                && (is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::P))
+                announce(if choice.last() {
+                    "Creating the area..."
+                } else {
+                    "Looking closer..."
+                })
+                .await;
+                if let Some(scene) = choice.enter(&planet) {
+                    game = Some(Game::new(&planet, &scene));
+                    picker = None;
+                }
+            } else if !(back && choice.leave(&planet))
+                && game.is_some()
+                && (back || is_key_pressed(KeyCode::P))
             {
                 picker = None;
             }
         } else if let Some(played) = &mut game {
             played.frame(dt, last_mouse);
             if is_key_pressed(KeyCode::P) {
-                picker = Some(Picker::of(&planet, played.world.spot));
+                picker = Some(Picker::of(&planet, played.world.place.tile));
             }
             if smoke {
                 next_frame().await;

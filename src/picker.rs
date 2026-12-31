@@ -1,9 +1,11 @@
-//! The map of the planet, where the player picks the area to play in.
+//! The map of the planet, then of a region and of a district, where the player picks the place to
+//! live in.
 
 use crate::{
     flow::Flow,
     layers::{Layer, Legend, along},
-    mapgen::{Climate, HALF, LIMIT, Planet, Tile, columns},
+    mapgen::{Climate, HALF, INNER, LIMIT, Planet, Scene, Tile, columns, hash},
+    overview::scene_color,
     view::{GOLD, INK, WHITE, dpi, label},
     world::{Direction, HIGH, LOW, Province, Region},
 };
@@ -25,7 +27,9 @@ const PACE: f32 = 0.05;
 
 pub struct Picker {
     texture: Texture2D,
-    /// The tile at the middle of the chosen area.
+    /// The region and the district that were entered so far.
+    views: Vec<Scene>,
+    /// The tile or the cell in the middle of the next view.
     pub spot: (i16, i16),
     layer: Layer,
     /// The moving air or water, if the layer shows it.
@@ -46,6 +50,7 @@ impl Picker {
         let mut picker = Self {
             texture: paint(planet, Layer::Regions),
             layer: Layer::Regions,
+            views: Vec::new(),
             flow: None,
             spot,
             fine: true,
@@ -59,15 +64,67 @@ impl Picker {
     }
 
     fn choose(&mut self, planet: &Planet, (x, y): (i16, i16)) {
-        let inside = |v: i16| v.clamp(LIMIT.saturating_neg(), LIMIT);
+        let limit = if self.views.is_empty() { LIMIT } else { INNER };
+        let inside = |v: i16| v.clamp(limit.saturating_neg(), limit);
         self.spot = (inside(x), inside(y));
-        self.fine = planet.habitable(self.spot);
-        self.climates = climates(planet, self.spot);
-        self.facts = facts(planet, self.spot, &self.climates);
+        if let Some(view) = self.views.last() {
+            self.fine = view.habitable(self.spot);
+            self.climates = Vec::new();
+            self.facts = close_facts(planet, view, self.spot);
+        } else {
+            self.fine = planet.habitable(self.spot);
+            self.climates = climates(planet, self.spot);
+            self.facts = facts(planet, self.spot, &self.climates);
+        }
+    }
+
+    /// Whether the next step is the ground itself.
+    pub fn last(&self) -> bool {
+        self.views.len() == 2
+    }
+
+    /// Looks closer at the chosen place. Gives the place to live in once it is close enough.
+    pub fn enter(&mut self, planet: &Planet) -> Option<Scene> {
+        let next = match self.views.last() {
+            Some(view) => view.closer(planet, self.spot),
+            None => Scene::region(planet, self.spot),
+        };
+        if self.last() {
+            return Some(next);
+        }
+        self.texture = paint_view(planet, &next);
+        self.flow = None;
+        let spot = next.suggest(planet);
+        self.views.push(next);
+        self.choose(planet, spot);
+        None
+    }
+
+    /// Goes back to the wider view, if there is one.
+    pub fn leave(&mut self, planet: &Planet) -> bool {
+        let Some(view) = self.views.pop() else {
+            return false;
+        };
+        let spot = if self.views.is_empty() {
+            view.place.tile
+        } else {
+            view.place.region
+        };
+        if let Some(wider) = self.views.last() {
+            self.texture = paint_view(planet, wider);
+        } else {
+            self.texture = paint(planet, self.layer);
+            self.flow = self.layer.field(planet).map(Flow::new);
+        }
+        self.choose(planet, spot);
+        true
     }
 
     /// Shows another cause of the regions.
     pub fn turn(&mut self, planet: &Planet) {
+        if !self.views.is_empty() {
+            return;
+        }
         self.layer = self.layer.next();
         self.texture = paint(planet, self.layer);
         self.flow = self.layer.field(planet).map(Flow::new);
@@ -126,12 +183,15 @@ impl Picker {
             draw_texture_ex(&flow.texture, left, top, plain, stretch);
         }
         let tile = side / f32::from(SIDE);
-        self.arrows(planet, (left, top), tile);
+        if self.views.is_empty() {
+            self.arrows(planet, (left, top), tile);
+        }
+        let half = self.views.last().map_or(HALF, Scene::reach);
         let corner = |v: i16, start: f32| {
-            (f32::from(v) - f32::from(LOW) - f32::from(HALF) + 0.5).mul_add(tile, start)
+            (f32::from(v) - f32::from(LOW) - f32::from(half) + 0.5).mul_add(tile, start)
         };
         let (x, y) = (corner(self.spot.0, left), corner(self.spot.1, top));
-        let wide = f32::from(HALF) * 2.0 * tile;
+        let wide = f32::from(half) * 2.0 * tile;
         for (grow, thick, color) in [(3.0, 6.0, INK), (2.0, 3.0, GOLD)] {
             let grow = grow * d;
             draw_rectangle_lines(
@@ -150,22 +210,37 @@ impl Picker {
         };
         label(&heading, MARGIN, 31.0, GOLD);
         label(
-            "Click or use the arrows to choose where to live",
+            match self.views.len() {
+                0 => "Click or use the arrows to choose a region",
+                1 => "Region of 330 km. Choose a district",
+                _ => "District of 20 km. Choose the place to live",
+            },
             MARGIN + 150.0,
             31.0,
             WHITE,
         );
         let panel = (left + side) / d + MARGIN;
-        let mut line = self.legend(panel, HEAD + 20.0);
+        let mut line = if self.views.is_empty() {
+            self.legend(panel, HEAD + 20.0)
+        } else {
+            HEAD + 20.0
+        };
         for text in &self.facts {
             label(text, panel, line, WHITE);
             line += 25.0;
         }
         line += 14.0;
         let (note, color) = if self.fine {
-            ("Enter or click    Play here", GOLD)
+            (
+                if self.last() {
+                    "Enter or click    Play here"
+                } else {
+                    "Enter or click    Look closer"
+                },
+                GOLD,
+            )
         } else {
-            ("Too little land to play here", WHITE)
+            ("Too little land here", WHITE)
         };
         if self.fine {
             let width = MARGIN.mul_add(-2.0, PANEL);
@@ -185,7 +260,9 @@ impl Picker {
         if !planet.real {
             keys.push("E    The real Earth");
         }
-        if playing {
+        if !self.views.is_empty() {
+            keys.push("Esc    Back to the wider map");
+        } else if playing {
             keys.push("Esc    Back to the game");
         }
         for key in keys {
@@ -278,6 +355,90 @@ fn paint(planet: &Planet, layer: Layer) -> Texture2D {
     texture
 }
 
+/// Draws a region or a district once.
+fn paint_view(planet: &Planet, view: &Scene) -> Texture2D {
+    let colors: Vec<u8> = columns()
+        .flat_map(|(x, y)| -> [u8; 4] {
+            let [shade, ..] = hash(x, y, planet.seed);
+            scene_color(planet, view, (x, y), shade).into()
+        })
+        .collect();
+    let texture = Texture2D::from_rgba8(SIDE, SIDE, &colors);
+    texture.set_filter(FilterMode::Linear);
+    texture
+}
+
+/// What the player should know about a place inside a region or a district.
+fn close_facts(planet: &Planet, view: &Scene, (x, y): (i16, i16)) -> Vec<String> {
+    let reach = view.reach();
+    let along = || (reach.saturating_neg()..=reach).filter(|v| v.rem_euclid(2) == 0);
+    let mut found: Vec<Region> = Vec::new();
+    let (mut river, mut sea) = (0.0_f32, false);
+    for dy in along() {
+        for dx in along() {
+            let (u, v) = (x.saturating_add(dx), y.saturating_add(dy));
+            let wet = view.wet.get(u, v) == Some(true);
+            if wet {
+                river = river.max(view.flow.get(u, v).unwrap_or(0.0));
+            }
+            sea |= view.salt(u, v);
+            found.push(view.biome(planet, u, v).0);
+        }
+    }
+    let count = |region| u32::try_from(found.iter().filter(|r| **r == region).count()).unwrap_or(0);
+    let all = u32::try_from(found.len()).unwrap_or(1).max(1);
+    let percent = |n: u32| n.saturating_mul(100).div_euclid(all);
+    let mut regions: Vec<_> = Region::ALL
+        .into_iter()
+        .map(|region| (percent(count(region)), region))
+        .filter(|(n, _)| *n >= 3)
+        .collect();
+    regions.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    let (low, high) = view.range((x, y), reach);
+    let mut lines = vec![
+        format!("Ground from {} to {} m", low.round(), high.round()),
+        String::new(),
+    ];
+    for (n, region) in regions.into_iter().take(6) {
+        lines.push(format!("{n:>3} %  {}", region.name()));
+    }
+    lines.push(String::new());
+    let year = view.year(planet, x, y);
+    let degrees = |warmth: f32| warmth.round() + 0.0;
+    lines.push(format!(
+        "Winter {} °C, summer {} °C",
+        degrees(year.coldest()),
+        degrees(year.warmest())
+    ));
+    let (letters, name, _) = year.climate().card();
+    lines.push(format!("Climate    {letters}, {name}"));
+    lines.push(String::new());
+    lines.push(if river <= 0.0 {
+        "No river".to_owned()
+    } else if river < 1.0 {
+        "A stream".to_owned()
+    } else {
+        // The same rule as on the ground.
+        format!("A river {} m wide", (river.sqrt() * 5.0).round())
+    });
+    if sea {
+        lines.push("The sea".to_owned());
+    }
+    let (_, rock) = rock_below(view.province.get(x, y).unwrap_or(Province::Basin));
+    lines.push(format!("Rock    {rock}"));
+    lines
+}
+
+const fn rock_below(province: Province) -> (Province, &'static str) {
+    let name = match province {
+        Province::Basin => "Sandstone and limestone: coal",
+        Province::Belt => "Slate and gneiss: copper",
+        Province::Lava => "Basalt: iron and copper",
+        Province::Shield => "Granite: gold",
+    };
+    (province, name)
+}
+
 /// Left, top and side of the map on the screen.
 fn frame() -> (f32, f32, f32) {
     let d = dpi();
@@ -301,7 +462,7 @@ fn climates(planet: &Planet, (x, y): (i16, i16)) -> Vec<Climate> {
     let mut climates: Vec<_> = Climate::ALL
         .into_iter()
         .map(|climate| (found.iter().filter(|c| **c == climate).count(), climate))
-        .filter(|(n, _)| *n >= 5)
+        .filter(|(n, _)| *n >= 1)
         .collect();
     climates.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
     climates.into_iter().take(4).map(|(_, c)| c).collect()
@@ -313,14 +474,14 @@ fn facts(planet: &Planet, spot: (i16, i16), climates: &[Climate]) -> Vec<String>
     let count = |test: &dyn Fn(&Tile) -> bool| {
         u32::try_from(tiles.iter().filter(|t| test(t)).count()).unwrap_or(0)
     };
-    let percent = |n: u32| n.saturating_mul(100).saturating_add(128).div_euclid(256);
+    let percent = |n: u32| n.saturating_mul(100).saturating_add(8).div_euclid(16);
     let mut regions: Vec<_> = Region::ALL
         .into_iter()
         .map(|region| (count(&|t| t.region == region), region))
-        .filter(|(n, _)| *n >= 5)
+        .filter(|(n, _)| *n >= 1)
         .collect();
     regions.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
-    let mut lines = vec![format!("Area {}, {}", spot.0, spot.1), String::new()];
+    let mut lines = vec![format!("Tile {}, {}", spot.0, spot.1), String::new()];
     for (n, region) in regions.into_iter().take(6) {
         lines.push(format!("{:>3} %  {}", percent(n), region.name()));
     }
@@ -339,8 +500,8 @@ fn facts(planet: &Planet, spot: (i16, i16), climates: &[Climate]) -> Vec<String>
     if let Some((letters, name, _)) = climates.first().map(|c| c.card()) {
         lines.push(format!("Climate    {letters}, {name}"));
     }
-    let river = count(&|t| t.river && !t.region.ocean()) >= 3;
-    let lake = count(&|t| t.lake && !t.region.salty()) >= 2;
+    let river = count(&|t| t.river && !t.region.ocean()) >= 1;
+    let lake = count(&|t| t.lake && !t.region.salty()) >= 1;
     let water = match (river, lake) {
         (true, true) => "large rivers and lakes",
         (true, false) => "large rivers",
@@ -351,13 +512,14 @@ fn facts(planet: &Planet, spot: (i16, i16), climates: &[Climate]) -> Vec<String>
     lines.push(String::new());
     lines.push("Rock below".to_owned());
     for (province, name) in [
-        (Province::Basin, "Sandstone and limestone: coal"),
-        (Province::Belt, "Slate and gneiss: copper"),
-        (Province::Lava, "Basalt: iron and copper"),
-        (Province::Shield, "Granite: gold"),
-    ] {
-        let n = count(&|t| t.province == province && !t.region.ocean());
-        if n >= 5 {
+        Province::Basin,
+        Province::Belt,
+        Province::Lava,
+        Province::Shield,
+    ]
+    .map(rock_below)
+    {
+        if count(&|t| t.province == province && !t.region.ocean()) >= 1 {
             lines.push(format!("  {name}"));
         }
     }

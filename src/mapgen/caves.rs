@@ -1,49 +1,135 @@
-//! Three floors of caves, and the sloped tunnels that join them to each other and to the surface.
+//! Floors of caves one above the other, and the sloped tunnels that join them to each other and to
+//! the surface. On a hillside a cave may also open straight into the slope.
 
 use super::{
     links::{Zones, plain},
     noise::{chance, columns, roll, rough, smooth},
 };
-use crate::world::{Block, Cell, Direction, SIDES, TOP, Terrain, World};
+use crate::world::{BOTTOM, Block, Cell, Direction, Province, SIDES, TOP, Terrain, World};
 use std::collections::HashSet;
 
-/// The levels that hold caves.
-pub const FLOORS: [i16; 3] = [-2, -5, -8];
+/// Levels from one floor to the next, and the level of the first one below the lowest ground.
+const GAP: i16 = 10;
+const FIRST: i16 = -4;
 /// Smaller caves are filled again.
 const SMALL: u32 = 60;
 /// How many levels of a tunnel to the surface lie open to the sky.
 const TRENCH: i16 = 3;
+/// Longest way from a cave out through a hillside.
+const GATE: i16 = 7;
 
-pub fn hollow(world: &mut World) {
+/// The levels that may hold caves, from the highest.
+pub fn floors(world: &World) -> Vec<i16> {
+    let highest = columns()
+        .filter_map(|(x, y)| Some(world.column(x, y)?.ground))
+        .max()
+        .unwrap_or(0);
+    let mut floors: Vec<_> = (BOTTOM.saturating_add(1)..=highest)
+        .filter(|z| z.saturating_sub(FIRST).rem_euclid(GAP) == 0)
+        .collect();
+    floors.reverse();
+    floors
+}
+
+/// Water widens caves in limestone and sandstone. Lava leaves tunnels, and other rock has few.
+const fn hollowness(province: Province) -> f32 {
+    match province {
+        Province::Basin => 0.012,
+        Province::Lava => 0.0,
+        Province::Belt => -0.008,
+        Province::Shield => -0.016,
+    }
+}
+
+pub fn hollow(world: &mut World, floors: &[i16]) {
     let seed = world.seed;
-    for (floor, purpose) in FLOORS.into_iter().zip([15, 16, 17]) {
+    for (floor, turn) in floors.iter().copied().zip((0..6_u8).cycle()) {
+        let purpose = turn.wrapping_add(15);
+        // Floors with the same purpose lie at another place of the noise.
+        let shift = f32::from(floor) * 37.0;
         for (x, y) in columns() {
-            let (u, v) = (f32::from(x), f32::from(y));
+            let Some(column) = world.column(x, y) else {
+                continue;
+            };
+            if column.ground < floor.saturating_add(3) {
+                continue;
+            }
+            let (u, v) = (f32::from(x) + shift, f32::from(y));
             // Galleries follow the zero line of the noise, and halls fill its high ground.
-            // Caves grow wider with depth.
-            let depth = f32::from(floor) * -0.006;
-            let gallery = rough(u, v, 34.0, 2, purpose, seed).abs() < 0.05 + depth;
+            let ease = hollowness(column.province);
+            let live = smooth(u, v, 95.0, purpose.wrapping_add(8), seed) > ease.mul_add(-8.0, -0.1);
+            if !live {
+                continue;
+            }
+            let gallery = rough(u, v, 38.0, 2, purpose, seed).abs() < 0.05 + ease;
             let hall = || {
                 let grain = smooth(u, v, 5.0, purpose, seed);
-                let broad = smooth(u, v, 24.0, purpose.wrapping_add(4), seed);
-                grain.mul_add(0.12, broad) > 0.56 - depth
+                let broad = smooth(u, v, 30.0, purpose.wrapping_add(100), seed);
+                grain.mul_add(0.12, broad) > 0.55 - ease
             };
-            let live = || smooth(u, v, 95.0, purpose.wrapping_add(8), seed) > -0.22 - depth;
-            if live() && (gallery || hall()) {
+            if gallery || hall() {
                 world.set(Cell(x, y, floor), Block::Floor(Terrain::Stone));
             }
         }
     }
     let mut zones = Zones::of(world);
-    for floor in FLOORS {
+    for floor in floors {
         for (x, y) in columns() {
-            let cell = Cell(x, y, floor);
-            if world.open(cell) && zones.size(cell) < SMALL {
+            let cell = Cell(x, y, *floor);
+            if world.block(cell) == Some(Block::Floor(Terrain::Stone)) && zones.size(cell) < SMALL {
                 let above = world.block(cell.offset((0, 0), 1));
                 world.set(cell, above.unwrap_or(Block::Air));
             }
         }
     }
+}
+
+/// Digs straight out of the caves that come close to a slope.
+fn open_hillsides(world: &mut World, zones: &mut Zones, floors: &[i16]) -> Vec<Cell> {
+    let seed = world.seed;
+    let mut mouths = Vec::new();
+    let mut taken = HashSet::new();
+    for floor in floors.iter().copied() {
+        for (x, y) in columns() {
+            let foot = Cell(x, y, floor);
+            if world.block(foot) != Some(Block::Floor(Terrain::Stone))
+                || roll(x, y, 38, seed) % 3 > 0
+            {
+                continue;
+            }
+            let sector = (x.div_euclid(40), y.div_euclid(40), floor);
+            if taken.contains(&sector) {
+                continue;
+            }
+            for way in SIDES {
+                let along =
+                    |by: i16| foot.offset((way.0.saturating_mul(by), way.1.saturating_mul(by)), 0);
+                // The first cell that is not rock must be open ground under the sky.
+                let end = (1..=GATE).find(|by| !world.block(along(*by)).is_some_and(Block::solid));
+                let Some(end) = end.filter(|by| *by > 1) else {
+                    continue;
+                };
+                let out = along(end);
+                if !plain(world.block(out)) || !world.outdoors(out) {
+                    continue;
+                }
+                for by in 1..end {
+                    let cell = along(by);
+                    // Where the roof would be thinner than a level, the way lies open to the sky.
+                    let ground = world.top(cell.0, cell.1, TOP).map_or(floor, |(c, _)| c.2);
+                    if ground <= floor.saturating_add(1) {
+                        world.set(cell.offset((0, 0), 1), Block::Air);
+                    }
+                    world.set(cell, Block::Floor(Terrain::Stone));
+                }
+                zones.join(foot, out);
+                mouths.push(out);
+                taken.insert(sector);
+                break;
+            }
+        }
+    }
+    mouths
 }
 
 /// A straight tunnel, two tiles wide, climbing from a cave floor.
@@ -150,33 +236,31 @@ fn flat_around(world: &World, cell: Cell) -> bool {
 }
 
 /// Digs the tunnels and gives the places where they reach the surface.
-pub fn link(world: &mut World, zones: &mut Zones) -> Vec<Cell> {
+pub fn link(world: &mut World, zones: &mut Zones, floors: &[i16]) -> Vec<Cell> {
     let seed = world.seed;
     let mut used = HashSet::new();
-    let mut mouths = Vec::new();
+    let mut mouths = open_hillsides(world, zones, floors);
     // From the surface down, so that each floor of caves joins one that is already reached.
-    let above = [None, Some(-2), Some(-5)];
-    for ((floor, above), spacing) in FLOORS.into_iter().zip(above).zip([44, 52, 60]) {
+    for floor in floors.iter().copied() {
         let mut tunnels = Vec::new();
         for (x, y) in columns() {
             let foot = Cell(x, y, floor);
-            if !world.open(foot) {
+            if world.block(foot) != Some(Block::Floor(Terrain::Stone)) {
                 continue;
             }
+            let ground = world.column(x, y).map_or(0, |c| c.ground);
             for way in SIDES {
                 if !world.block(foot.offset(way, 0)).is_some_and(Block::solid) {
                     continue;
                 }
-                let climbs = above.map_or(2..=6, |z: i16| {
-                    let climb = z.saturating_sub(floor);
-                    climb..=climb
-                });
-                for climb in climbs {
+                let near = ground.saturating_sub(floor) <= 12;
+                let exits = (2..=9_i16).filter(|_| near).map(|climb| (climb, true));
+                for (climb, exit) in exits.chain([(GAP, false)]) {
                     let tunnel = Tunnel {
                         foot,
                         way,
                         climb,
-                        exit: above.is_none(),
+                        exit,
                     };
                     if tunnel.fits(world, &used) {
                         tunnels.push(tunnel);
@@ -184,15 +268,17 @@ pub fn link(world: &mut World, zones: &mut Zones) -> Vec<Cell> {
                 }
             }
         }
-        tunnels.sort_by_key(|t| roll(t.foot.0, t.foot.1, 18, seed));
+        tunnels.sort_by_key(|t| (!t.exit, roll(t.foot.0, t.foot.1, 18, seed)));
         let mut sectors = HashSet::new();
         for tunnel in tunnels {
             let end = tunnel.landing(tunnel.foot);
+            let spacing = if tunnel.exit { 60 } else { 52 };
             let sector = (
                 tunnel.foot.0.div_euclid(spacing),
                 tunnel.foot.1.div_euclid(spacing),
+                tunnel.exit,
             );
-            let wanted = !sectors.contains(&sector) && chance(sector.0, sector.1, 19, seed) < 0.7;
+            let wanted = !sectors.contains(&sector) && chance(sector.0, sector.1, 19, seed) < 0.6;
             if (wanted || !zones.joined(tunnel.foot, end)) && tunnel.fits(world, &used) {
                 tunnel.dig(world, &mut used);
                 zones.join(tunnel.foot, end);

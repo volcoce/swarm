@@ -5,12 +5,12 @@ use crate::world::{Block, Cell, Direction, Region, SIDES, TOP, Terrain, World};
 use std::collections::HashMap;
 
 /// Widest water that a ford crosses.
-const FORD: i16 = 8;
+const FORD: i16 = 12;
 
 /// The parts of the map that can be walked without a break.
 pub struct Zones {
-    /// Number of the zone of each cell, or zero.
-    label: Vec<u32>,
+    /// Number of the zone of each cell, or zero. Slices without any open cell stay empty.
+    label: Vec<Vec<u32>>,
     /// A zone that was joined to another one points to it.
     parent: HashMap<u32, u32>,
     size: HashMap<u32, u32>,
@@ -25,9 +25,8 @@ impl Zones {
         };
         let mut last = 0_u32;
         for (x, y) in columns() {
-            for z in crate::world::BOTTOM..=TOP {
-                let cell = Cell(x, y, z);
-                if world.open(cell) && zones.raw(cell) == 0 {
+            for (cell, block) in world.detail(x, y) {
+                if block.open() && zones.raw(cell) == 0 {
                     last = last.saturating_add(1);
                     let size = zones.flood(world, cell, last);
                     zones.size.insert(last, size);
@@ -39,17 +38,22 @@ impl Zones {
 
     fn raw(&self, cell: Cell) -> u32 {
         World::slot(cell)
-            .and_then(|i| self.label.get(i))
-            .copied()
+            .and_then(|(slice, place)| self.label.get(slice)?.get(place).copied())
             .unwrap_or(0)
     }
 
     fn mark(&mut self, cell: Cell, zone: u32) {
-        if let Some(i) = World::slot(cell) {
-            if self.label.len() <= i {
-                self.label.resize(i.saturating_add(1), 0);
+        let Some((slice, place)) = World::slot(cell) else {
+            return;
+        };
+        if self.label.len() <= slice {
+            self.label.resize(slice.saturating_add(1), Vec::new());
+        }
+        if let Some(labels) = self.label.get_mut(slice) {
+            if labels.is_empty() {
+                labels.resize(World::slice(), 0);
             }
-            if let Some(slot) = self.label.get_mut(i) {
+            if let Some(slot) = labels.get_mut(place) {
                 *slot = zone;
             }
         }

@@ -124,6 +124,21 @@ pub fn drain(height: &Grid<f32>, rain: &Grid<f32>, still: &Grid<bool>) -> Drain 
     }
 }
 
+impl Drain {
+    /// Gives flat water a slope toward its outlet.
+    pub fn tilted(mut self, step: f32) -> Self {
+        for (x, y) in self.order.iter().copied() {
+            let Some((u, v)) = self.outlet.get(x, y).filter(|o| *o != (x, y)) else {
+                continue;
+            };
+            if let (Some(own), Some(below)) = (self.filled.get(x, y), self.filled.get(u, v)) {
+                self.filled.set(x, y, own.max(below + step));
+            }
+        }
+        self
+    }
+}
+
 /// Running water digs, and digs more where there is more of it. This opens valleys through the
 /// mountains and lets most hollows drain.
 pub fn erode(mut height: Grid<f32>, rain: &Grid<f32>, still: &Grid<bool>) -> Grid<f32> {
@@ -159,22 +174,6 @@ pub fn erode(mut height: Grid<f32>, rain: &Grid<f32>, still: &Grid<bool>) -> Gri
         });
     }
     height
-}
-
-/// Every river starts at a mountain spring and is followed downhill to the sea or the edge of the map.
-pub fn rivers(height: &Grid<f32>, drain: &Drain, spring: f32) -> Grid<bool> {
-    let mut river = Grid::new(false);
-    for (x, y) in drain.order.iter().rev().copied() {
-        let spring = height.get(x, y).is_some_and(|h| h >= MOUNTAIN)
-            && drain.flow.get(x, y).is_some_and(|f| f >= spring);
-        if spring {
-            river.set(x, y, true);
-        }
-        if let (Some(true), Some((u, v))) = (river.get(x, y), drain.outlet.get(x, y)) {
-            river.set(u, v, true);
-        }
-    }
-    river
 }
 
 /// The great rivers of a planet. Each one gathers enough water, and rises on high ground, even if

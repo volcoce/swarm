@@ -1,14 +1,14 @@
 # Swarm
 
-A native Rust prototype for exploring a world as a lone survivor. Each game creates a different planet, with continents, seas and climates. The player picks a place on it and explores a detailed area of 512 × 512 tiles on 16 levels, from −8 to +7. Macroquad handles the window, rendering and input. The world, map generation and movement modules run independently of the graphics context, so another view could be added without touching the rules. No browser or web runtime is needed.
+A native Rust prototype for exploring a world as a lone survivor. Each game creates a different planet, with continents, seas and climates. The player picks a place on it and explores an area of 1 km at human scale: one tile is 2 m wide, one level is 2 m high, and the heights and slopes are the true ones. Macroquad handles the window, rendering and input. The world, map generation and movement modules run independently of the graphics context, so another view could be added without touching the rules. No browser or web runtime is needed.
 
 At 1280 × 800 logical pixels the starting view spans about 40 columns, and `Tab` shows the whole area. Trees, boulders and open water block movement. Digging, gathering, factories and combat are outside this milestone.
 
 ## Planet
 
-A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same area, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 162,-132` to play in one place directly.
+A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same area, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 162,-132` to play near a tile directly. The map of the area (`Tab`) shows its full address, such as `--area 102,114,-200,110,-120,-10`, which opens exactly that area again.
 
-The planet is a map of 512 × 512 tiles. One of its tiles stands for 32 × 32 columns of an area, so an area covers 16 × 16 tiles. Each step follows from the ones before it:
+The planet is a map of 512 × 512 tiles of about 80 km, as wide as the Earth. Each step follows from the ones before it:
 
 - **Plates:** twelve plates carry the continents and the sea bed for three ages, and each age breaks the crust along other lines. Sea bed is born where plates part, sinks deeper as it ages, and dives under its neighbor where they meet, which raises coastal ranges and arcs of volcanoes. Continents that collide slow each other down and fold into high ranges. Ranges of the first ages end up far from any border, worn down to round hills. Hot spots stay in place and leave rows of islands behind them. The largest continent is beginning to break along a sunken valley. Planets that lack one of these are drawn again. The sea surrounds the map.
 - **Winds:** they are computed for July and for January from the pressure of the air, which sinks around 30 degrees and rises near the equator and around 60. The belts move toward the air that holds the most heat and moisture, which lies far inland in summer over a wide continent. Land is hotter than the sea in summer and colder in winter, and rain heats the air above it. The air answers to this heat over thousands of kilometers, which bends the winds and makes monsoons, and rain and winds are computed three times in turn. The rotation of the planet turns them aside, and the air goes around mountains. The map shows one day of each season, with its storms.
@@ -39,23 +39,35 @@ Known faults: Somalia, northern China and Patagonia are too wet, the summer rain
 
 The relief in `src/mapgen/earth.png` is a mean of ETOPO1 (NOAA, public domain), and its plates come from PB2002 (Bird, 2003). The measurements are not in the repository: temperature and rain from CRU CL 2.0 (New et al., 2002), climates from Beck et al. (2023, CC BY 4.0), winds from QuikSCAT, sea temperature from ERSST v5, currents from OSCAR, rivers from Natural Earth, and biomes from Ecoregions 2017 (Resolve, CC BY 4.0).
 
-## Area
+## From the planet to the ground
 
-- **Relief and water:** the planet gives the large forms, the coast, the great rivers and lakes, and the climate. Hills, ridges, streams, banks and beaches are added in detail. The sea has no fords, so islands stay out of reach unless ice leads to them.
-- **Underground:** the plates also decide the rock, in four kinds of large province on a base of granite: sandstone and limestone under quiet lowlands, slate and gneiss under the young ranges, basalt over sandstone around the volcanoes and the sunken valleys, and bare granite under the old worn ranges. Bare mountain ground shows the color of its rock. Caves cover levels −2, −5 and −8, and sloped tunnels join them to the surface.
-- **Ore:** it lies in veins inside the rock and never on open ground, and shows in caves and in cliffs that cut a vein. Lowlands have the most coal, mountains the most copper, and bare granite the most gold. Coal only occurs in sandstone and limestone, and gold only in granite.
-- **Start:** the suggested area is mild, with forest, open land, rivers and mountains, and the sea where possible. Trees, berries, fresh water and a cave with iron, copper and coal lie within a short walk. Harsher areas may lack water, or ore in the first cave.
-- **Distance:** deposits grow larger and richer away from the start. A deposit is poor, fair or rich, and shows more pieces when richer.
+The player goes closer in three steps, and each map is drawn from the one before, with what was too small to show there:
 
-The generator is in `src/mapgen`. The map is stored in pieces of 32 × 32 columns, so that it can be extended later. The sizes, the number of levels and the amounts are first guesses to adjust by playing.
+| Map | Width | One cell | What it adds |
+| --- | --- | --- | --- |
+| Region | 330 km | 640 m | ranges, valleys, coasts, rivers |
+| District | 20 km | 40 m | hills, streams, small lakes |
+| Area | 1 km | 2 m | slopes, banks, beaches, pools |
+
+- **Relief and water:** the height of the ground is counted in meters all the way down. Rivers keep their course and their water from one map to the next, and their width follows their water: a river that carries a hundred times more is ten times as wide. Water never climbs. Steep ground breaks into ridges, and flat ground stays flat.
+- **Climate:** temperature falls with the height of each cell. Biomes change along the slopes, and the ground close to fresh water is greener. Marshes only form on flat ground next to water.
+- **Start:** a place is suggested on every map, with water, slopes, woods and open land close together. Any land can be chosen. An area is only 1 km wide, so most of them show a single landscape and not a sample of everything.
+- **Underground:** the plates decide the rock, in four kinds of large province on a base of granite: sandstone and limestone under quiet lowlands, slate and gneiss under the young ranges, basalt over sandstone around the volcanoes and the sunken valleys, and bare granite under the old worn ranges. The layers are 15 to 40 levels thick, and valleys cut into the lower ones.
+- **Caves:** there is a floor of caves every 10 levels. Sloped tunnels join them to each other and to the surface, and some open straight into a hillside. Limestone has the most. Deep caves may have no way in.
+- **Ore:** it lies inside the rock and never on open ground, and shows in caves. Copper is found from 2 levels below the ground, coal from 6, iron from 12 and gold from 30. Coal only occurs in sandstone and limestone, and gold only in granite. Deposits grow larger and richer with depth and away from the start.
+- **What the suggested place offers:** trees, berries, fresh water and a cave with a little copper within a walk of about 160 m. Iron, coal and gold must be looked for in depth, or in another area. Harsh places may lack water, trees or a cave.
+
+The generator is in `src/mapgen`. The map is stored in pieces of 32 × 32 columns and slices of 8 levels, and a slice that is all rock or all air takes no room. The amounts are first guesses to adjust by playing.
 
 ## Levels
+
+There are 400 levels of 2 m: 64 below the lowest ground of the area and 335 above it. This holds the steepest square kilometers of the Himalayas, which climb by 600 m. Most areas climb by 20 to 150 m, and use 10 to 75 of these levels. `BOTTOM` and `TOP` in `src/world.rs` set these limits, and relief, caves and ores follow them. An area takes about 2 s to create and 90 MB of memory.
 
 Every cell of every level holds air, solid rock, a floor or a ramp, so a cave can lie under walkable ground. Ramps are the only way to change level. Their arrows point uphill.
 
 The map is seen from above at a slight tilt. Outdoors the whole landscape shows, hills included, and high ground turns transparent where it hides the player. Under a roof the ground is cut at the player's level, so that the cave is visible.
 
-`R` and `F` cut the ground at a chosen level. Solid ground there appears as a dark cut that hides what is above it. Lower levels stay visible through open air and look much dimmer with depth. The list on the right lights the viewed level and puts a dot next to the player's.
+`R` and `F` cut the ground at a chosen level. Solid ground there appears as a dark cut that hides what is above it. Lower levels stay visible through open air and look dimmer with depth. The list on the right lights the viewed level and puts a dot next to the player's, and the bar at the bottom gives the height above the sea.
 
 ## Run
 
@@ -65,7 +77,7 @@ On Apple Silicon, run `bash build-mac.command` to create the app and reveal it i
 
 ## Controls
 
-On the planet, click or use the arrow keys to move the area, then press Enter or click **Play here**. `V` changes the map: biomes, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates.
+On the planet, click or use the arrow keys to move the frame, then press Enter or click **Look closer**. Do the same on the region and on the district, where the button becomes **Play here**. Esc goes back to the wider map. `V` changes the map: biomes, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates.
 
 | Input | Action |
 | --- | --- |

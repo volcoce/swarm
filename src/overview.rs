@@ -2,10 +2,10 @@
 
 use crate::{
     layers::{Scale, along},
-    mapgen::{Planet, columns, hash},
+    mapgen::{Planet, Scene, columns, hash},
     player::Player,
     view::{FRESH, GOLD, INK, WHITE, dpi, label, region_color, surface_color},
-    world::{Block, Cell, HIGH, LOW, TOP, Terrain, World},
+    world::{Block, Cell, HIGH, LOW, Province, TOP, Terrain, World},
 };
 use macroquad::prelude::{
     Color, DrawTextureParams, FilterMode, Texture2D, clear_background, draw_circle, draw_rectangle,
@@ -44,11 +44,9 @@ pub fn pixels(world: &World) -> Vec<u8> {
                 _ => surface_color(world, cell, block, shade),
             });
             // Light comes from the north-west, and high ground is brighter.
-            let slope = cell
-                .2
-                .saturating_sub(height(x.saturating_sub(1), y.saturating_sub(1)));
-            let light =
-                f32::from(slope.clamp(-2, 2)).mul_add(0.13, f32::from(cell.2).mul_add(0.035, 0.84));
+            let slope = height(x.saturating_add(2), y.saturating_add(2))
+                .saturating_sub(height(x.saturating_sub(2), y.saturating_sub(2)));
+            let light = f32::from(slope.clamp(-5, 5)).mul_add(0.07, 0.94);
             let lit = |v: f32| (v * light).clamp(0.0, 1.0);
             Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0).into()
         })
@@ -92,6 +90,29 @@ pub fn tile_color(planet: &Planet, x: i16, y: i16) -> Color {
     let light = slope
         .clamp(-1.5, 1.5)
         .mul_add(0.18, tile.height.mul_add(0.02, 0.92));
+    let lit = |v: f32| (v * light).clamp(0.0, 1.0);
+    Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0)
+}
+
+/// The color of a cell of a region or of a district.
+pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16), shade: u8) -> Color {
+    if view.salt(x, y) {
+        if view.ice(planet, x, y) {
+            return Color::from_hex(0xcf_e4_ee);
+        }
+        let ground = view.ground.get(x, y).unwrap_or(0.0);
+        return along(DEPTHS, ground / -900.0);
+    }
+    if view.wet.get(x, y) == Some(true) {
+        return Color::from_hex(FRESH);
+    }
+    let province = view.province.get(x, y).unwrap_or(Province::Basin);
+    let (region, _) = view.biome(planet, x, y);
+    let color = Color::from_hex(region_color(region, province, shade));
+    if region.lake() {
+        return color;
+    }
+    let light = 1.0 + view.light(x, y);
     let lit = |v: f32| (v * light).clamp(0.0, 1.0);
     Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0)
 }
@@ -149,11 +170,16 @@ impl Overview {
         let (x, y) = place(player.cell);
         draw_circle(x, y, 7.0 * d, INK);
         draw_circle(x, y, 5.0 * d, GOLD);
-        let (x, y) = world.spot;
-        label(&format!("Area {x}, {y}"), 16.0, 31.0, GOLD);
+        let crate::mapgen::Place {
+            tile,
+            region,
+            district,
+        } = world.place;
+        let place = [tile, region, district].map(|(x, y)| format!("{x},{y}"));
+        label(&format!("Area {}", place.join(",")), 16.0, 31.0, GOLD);
         label(
-            "Circle: you  ·  Square: start  ·  Tab to close",
-            190.0,
+            "Circle: you  ·  Square: start  ·  1 km across  ·  Tab to close",
+            380.0,
             31.0,
             WHITE,
         );

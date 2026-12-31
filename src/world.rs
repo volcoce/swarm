@@ -1,7 +1,10 @@
 //! The map and its movement rules. Nothing here knows how the map is drawn.
 
 pub use crate::region::Region;
-use crate::{mapgen::Planet, region::Zone};
+use crate::{
+    mapgen::{Place, Planet, Scene},
+    region::Zone,
+};
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, HashSet, VecDeque},
@@ -10,9 +13,13 @@ use std::{
 /// First and last column, and first and last row.
 pub const LOW: i16 = -256;
 pub const HIGH: i16 = 255;
-pub const BOTTOM: i16 = -8;
-pub const TOP: i16 = 7;
-const LEVELS: usize = 16;
+/// First and last level. Level 0 is the lowest ground of the area, and a level is as high as a
+/// column is wide. Relief, caves and ores follow these numbers.
+pub const BOTTOM: i16 = -64;
+pub const TOP: i16 = 335;
+/// The levels are stored in slices, and a slice that is all rock or all air takes no room.
+const SLICE: usize = 8;
+const SLICES: usize = 50;
 
 /// The map is stored in square pieces, so that it can grow without moving what exists.
 const CHUNK: i16 = 32;
@@ -219,47 +226,122 @@ impl Block {
     }
 }
 
-/// One square piece of the map. The levels of a column lie next to each other.
+/// A few levels of a piece of the map.
+#[derive(Clone)]
+enum Slice {
+    Same(Block),
+    Each(Vec<Block>),
+}
+
+/// What is known about a whole column.
+#[derive(Clone, Copy)]
+pub struct Column {
+    /// Level of the ground when the map was made.
+    pub ground: i16,
+    /// Level from which the layers of rock are counted.
+    pub cover: i16,
+    pub region: Region,
+    pub province: Province,
+    /// Where the bottom of the sea is close.
+    pub shallow: bool,
+}
+
+const BARE: Column = Column {
+    ground: 0,
+    cover: 0,
+    region: Region::Grassland(Zone::Temperate),
+    province: Province::Basin,
+    shallow: false,
+};
+
+/// One square piece of the map.
 #[derive(Clone)]
 struct Chunk {
-    blocks: Vec<Block>,
+    slices: Vec<Slice>,
     /// The highest level of each column that is not air.
     crest: Vec<i16>,
-    regions: Vec<Region>,
-    provinces: Vec<Province>,
-    /// Where the bottom of the sea is close.
-    shallows: Vec<bool>,
+    columns: Vec<Column>,
+}
+
+/// The slice that holds a height, and the place of a cell in it.
+fn cut(column: usize, height: usize) -> Option<(usize, usize)> {
+    let place = height
+        .checked_rem(SLICE)?
+        .checked_mul(CHUNK_AREA)?
+        .checked_add(column)?;
+    Some((height.checked_div(SLICE)?, place))
 }
 
 impl Chunk {
     fn new() -> Self {
         Self {
-            blocks: vec![Block::Air; CHUNK_AREA.saturating_mul(LEVELS)],
+            slices: vec![Slice::Same(Block::Air); SLICES],
             crest: vec![BOTTOM; CHUNK_AREA],
-            regions: vec![Region::Grassland(Zone::Temperate); CHUNK_AREA],
-            provinces: vec![Province::Basin; CHUNK_AREA],
-            shallows: vec![false; CHUNK_AREA],
+            columns: vec![BARE; CHUNK_AREA],
         }
     }
 
-    fn column(&self, column: usize) -> &[Block] {
-        let start = column.saturating_mul(LEVELS);
-        self.blocks
-            .get(start..start.saturating_add(LEVELS))
-            .unwrap_or_default()
+    fn get(&self, column: usize, height: usize) -> Option<Block> {
+        let (slice, place) = cut(column, height)?;
+        match self.slices.get(slice)? {
+            Slice::Same(block) => Some(*block),
+            Slice::Each(blocks) => blocks.get(place).copied(),
+        }
     }
 
     fn set(&mut self, column: usize, height: usize, block: Block) {
-        let place = column.saturating_mul(LEVELS).saturating_add(height);
-        if let Some(slot) = self.blocks.get_mut(place) {
-            *slot = block;
+        let Some((slice, place)) = cut(column, height) else {
+            return;
+        };
+        let Some(slice) = self.slices.get_mut(slice) else {
+            return;
+        };
+        if let Slice::Same(known) = slice {
+            if *known == block {
+                return;
+            }
+            *slice = Slice::Each(vec![*known; CHUNK_AREA.saturating_mul(SLICE)]);
         }
-        let top = self.column(column).iter().rposition(|b| *b != Block::Air);
-        let top = top.and_then(|h| i16::try_from(h).ok()).unwrap_or(0);
-        if let Some(crest) = self.crest.get_mut(column) {
-            *crest = BOTTOM.saturating_add(top);
+        if let Slice::Each(blocks) = slice {
+            if let Some(slot) = blocks.get_mut(place) {
+                *slot = block;
+            }
+        }
+        let level = level_at(height);
+        let crest = self.crest.get(column).copied().unwrap_or(BOTTOM);
+        let crest = if block != Block::Air {
+            crest.max(level)
+        } else if level == crest {
+            let below = (0..height).rev();
+            let top = below.into_iter().find(|h| {
+                let block = self.get(column, *h);
+                block.is_some_and(|b| b != Block::Air)
+            });
+            level_at(top.unwrap_or(0))
+        } else {
+            crest
+        };
+        if let Some(slot) = self.crest.get_mut(column) {
+            *slot = crest;
         }
     }
+
+    /// Gives back the room of slices that turned out to be all alike.
+    fn pack(&mut self) {
+        for slice in &mut self.slices {
+            if let Slice::Each(blocks) = slice {
+                if let Some(first) = blocks.first().copied() {
+                    if blocks.iter().all(|block| *block == first) {
+                        *slice = Slice::Same(first);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn level_at(height: usize) -> i16 {
+    BOTTOM.saturating_add(i16::try_from(height).unwrap_or(0))
 }
 
 /// The piece that holds a column, and the place of the column in it.
@@ -294,20 +376,21 @@ pub struct World {
     pub seed: u16,
     /// The seed of the planet, and the place on it.
     pub planet: u16,
-    pub spot: (i16, i16),
+    pub place: Place,
+    /// Meters above the sea of level 0.
+    pub base: f32,
     /// Where the player begins.
     pub start: Cell,
     chunks: Vec<Chunk>,
 }
 
 impl World {
-    /// The area around a place on a planet.
-    pub fn new(planet: &Planet, spot: (i16, i16)) -> Self {
-        let [a, b, ..] = crate::mapgen::hash(spot.0, spot.1, planet.seed);
-        let mut world = Self::empty(u16::from_le_bytes([a, b]));
+    /// The ground seen in the closest view.
+    pub fn new(planet: &Planet, scene: &Scene) -> Self {
+        let mut world = Self::empty(scene.seed(planet));
         world.planet = planet.seed;
-        world.spot = spot;
-        crate::mapgen::fill(&mut world, planet);
+        world.place = scene.place;
+        crate::mapgen::fill(&mut world, planet, scene);
         world
     }
 
@@ -315,7 +398,8 @@ impl World {
         Self {
             seed,
             planet: seed,
-            spot: (0, 0),
+            place: Place::default(),
+            base: 0.0,
             start: Cell::default(),
             chunks: vec![Chunk::new(); CHUNKS],
         }
@@ -329,64 +413,90 @@ impl World {
         }
     }
 
-    pub fn set_region(&mut self, x: i16, y: i16, region: Region) {
-        if let Some((chunk, column)) = locate(x, y) {
+    pub fn set_column(&mut self, x: i16, y: i16, column: Column) {
+        if let Some((chunk, place)) = locate(x, y) {
             let chunk = self.chunks.get_mut(chunk);
-            if let Some(slot) = chunk.and_then(|c| c.regions.get_mut(column)) {
-                *slot = region;
+            if let Some(slot) = chunk.and_then(|c| c.columns.get_mut(place)) {
+                *slot = column;
             }
         }
     }
 
-    pub fn region(&self, x: i16, y: i16) -> Option<Region> {
+    pub fn column(&self, x: i16, y: i16) -> Option<Column> {
         let (chunk, column) = locate(x, y)?;
-        self.chunks.get(chunk)?.regions.get(column).copied()
-    }
-
-    pub fn set_shallow(&mut self, x: i16, y: i16) {
-        if let Some((chunk, column)) = locate(x, y) {
-            let chunk = self.chunks.get_mut(chunk);
-            if let Some(slot) = chunk.and_then(|c| c.shallows.get_mut(column)) {
-                *slot = true;
-            }
-        }
+        self.chunks.get(chunk)?.columns.get(column).copied()
     }
 
     pub fn shallow(&self, x: i16, y: i16) -> bool {
-        locate(x, y)
-            .and_then(|(chunk, column)| self.chunks.get(chunk)?.shallows.get(column).copied())
-            .unwrap_or(false)
-    }
-
-    pub fn set_province(&mut self, x: i16, y: i16, province: Province) {
-        if let Some((chunk, column)) = locate(x, y) {
-            let chunk = self.chunks.get_mut(chunk);
-            if let Some(slot) = chunk.and_then(|c| c.provinces.get_mut(column)) {
-                *slot = province;
-            }
-        }
+        self.column(x, y).is_some_and(|c| c.shallow)
     }
 
     pub fn province(&self, x: i16, y: i16) -> Option<Province> {
-        let (chunk, column) = locate(x, y)?;
-        self.chunks.get(chunk)?.provinces.get(column).copied()
+        self.column(x, y).map(|c| c.province)
     }
 
-    /// A number of its own for each cell of the map.
-    pub fn slot(cell: Cell) -> Option<usize> {
+    pub fn region(&self, x: i16, y: i16) -> Option<Region> {
+        self.column(x, y).map(|c| c.region)
+    }
+
+    /// The columns of each square piece, one piece after the other.
+    pub fn pieces() -> impl Iterator<Item = (i16, i16)> {
+        let along = || (LOW..=HIGH).filter(|v| v.rem_euclid(CHUNK) == 0);
+        along().flat_map(move |y| along().map(move |x| (x, y)))
+    }
+
+    pub fn piece((x, y): (i16, i16)) -> impl Iterator<Item = (i16, i16)> {
+        (0..CHUNK).flat_map(move |dy| {
+            (0..CHUNK).map(move |dx| (x.saturating_add(dx), y.saturating_add(dy)))
+        })
+    }
+
+    /// Gives back the room that a finished piece does not need.
+    pub fn pack(&mut self, (x, y): (i16, i16)) {
+        if let Some(chunk) = locate(x, y).and_then(|(chunk, _)| self.chunks.get_mut(chunk)) {
+            chunk.pack();
+        }
+    }
+
+    /// Every cell of a column that is neither plain rock nor open air for a whole slice around.
+    pub fn detail(&self, x: i16, y: i16) -> impl Iterator<Item = (Cell, Block)> + '_ {
+        let known = locate(x, y).and_then(|(c, column)| Some((self.chunks.get(c)?, column)));
+        known.into_iter().flat_map(move |(chunk, column)| {
+            let slices = chunk.slices.iter().enumerate();
+            slices.flat_map(move |(n, slice)| {
+                let from = n.saturating_mul(SLICE);
+                let blocks = match slice {
+                    Slice::Same(_) => None,
+                    Slice::Each(blocks) => Some(blocks),
+                };
+                blocks.into_iter().flat_map(move |blocks| {
+                    (0..SLICE).filter_map(move |h| {
+                        let place = h.checked_mul(CHUNK_AREA)?.checked_add(column)?;
+                        let level = level_at(from.saturating_add(h));
+                        Some((Cell(x, y, level), blocks.get(place).copied()?))
+                    })
+                })
+            })
+        })
+    }
+
+    /// The slice of the map that holds a cell, and the place of the cell in it.
+    pub fn slot(cell: Cell) -> Option<(usize, usize)> {
         let (chunk, column) = locate(cell.0, cell.1)?;
-        chunk
-            .checked_mul(CHUNK_AREA)?
-            .checked_add(column)?
-            .checked_mul(LEVELS)?
-            .checked_add(height_of(cell.2)?)
+        let (slice, place) = cut(column, height_of(cell.2)?)?;
+        Some((chunk.checked_mul(SLICES)?.checked_add(slice)?, place))
+    }
+
+    /// Number of cells in a slice.
+    pub const fn slice() -> usize {
+        CHUNK_AREA.saturating_mul(SLICE)
     }
 
     /// The content of a cell, or nothing outside the map.
     pub fn block(&self, cell: Cell) -> Option<Block> {
         let (chunk, column) = locate(cell.0, cell.1)?;
         let height = height_of(cell.2)?;
-        self.chunks.get(chunk)?.column(column).get(height).copied()
+        self.chunks.get(chunk)?.get(column, height)
     }
 
     pub fn open(&self, cell: Cell) -> bool {
@@ -397,15 +507,15 @@ impl World {
     pub fn top(&self, x: i16, y: i16, level: i16) -> Option<(Cell, Block)> {
         let (chunk, column) = locate(x, y)?;
         let chunk = self.chunks.get(chunk)?;
-        let level = level.min(chunk.crest.get(column).copied()?);
-        let blocks = chunk.column(column).get(..=height_of(level)?)?;
-        let (height, block) = blocks
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, b)| **b != Block::Air)?;
-        let z = BOTTOM.checked_add(i16::try_from(height).ok()?)?;
-        Some((Cell(x, y, z), *block))
+        let mut level = level.min(chunk.crest.get(column).copied()?);
+        while level >= BOTTOM {
+            let block = chunk.get(column, height_of(level)?)?;
+            if block != Block::Air {
+                return Some((Cell(x, y, level), block));
+            }
+            level = level.checked_sub(1)?;
+        }
+        None
     }
 
     /// Whether nothing but air stands above a cell.
