@@ -100,15 +100,34 @@ impl Region {
     }
 }
 
+/// A large part of the map that shares its layers of rock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Province {
+    /// An old seabed under the lowlands.
+    Basin,
+    /// Folded rock under the mountains.
+    Belt,
+    /// Lava that covered older rock.
+    Lava,
+    /// Granite laid bare.
+    Shield,
+}
+
 /// What solid ground is made of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Rock {
     Earth,
-    /// Laid down by old seas. The only rock with coal.
+    /// Old sand, pressed together. May hold coal.
+    Sandstone,
+    /// Laid down by old seas. May hold coal.
     Limestone,
+    /// Old mud, folded and pressed.
+    Slate,
     /// Changed by heat and weight.
     Gneiss,
-    /// The deepest rock. The only one with gold.
+    /// Cooled lava.
+    Basalt,
+    /// The base of everything. The only rock with gold.
     Granite,
     Ore(Ore, Grade),
 }
@@ -168,6 +187,9 @@ impl Block {
         match self {
             Self::Air => "Open air".to_owned(),
             Self::Solid(Rock::Earth) => "Earth".to_owned(),
+            Self::Solid(Rock::Sandstone) => "Sandstone".to_owned(),
+            Self::Solid(Rock::Slate) => "Slate".to_owned(),
+            Self::Solid(Rock::Basalt) => "Basalt".to_owned(),
             Self::Solid(Rock::Limestone) => "Limestone".to_owned(),
             Self::Solid(Rock::Gneiss) => "Gneiss".to_owned(),
             Self::Solid(Rock::Granite) => "Granite".to_owned(),
@@ -197,6 +219,7 @@ struct Chunk {
     /// The highest level of each column that is not air.
     crest: Vec<i16>,
     regions: Vec<Region>,
+    provinces: Vec<Province>,
 }
 
 impl Chunk {
@@ -205,6 +228,7 @@ impl Chunk {
             blocks: vec![Block::Air; CHUNK_AREA.saturating_mul(LEVELS)],
             crest: vec![BOTTOM; CHUNK_AREA],
             regions: vec![Region::Meadow; CHUNK_AREA],
+            provinces: vec![Province::Basin; CHUNK_AREA],
         }
     }
 
@@ -297,6 +321,20 @@ impl World {
     pub fn region(&self, x: i16, y: i16) -> Option<Region> {
         let (chunk, column) = locate(x, y)?;
         self.chunks.get(chunk)?.regions.get(column).copied()
+    }
+
+    pub fn set_province(&mut self, x: i16, y: i16, province: Province) {
+        if let Some((chunk, column)) = locate(x, y) {
+            let chunk = self.chunks.get_mut(chunk);
+            if let Some(slot) = chunk.and_then(|c| c.provinces.get_mut(column)) {
+                *slot = province;
+            }
+        }
+    }
+
+    pub fn province(&self, x: i16, y: i16) -> Option<Province> {
+        let (chunk, column) = locate(x, y)?;
+        self.chunks.get(chunk)?.provinces.get(column).copied()
     }
 
     /// A number of its own for each cell of the map.

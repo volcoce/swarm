@@ -2,7 +2,10 @@ use crate::{
     direction,
     player::Player,
     view::{cell_at, veil},
-    world::{BOTTOM, Block, Cell, Grade, HIGH, LOW, Ore, Region, Rock, SIDES, TOP, Terrain, World},
+    world::{
+        BOTTOM, Block, Cell, Grade, HIGH, LOW, Ore, Province, Region, Rock, SIDES, TOP, Terrain,
+        World,
+    },
 };
 use macroquad::prelude::KeyCode;
 use std::{
@@ -85,6 +88,9 @@ fn print_of(world: &World) -> u64 {
             Some(Block::Solid(Rock::Limestone)) => 3,
             Some(Block::Solid(Rock::Gneiss)) => 4,
             Some(Block::Solid(Rock::Granite)) => 11,
+            Some(Block::Solid(Rock::Sandstone)) => 12,
+            Some(Block::Solid(Rock::Slate)) => 13,
+            Some(Block::Solid(Rock::Basalt)) => 14,
             Some(Block::Solid(Rock::Ore(..))) => 5,
             Some(Block::Ramp(_)) => 6,
             Some(Block::Floor(Terrain::Water)) => 7,
@@ -114,7 +120,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().iter().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 4_360_831_065_996_324_242);
+    assert_eq!(print_of(&again), 2_880_866_850_966_734_410);
 }
 
 #[test]
@@ -324,18 +330,50 @@ fn marshes_are_low_and_flat_and_next_to_water() {
 }
 
 #[test]
-fn coal_is_shallow_and_gold_is_deep() {
+fn every_map_has_four_provinces_that_fit_the_land() {
     for world in worlds() {
-        let mut found: HashMap<Ore, HashSet<i16>> = HashMap::new();
+        let mut lands: HashMap<Province, (f64, f64)> = HashMap::new();
+        for cell in cells().filter(|c| c.2 == BOTTOM) {
+            let ground = world.top(cell.0, cell.1, TOP).map_or(0, |(c, _)| c.2);
+            if let Some(province) = world.province(cell.0, cell.1) {
+                let land = lands.entry(province).or_default();
+                *land = (land.0 + f64::from(ground), land.1 + 1.0);
+            }
+            // Granite, or a vein or a cave in it, is at the bottom of everything.
+            assert!(matches!(
+                world.block(cell),
+                Some(
+                    Block::Solid(Rock::Granite | Rock::Ore(..)) | Block::Floor(_) | Block::Ramp(_)
+                )
+            ));
+        }
+        let mean = |province| lands.get(&province).map_or(0.0, |(sum, count)| sum / count);
+        assert_eq!(lands.len(), 4, "seed {}", world.seed);
+        assert!(lands.values().all(|(_, count)| *count > 10_000.0));
+        assert!(mean(Province::Belt) > mean(Province::Basin) + 2.0);
+    }
+}
+
+#[test]
+fn each_province_has_its_own_ores() {
+    for world in worlds() {
+        let mut found: HashMap<(Province, Ore), u32> = HashMap::new();
         for cell in cells() {
-            if let Some(Block::Solid(Rock::Ore(ore, _))) = world.block(cell) {
-                found.entry(ore).or_default().insert(cell.2);
+            if let (Some(Block::Solid(Rock::Ore(ore, _))), Some(province)) =
+                (world.block(cell), world.province(cell.0, cell.1))
+            {
+                let count = found.entry((province, ore)).or_default();
+                *count = count.saturating_add(1);
             }
         }
-        let levels = |ore| found.get(&ore).cloned().unwrap_or_default();
-        assert!(levels(Ore::Coal).iter().all(|z| *z >= -5));
-        assert!(levels(Ore::Gold).iter().all(|z| *z <= -3));
-        assert_eq!(found.len(), 4);
+        let count = |province, ore| found.get(&(province, ore)).copied().unwrap_or(0);
+        // Folded rock and granite never held the plants that turn into coal.
+        assert_eq!(count(Province::Belt, Ore::Coal), 0);
+        assert_eq!(count(Province::Shield, Ore::Coal), 0);
+        assert!(count(Province::Basin, Ore::Coal) > count(Province::Basin, Ore::Copper));
+        assert!(count(Province::Belt, Ore::Copper) > count(Province::Belt, Ore::Iron));
+        assert!(count(Province::Shield, Ore::Gold) > count(Province::Shield, Ore::Iron));
+        assert!(count(Province::Lava, Ore::Iron) > 0 && count(Province::Lava, Ore::Copper) > 0);
     }
 }
 

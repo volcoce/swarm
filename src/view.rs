@@ -5,7 +5,8 @@ use crate::{
     overview::Overview,
     player::Player,
     world::{
-        BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Region, Rock, TOP, Terrain, World,
+        BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Province, Region, Rock, TOP,
+        Terrain, World,
     },
 };
 use macroquad::prelude::{
@@ -761,9 +762,12 @@ const fn ore_color(ore: Ore) -> u32 {
 const fn face_color(rock: Rock) -> u32 {
     match rock {
         Rock::Earth => 0x8d_6e_4c,
-        Rock::Limestone => 0x8b_85_78,
-        Rock::Gneiss => 0x5f_60_69,
-        Rock::Granite => 0x6e_52_52,
+        Rock::Sandstone => 0xb0_8a_58,
+        Rock::Limestone => 0xa3_9e_8c,
+        Rock::Slate => 0x5d_6b_78,
+        Rock::Gneiss => 0x6f_6c_7c,
+        Rock::Basalt => 0x3f_41_47,
+        Rock::Granite => 0x95_6c_65,
         Rock::Ore(ore, _) => ore_color(ore),
     }
 }
@@ -778,9 +782,12 @@ pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 
     match block {
         Block::Air => 0x14_18_1c,
         Block::Solid(Rock::Earth) => 0x5a_46_34,
-        Block::Solid(Rock::Limestone) => 0x4c_4a_46,
-        Block::Solid(Rock::Gneiss) => 0x34_36_3f,
-        Block::Solid(Rock::Granite) => 0x35_28_2b,
+        Block::Solid(Rock::Sandstone) => 0x5c_4c_36,
+        Block::Solid(Rock::Limestone) => 0x50_4e_46,
+        Block::Solid(Rock::Slate) => 0x32_3c_46,
+        Block::Solid(Rock::Gneiss) => 0x3b_39_45,
+        Block::Solid(Rock::Basalt) => 0x22_23_28,
+        Block::Solid(Rock::Granite) => 0x4a_35_33,
         // Lighter than the rock around, so that coal shows too.
         Block::Solid(Rock::Ore(..)) => 0x75_71_6c,
         Block::Ramp(_) | Block::Floor(_) if cell.2 < 0 && !world.outdoors(cell) => {
@@ -792,7 +799,13 @@ pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 
         Block::Floor(Terrain::Clay) => 0xb8_7a_5e,
         Block::Floor(_) => match world.region(cell.0, cell.1) {
             Some(Region::Forest) => pick([0x74_9c_55, 0x7a_a2_58, 0x70_97_52]),
-            Some(Region::Rocky) => pick([0xa9_a5_92, 0xb0_ab_98, 0xa3_9f_8d]),
+            // Bare ground has the color of the rock below.
+            Some(Region::Rocky) => match world.province(cell.0, cell.1) {
+                Some(Province::Belt) => pick([0x8f_9a_a3, 0x97_a2_ab, 0x88_93_9c]),
+                Some(Province::Lava) => pick([0x74_74_7a, 0x7b_7b_81, 0x6d_6d_73]),
+                Some(Province::Shield) => pick([0xb9_9a_92, 0xc1_a2_99, 0xb1_93_8b]),
+                _ => pick([0xc4_ac_7e, 0xcb_b3_85, 0xbc_a4_77]),
+            },
             Some(Region::Snow) => pick([0xe2_e8_ec, 0xea_ef_f2, 0xdb_e3_e8]),
             Some(Region::Marsh) => pick([0x7a_84_56, 0x72_7c_52, 0x80_89_59]),
             _ => pick([0xa2_bf_68, 0xa9_c7_6e, 0xa5_c2_6a]),

@@ -3,6 +3,7 @@
 //! the start.
 
 use super::{
+    geology::{layer_at, ore_in},
     links::{Zones, plain},
     noise::{Grid, chance, columns, disk, length, roll},
     relief::Shore,
@@ -15,7 +16,7 @@ use std::collections::{HashMap, VecDeque, hash_map::Entry};
 /// The first floor of caves.
 const FIRST: i16 = -2;
 /// How far from the middle of the map the player may start.
-const CENTRAL: i16 = 110;
+const CENTRAL: i16 = 170;
 /// Distance at which deposits stop getting better.
 const FAR: f32 = 230.0;
 /// Walking distance within which the essentials are found.
@@ -29,7 +30,7 @@ const GALLERY: usize = 90;
 /// Free tiles needed around the start.
 const ROOM: usize = 350;
 /// How many good places are looked at closely before settling for less.
-const TRIES: usize = 200;
+const TRIES: usize = 600;
 
 /// A flat meadow with water and a cave entrance close by.
 pub fn choose_start(
@@ -87,7 +88,7 @@ pub fn choose_start(
         .unwrap_or_default()
 }
 
-/// Whether a short walk leads to a cave, to water and to enough free ground for the essentials.
+/// Whether a short walk leads to a cave in rock that holds the first ores, to water and to enough free ground for the essentials.
 fn is_handy(world: &World, start: Cell) -> bool {
     let steps = walk(world, start, OUTING);
     let wet = |cell: Cell| {
@@ -101,7 +102,7 @@ fn is_handy(world: &World, start: Cell) -> bool {
         && steps.keys().any(|c| wet(*c))
         && walk(world, start, VISIT)
             .keys()
-            .filter(|c| c.2 == FIRST)
+            .filter(|c| c.2 == FIRST && seabed(world, **c))
             .count()
             >= GALLERY
 }
@@ -275,18 +276,6 @@ fn clay(world: &mut World, shore: &Grid<Shore>) {
     }
 }
 
-/// The ore that a kind of rock may hold, as in Dwarf Fortress: coal only in rock laid down by
-/// old seas, which also holds most of the iron, and gold only in granite.
-const fn ore_in(rock: Rock, luck: u32) -> Option<Ore> {
-    match (rock, luck % 10) {
-        (Rock::Limestone, 0..=3) => Some(Ore::Coal),
-        (Rock::Limestone, 4..=7) | (Rock::Gneiss, 5..=9) => Some(Ore::Iron),
-        (Rock::Granite, 0..=4) => Some(Ore::Gold),
-        (Rock::Limestone | Rock::Gneiss | Rock::Granite, _) => Some(Ore::Copper),
-        _ => None,
-    }
-}
-
 /// A body of ore in the rock. Coal lies in wide, flat seams. Metals fill long, narrow cracks
 /// that lean as they go down.
 struct Vein {
@@ -350,18 +339,6 @@ impl Vein {
     }
 }
 
-/// The rock of a layer, also where a cave has emptied it.
-fn layer_at(world: &World, cell: Cell) -> Rock {
-    let ground = world
-        .top(cell.0, cell.1, TOP)
-        .map_or(0, |(c, _)| c.2.max(0));
-    if cell.2 < ground {
-        super::layer(cell.0, cell.1, cell.2, ground, world.seed)
-    } else {
-        Rock::Earth
-    }
-}
-
 fn veins(world: &mut World) {
     let seed = world.seed;
     for (level, purpose) in (BOTTOM..TOP).zip(40..) {
@@ -390,14 +367,17 @@ fn veins(world: &mut World) {
     }
 }
 
+/// Whether the rock was laid down by water and may hold coal, iron and copper alike.
+fn seabed(world: &World, cell: Cell) -> bool {
+    matches!(layer_at(world, cell), Rock::Sandstone | Rock::Limestone)
+}
+
 /// Iron, copper and coal in the cave next to the start.
 fn first_ores(world: &mut World) {
     let seed = world.seed;
     let mut spots: Vec<_> = walk(world, world.start, VISIT)
         .into_iter()
-        .filter(|(cell, _)| {
-            cell.2 == FIRST && world.open(*cell) && layer_at(world, *cell) == Rock::Limestone
-        })
+        .filter(|(cell, _)| cell.2 == FIRST && world.open(*cell) && seabed(world, *cell))
         .map(|(cell, _)| cell)
         .collect();
     spots.sort_by_key(|c| (roll(c.0, c.1, 31, seed), *c));
@@ -405,9 +385,7 @@ fn first_ores(world: &mut World) {
     for ore in [Ore::Iron, Ore::Copper, Ore::Coal] {
         let spot = [9.0, 6.0, 4.0, 0.0].into_iter().find_map(|gap| {
             spots.iter().copied().find(|spot| {
-                world
-                    .block(*spot)
-                    .is_some_and(|b| matches!(b, Block::Floor(_)))
+                world.block(*spot) == Some(Block::Floor(Terrain::Stone))
                     && taken.iter().all(|t| distance(*spot, *t) >= gap)
             })
         });
@@ -419,7 +397,7 @@ fn first_ores(world: &mut World) {
             ore,
             grade: Grade::Fair,
             head: spot,
-            rock: Rock::Limestone,
+            rock: layer_at(world, spot),
             size: 1.0,
         }
         .lay(world);

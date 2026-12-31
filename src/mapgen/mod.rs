@@ -2,31 +2,17 @@
 
 mod caves;
 mod deposits;
+mod geology;
 mod links;
 mod noise;
 mod relief;
 
 pub use noise::{columns, hash};
 
-use crate::world::{BOTTOM, Block, Cell, Region, Rock, Terrain, World};
+use crate::world::{BOTTOM, Block, Cell, Province, Region, Rock, Terrain, World};
 use links::Zones;
-use noise::{chance, rough, smooth};
+use noise::{chance, rough};
 use relief::Relief;
-
-/// The rock at a level: limestone at the top, then gneiss, then granite. The layers wave, and
-/// they rise under the mountains.
-fn layer(x: i16, y: i16, z: i16, ground: i16, seed: u16) -> Rock {
-    let wave = smooth(f32::from(x), f32::from(y), 60.0, 33, seed);
-    let lift = f32::from(ground).mul_add(0.3, wave * 1.2);
-    let z = f32::from(z);
-    if z > lift - 4.5 {
-        Rock::Limestone
-    } else if z > lift - 6.8 {
-        Rock::Gneiss
-    } else {
-        Rock::Granite
-    }
-}
 
 pub fn fill(world: &mut World) {
     let relief = relief::shape(world.seed);
@@ -41,11 +27,14 @@ pub fn fill(world: &mut World) {
 
 /// Fills each column with ground and covers it.
 fn raise(world: &mut World, relief: &Relief) {
+    let provinces = geology::provinces(&relief.level, world.seed);
     for (x, y) in columns() {
         let (Some(level), Some(region)) = (relief.level.get(x, y), relief.region.get(x, y)) else {
             continue;
         };
         world.set_region(x, y, region);
+        let province = provinces.get(x, y).unwrap_or(Province::Basin);
+        world.set_province(x, y, province);
         let soil = match region {
             Region::Rocky | Region::Snow => 0,
             Region::Marsh => 2,
@@ -55,7 +44,7 @@ fn raise(world: &mut World, relief: &Relief) {
             let rock = if z >= level.saturating_sub(soil) {
                 Rock::Earth
             } else {
-                layer(x, y, z, level, world.seed)
+                geology::layer(province, Cell(x, y, z), level, world.seed)
             };
             world.set(Cell(x, y, z), Block::Solid(rock));
         }
