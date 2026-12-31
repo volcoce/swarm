@@ -6,7 +6,7 @@ permissions:
 jobs:
   mac:
     name: Rust checks and macOS Apple Silicon
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
@@ -26,23 +26,13 @@ jobs:
       - name: Tests
         run: cargo test --workspace --locked
       - name: Build and verify application
-        run: |
-          cargo build --release --locked --target aarch64-apple-darwin
-          mkdir -p Swarm.app/Contents/MacOS
-          cp macos/Info.plist Swarm.app/Contents/Info.plist
-          plutil -lint Swarm.app/Contents/Info.plist
-          install -m 755 target/aarch64-apple-darwin/release/swarm Swarm.app/Contents/MacOS/Swarm
-          lipo -verify_arch arm64 Swarm.app/Contents/MacOS/Swarm
-          codesign --force --sign - Swarm.app
-          codesign --verify --strict --verbose Swarm.app
-          ditto -c -k --keepParent Swarm.app Swarm-macOS-arm64.zip
-          unzip -t Swarm-macOS-arm64.zip
+        run: bash build-mac.command
       - uses: actions/upload-artifact@v4
         with:
           name: Swarm-Apple-Silicon
-          path: Swarm-macOS-arm64.zip
+          path: dist/Swarm-macOS-arm64.zip
           if-no-files-found: error
           compression-level: 0
       - name: Open a native window and render a frame
         timeout-minutes: 2
-        run: ./Swarm.app/Contents/MacOS/Swarm --smoke-test
+        run: '"$SWARM_APP/Contents/MacOS/Swarm" --smoke-test'

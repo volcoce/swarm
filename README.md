@@ -8,7 +8,7 @@ At 1280 × 800 logical pixels the starting view spans about 40 columns. The clea
 
 Install Rust through rustup. In this directory run `cargo run --release --locked`. The toolchain file selects Rust 1.85.1. On macOS, install the Xcode command line tools for the linker.
 
-On Apple Silicon, the **Swarm native** workflow produces a **Swarm-Apple-Silicon** artifact. Extract the artifact and the enclosed ZIP to get Swarm.app. The app is ad hoc signed for local testing and has no Apple notarization.
+On Apple Silicon, run `bash build-mac.command` to create the app and reveal it in Finder. The archive is saved as `dist/Swarm-macOS-arm64.zip`. The **Swarm native** workflow produces a **Swarm-Apple-Silicon** artifact. Extract the artifact and the enclosed ZIP to get Swarm.app. The app is ad hoc signed for local testing and has no Apple notarization.
 
 ## Controls
 
