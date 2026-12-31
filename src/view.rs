@@ -2,19 +2,24 @@
 
 use crate::{
     mapgen::hash,
+    overview::Overview,
     player::Player,
-    world::{BOTTOM, Block, Cell, Direction, EDGE, TOP, Terrain, World},
+    world::{
+        BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Region, Rock, TOP, Terrain, World,
+    },
 };
 use macroquad::prelude::{
     Color, Vec2, clear_background, draw_circle, draw_hexagon, draw_line, draw_rectangle, draw_text,
     draw_triangle, screen_height, screen_width, vec2,
 };
-const INK: Color = Color::from_hex(0x19_2d_31);
-const GOLD: Color = Color::from_hex(0xff_da_79);
-const WHITE: Color = Color::from_hex(0xff_fc_e5);
+pub const INK: Color = Color::from_hex(0x19_2d_31);
+pub const GOLD: Color = Color::from_hex(0xff_da_79);
+pub const WHITE: Color = Color::from_hex(0xff_fc_e5);
 
 /// Height of one level on screen, in tiles.
 const LIFT: f32 = 0.5;
+/// Rows between a tile and the place where its height puts it on screen, at most.
+const REACH: f32 = 7.0;
 /// Opacity of the high ground that hides the player.
 const VEIL: f32 = 0.3;
 
@@ -25,6 +30,8 @@ pub struct View {
     pub zoom: f32,
     pub blocked: f32,
     pub level: i16,
+    /// The whole map, while it is open.
+    pub overview: Option<Overview>,
     /// The level chosen by hand, instead of the whole landscape.
     cut: Option<i16>,
     /// Column and row at the middle of the screen, the row being shifted by its height.
@@ -40,16 +47,17 @@ impl Default for View {
             zoom: 1.0,
             blocked: 0.0,
             level: 0,
+            overview: None,
             cut: None,
             center: (0.0, 0.0),
         }
     }
 }
 
-fn dpi() -> f32 {
+pub fn dpi() -> f32 {
     macroquad::miniquad::window::dpi_scale()
 }
-fn label(text: &str, x: f32, y: f32, color: Color) {
+pub fn label(text: &str, x: f32, y: f32, color: Color) {
     let d = dpi();
     draw_text(text, x * d, y * d, 20.0 * d, color);
 }
@@ -91,8 +99,7 @@ pub fn veil(cell: Cell, block: Block, (x, y, height): (f32, f32, f32)) -> f32 {
 
 /// Height at which a block is seen from above. The cut through solid ground is a level higher.
 fn roof(cell: Cell, block: Block) -> i16 {
-    cell.2
-        .saturating_add(i16::from(u8::from(block == Block::Solid)))
+    cell.2.saturating_add(i16::from(u8::from(block.solid())))
 }
 
 /// Heights of the north-west, north-east, south-east and south-west corners.
@@ -116,8 +123,11 @@ pub fn cell_at(
     (x, y): (f32, f32),
     shown: impl Fn(Cell, Block) -> bool,
 ) -> Option<(Cell, Block)> {
-    let column = (-EDGE..=EDGE).find(|c| (x - f32::from(*c)).abs() <= 0.5)?;
-    (-EDGE..=EDGE).rev().find_map(|row| {
+    let column = (LOW..=HIGH).find(|c| (x - f32::from(*c)).abs() <= 0.5)?;
+    let rows = (LOW..=HIGH)
+        .rev()
+        .filter(|row| (f32::from(*row) - y).abs() < REACH);
+    rows.into_iter().find_map(|row| {
         let (cell, block) = world.top(column, row, level)?;
         let [nw, ne, _, _] = corners(cell, block);
         let north = (nw + ne).mul_add(-0.5 * LIFT, f32::from(row) - 0.5);
@@ -195,19 +205,7 @@ impl Canvas {
 
     fn ground(&self, world: &World, cell: Cell, block: Block) {
         let [shade, ..] = hash(cell.0, cell.1, world.seed);
-        let color = match block {
-            Block::Solid if cell.2 < 0 => 0x3b_3c_42,
-            Block::Solid => 0x62_57_4a,
-            Block::Ramp(_) if cell.2 < 0 => 0xa0_96_86,
-            Block::Ramp(_) => 0xc6_b1_74,
-            Block::Floor(Terrain::River | Terrain::Bridge) => 0x39_9e_ad,
-            Block::Floor(_) if cell.2 < 0 && shade < 128 => 0x86_80_78,
-            Block::Floor(_) if cell.2 < 0 => 0x80_7a_73,
-            Block::Floor(Terrain::Pine) => 0x88_af_61,
-            _ if shade < 85 => 0xa2_bf_68,
-            _ if shade < 170 => 0xa9_c7_6e,
-            _ => 0xa5_c2_6a,
-        };
+        let color = surface_color(world, cell, block, shade);
         let color = self.tone(color, cell.2);
         // Seams between see-through tiles would show, so only solid ones overlap.
         let overlap = if self.alpha < 1.0 { 0.0 } else { 0.35 };
@@ -254,14 +252,11 @@ impl Canvas {
             high = high.saturating_add(i16::from(u8::from(block == Block::Ramp((0, 1)))));
         }
         for z in low..high {
-            let solid = matches!(
-                world.block(Cell(cell.0, cell.1, z)),
-                Some(Block::Solid | Block::Ramp(_))
-            );
-            let color = match (solid, z < 0) {
-                (false, _) => 0x14_18_1c,
-                (true, true) => 0x5d_5a_5b,
-                (true, false) => 0x8d_78_5c,
+            let (solid, color) = match world.block(Cell(cell.0, cell.1, z)) {
+                Some(Block::Solid(rock)) => (true, face_color(rock)),
+                Some(Block::Ramp(_)) if z < 0 => (true, 0x5d_5a_5b),
+                Some(Block::Ramp(_)) => (true, 0x8d_78_5c),
+                _ => (false, 0x14_18_1c),
             };
             let at = self.point(x - 0.5, y, f32::from(z) + 1.0);
             let high = LIFT * self.scale;
@@ -285,7 +280,7 @@ impl Canvas {
         }
         if let Block::Ramp((side, 0)) = block {
             let south = world.block(cell.offset((0, 1), 0));
-            if !matches!(south, Some(Block::Solid | Block::Ramp(_))) {
+            if !matches!(south, Some(Block::Solid(_) | Block::Ramp(_))) {
                 let base = f32::from(cell.2);
                 let edge = f32::from(side).mul_add(0.5, x);
                 draw_triangle(
@@ -352,15 +347,25 @@ impl Canvas {
 }
 
 impl View {
+    /// A view that already looks at the player.
+    pub fn of(world: &World, player: &Player) -> Self {
+        let (x, y, height) = player.position(world);
+        Self {
+            level: player.cell.2,
+            center: (x, height.mul_add(-LIFT, y)),
+            ..Self::default()
+        }
+    }
+
     fn scale(&self) -> f32 {
         (screen_width() / 40.0).clamp(24.0 * dpi(), 40.0 * dpi()) * self.zoom
     }
 
     pub fn pan(&mut self, x: f32, y: f32) {
         self.follow = false;
-        let edge = f32::from(EDGE);
-        self.center.0 = (self.center.0 + x / self.scale()).clamp(-edge, edge);
-        self.center.1 = (self.center.1 + y / self.scale()).clamp(-edge - 2.0, edge + 2.0);
+        let (low, high) = (f32::from(LOW), f32::from(HIGH));
+        self.center.0 = (self.center.0 + x / self.scale()).clamp(low, high);
+        self.center.1 = (self.center.1 + y / self.scale()).clamp(low - REACH, high + REACH);
     }
 
     /// Whether the whole landscape shows. Under a roof, or while looking at a chosen level,
@@ -414,6 +419,10 @@ impl View {
     }
 
     pub fn draw(&self, world: &World, player: &Player, mouse: (f32, f32)) {
+        if let Some(overview) = &self.overview {
+            overview.draw(world, player);
+            return;
+        }
         let ceiling = self.ceiling(world, player);
         clear_background(Color::from_hex(if ceiling < 0 {
             0x1c_20_26
@@ -440,7 +449,7 @@ impl View {
             },
             grid: self.grid,
         };
-        let columns: Vec<_> = (-EDGE..=EDGE)
+        let columns: Vec<_> = (LOW..=HIGH)
             .filter(|x| (f32::from(*x) - self.center.0).abs() < half_width / scale + 1.0)
             .collect();
         let position = player.position(world);
@@ -450,9 +459,9 @@ impl View {
                 .top(cell.0, cell.1, ceiling)
                 .is_some_and(|(top, _)| top == cell)
         };
-        for y in -EDGE..=EDGE {
+        for y in LOW..=HIGH {
             // Raised and sunken tiles reach the screen from a few rows away.
-            if (f32::from(y) - self.center.1).abs() > half_height / scale + 5.0 {
+            if (f32::from(y) - self.center.1).abs() > half_height / scale + REACH {
                 continue;
             }
             let row: Vec<_> = columns
@@ -475,9 +484,16 @@ impl View {
                 canvas.ground(world, *cell, *block);
             }
             for (canvas, cell, block) in &row {
+                let [shade, ..] = hash(cell.0, cell.1, world.seed);
+                if let Block::Solid(Rock::Ore(ore, grade)) = block {
+                    let top = f32::from(roof(*cell, *block));
+                    let at = canvas.point(f32::from(cell.0), f32::from(cell.1), top);
+                    nuggets(ore_color(*ore), *grade, at, scale, |hex| {
+                        canvas.tone(hex, cell.2)
+                    });
+                }
                 if let Block::Floor(kind) = block {
                     let at = canvas.middle(world, *cell);
-                    let [shade, ..] = hash(cell.0, cell.1, world.seed);
                     decoration(*kind, shade, at, scale, |hex| canvas.tone(hex, cell.2));
                 }
             }
@@ -492,7 +508,17 @@ impl View {
                 explorer(at.x, at.y - hop, (scale / 32.0).max(0.82 * dpi()));
             }
         }
-        let hover = self.pick(world, player, mouse);
+        self.marks(world, player, &canvas, self.pick(world, player, mouse));
+    }
+
+    /// The path, the player's tile and the tile under the mouse, then the panels.
+    fn marks(&self, world: &World, player: &Player, canvas: &Canvas, hover: Option<(Cell, Block)>) {
+        let (scale, ceiling) = (canvas.scale, canvas.ceiling);
+        let sees = |cell: Cell| {
+            world
+                .top(cell.0, cell.1, ceiling)
+                .is_some_and(|(top, _)| top == cell)
+        };
         if let Some((cell, block)) = hover {
             let color = if block.open() {
                 WHITE
@@ -512,7 +538,7 @@ impl View {
         if let Some(block) = world.block(player.cell) {
             canvas.ring(player.cell, block, 2.0, marker(player.cell));
         }
-        self.hud(world.seed, player, hover);
+        self.hud(world, player, hover);
     }
 
     /// Every level from top to bottom, with the viewed one lit and the player's marked.
@@ -542,24 +568,29 @@ impl View {
         }
     }
 
-    fn hud(&self, seed: u16, player: &Player, hover: Option<(Cell, Block)>) {
+    fn hud(&self, world: &World, player: &Player, hover: Option<(Cell, Block)>) {
         let d = dpi();
         let bottom = screen_height() / d - 14.0;
-        draw_rectangle(14.0 * d, 14.0 * d, 242.0 * d, 43.0 * d, INK);
+        draw_rectangle(14.0 * d, 14.0 * d, 252.0 * d, 43.0 * d, INK);
         label("SWARM", 27.0, 41.0, GOLD);
         label(
-            &format!("Map {seed:04}   {:.0} %", self.zoom * 100.0),
+            &format!("Map {:05}   {:.0} %", world.seed, self.zoom * 100.0),
             105.0,
             41.0,
             WHITE,
         );
-        draw_rectangle(14.0 * d, (bottom - 41.0) * d, 470.0 * d, 41.0 * d, INK);
+        draw_rectangle(14.0 * d, (bottom - 41.0) * d, 590.0 * d, 41.0 * d, INK);
         let Cell(col, row, level) = player.cell;
         let level = level_name(level);
-        let terrain = hover.map_or("", |(_, block)| block.name());
+        let terrain = hover.map_or_else(String::new, |(_, block)| block.name());
+        let region = if world.outdoors(player.cell) {
+            world.region(col, row).map_or("", Region::name)
+        } else {
+            "Underground"
+        };
         label(
             &format!(
-                "{col}, {row}  ·  Level {level}  ·  {} steps  ·  {terrain}",
+                "{col}, {row}  ·  {region}  ·  Level {level}  ·  {} steps  ·  {terrain}",
                 player.steps
             ),
             26.0,
@@ -569,7 +600,7 @@ impl View {
         if screen_width() / d > 680.0 {
             let x = screen_width() / d - 303.0;
             draw_rectangle(x * d, 14.0 * d, 289.0 * d, 43.0 * d, INK);
-            label("Arrows or click  ·  H Controls", x + 12.0, 41.0, WHITE);
+            label("Tab  World map  ·  H  Controls", x + 12.0, 41.0, WHITE);
         }
         self.ladder(player);
         if self.blocked > 0.0 {
@@ -578,8 +609,8 @@ impl View {
         }
         if self.help {
             let x = (screen_width() / d).mul_add(0.5, -174.0);
-            let y = (screen_height() / d).mul_add(0.5, -172.0);
-            draw_rectangle(x * d, y * d, 348.0 * d, 344.0 * d, INK);
+            let y = (screen_height() / d).mul_add(0.5, -188.0);
+            draw_rectangle(x * d, y * d, 348.0 * d, 376.0 * d, INK);
             let mut line = y + 32.0;
             for text in [
                 "CONTROLS    ·    H to close",
@@ -589,7 +620,8 @@ impl View {
                 "R / F    Cut one level up / down",
                 "Right drag    Pan the view",
                 "Scroll or + / -    Zoom",
-                "0    Reset zoom     Space    Recenter",
+                "Tab    World map",
+                "Space    Recenter     0    Reset zoom",
                 "G    Grid     Esc    Stop",
                 "N    New map and reset",
             ] {
@@ -634,46 +666,134 @@ fn decoration(kind: Terrain, shade: u8, at: Vec2, s: f32, color: impl Fn(u32) ->
                 );
             }
         }
-        Terrain::River => block(-0.18, -0.05, 0.37, 0.05, 0x77_c8_cb),
-        Terrain::Bridge => {
-            block(-0.51, -0.36, 1.02, 0.72, 0x70_46_2c);
-            for i in 0_u8..6 {
-                block(f32::from(i) / 6.0 - 0.5, -0.27, 0.14, 0.54, 0xd7_a0_59);
+        Terrain::Water => block(-0.18, -0.05, 0.37, 0.05, 0x77_c8_cb),
+        Terrain::Ford => {
+            for (u, v, w) in [
+                (-0.34, -0.26, 0.3),
+                (0.06, -0.08, 0.32),
+                (-0.26, 0.14, 0.34),
+            ] {
+                block(u, v + 0.05, w, 0.2, 0x5b_7f_80);
+                block(u, v, w, 0.18, 0xb4_b5_a4);
             }
         }
-        Terrain::Grass if shade >= 48 => {}
+        Terrain::Ground if shade >= 48 => {}
         Terrain::Stone if shade >= 40 => {}
         Terrain::Stone => {
             block(-0.2, 0.08, 0.1, 0.06, 0x6a_66_62);
             block(0.12, -0.12, 0.07, 0.05, 0x6a_66_62);
         }
-        Terrain::Grass => {
-            block(-0.21, 0.07, 0.06, 0.11, 0x70_98_4b);
-            block(-0.11, 0.03, 0.06, 0.13, 0x70_98_4b);
-            if shade < 12 {
-                block(-0.13, -0.02, 0.09, 0.09, 0xff_ed_b5);
+        Terrain::Ground => {
+            block(-0.21, 0.07, 0.06, 0.11, 0x70_80_4b);
+            block(-0.11, 0.03, 0.06, 0.13, 0x70_80_4b);
+        }
+        Terrain::Berries => {
+            block(-0.28, -0.14, 0.56, 0.38, 0x2f_6b_3f);
+            block(-0.2, -0.26, 0.4, 0.2, 0x3f_84_4b);
+            for (u, v) in [(-0.16, -0.12), (0.08, -0.18), (0.14, 0.04), (-0.06, 0.08)] {
+                block(u, v, 0.1, 0.1, 0xd8_3a_4e);
             }
         }
-        kind => {
-            let tint = match kind {
-                Terrain::Copper => 0xd6_76_43,
-                Terrain::Iron => 0x85_a4_ba,
-                Terrain::Coal => 0x44_46_4b,
-                _ => 0xa2_ab_a3,
-            };
-            for (u, v, size) in [(-0.08, -0.03, 0.26), (0.19, 0.1, 0.15), (-0.26, 0.15, 0.12)] {
-                draw_hexagon(
-                    s.mul_add(u, x),
-                    s.mul_add(v, y),
-                    s * size,
-                    s * 0.045,
-                    true,
-                    color(0x47_53_57),
-                    color(tint),
-                );
-                block(u - 0.07, v - 0.08, 0.1, 0.05, 0xe6_dd_bc);
+        Terrain::Reeds => {
+            for (u, h) in [
+                (-0.26_f32, 0.42_f32),
+                (-0.1, 0.58),
+                (0.06, 0.46),
+                (0.2, 0.54),
+            ] {
+                block(u, 0.25 - h, 0.05, h, 0x9a_a3_4f);
+                block(u - 0.02, 0.2 - h, 0.09, 0.15, 0x6e_4a_2e);
             }
         }
+        Terrain::Clay => {
+            block(-0.3, -0.18, 0.34, 0.14, 0xd0_95_78);
+            block(0.0, 0.08, 0.3, 0.12, 0x9c_5f_47);
+        }
+        Terrain::Boulder => nuggets(0xa2_ab_a3, Grade::Rich, at, s, color),
+        Terrain::Deposit(ore, grade) => nuggets(ore_color(ore), grade, at, s, color),
+    }
+}
+
+/// Pieces of ore. A richer deposit shows more of them.
+fn nuggets(tint: u32, grade: Grade, at: Vec2, s: f32, color: impl Fn(u32) -> Color) {
+    let count = match grade {
+        Grade::Poor => 1,
+        Grade::Fair => 2,
+        Grade::Rich => 4,
+    };
+    let pieces = [
+        (-0.08, -0.03, 0.26),
+        (0.22, 0.12, 0.16),
+        (-0.27, 0.19, 0.14),
+        (0.25, -0.24, 0.14),
+    ];
+    for (u, v, size) in pieces.into_iter().take(count) {
+        let size = if grade == Grade::Poor { 0.17 } else { size };
+        draw_hexagon(
+            s.mul_add(u, at.x),
+            s.mul_add(v, at.y),
+            s * size,
+            s * 0.045,
+            true,
+            color(0x47_53_57),
+            color(tint),
+        );
+        draw_rectangle(
+            s.mul_add(u - 0.07, at.x),
+            s.mul_add(v - 0.08, at.y),
+            s * 0.1,
+            s * 0.05,
+            color(0xe6_dd_bc),
+        );
+    }
+}
+
+const fn ore_color(ore: Ore) -> u32 {
+    match ore {
+        Ore::Copper => 0xd6_76_43,
+        Ore::Iron => 0x85_a4_ba,
+        Ore::Coal => 0x34_36_3b,
+        Ore::Gold => 0xf2_c1_3a,
+    }
+}
+
+/// The rock seen from the side.
+const fn face_color(rock: Rock) -> u32 {
+    match rock {
+        Rock::Earth => 0x8d_6e_4c,
+        Rock::Stone => 0x7f_7a_72,
+        Rock::Basalt => 0x4c_4a_52,
+        Rock::Ore(ore, _) => ore_color(ore),
+    }
+}
+
+/// The color of a block seen from above.
+pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
+    let pick = |[a, b, c]: [u32; 3]| match shade {
+        0..85 => a,
+        85..170 => b,
+        _ => c,
+    };
+    match block {
+        Block::Air => 0x14_18_1c,
+        Block::Solid(Rock::Earth) => 0x5a_46_34,
+        Block::Solid(Rock::Basalt) => 0x2c_2b_33,
+        Block::Solid(Rock::Stone) => 0x4a_49_4a,
+        // Lighter than the rock around, so that coal shows too.
+        Block::Solid(Rock::Ore(..)) => 0x75_71_6c,
+        Block::Ramp(_) | Block::Floor(_) if cell.2 < 0 && !world.outdoors(cell) => {
+            pick([0x86_80_78, 0x80_7a_73, 0x83_7d_75])
+        }
+        Block::Ramp(_) if cell.2 < 0 => 0xa0_96_86,
+        Block::Ramp(_) => 0xc6_b1_74,
+        Block::Floor(Terrain::Water | Terrain::Ford) => 0x39_9e_ad,
+        Block::Floor(Terrain::Clay) => 0xb8_7a_5e,
+        Block::Floor(_) => match world.region(cell.0, cell.1) {
+            Some(Region::Forest) => pick([0x74_9c_55, 0x7a_a2_58, 0x70_97_52]),
+            Some(Region::Rocky) => pick([0xa9_a5_92, 0xb0_ab_98, 0xa3_9f_8d]),
+            Some(Region::Marsh) => pick([0x7a_84_56, 0x72_7c_52, 0x80_89_59]),
+            _ => pick([0xa2_bf_68, 0xa9_c7_6e, 0xa5_c2_6a]),
+        },
     }
 }
 

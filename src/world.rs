@@ -2,14 +2,21 @@
 
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, HashMap, VecDeque},
+    collections::{BinaryHeap, HashMap, HashSet, VecDeque},
 };
 
-pub const EDGE: i16 = 64;
-pub const BOTTOM: i16 = -3;
-pub const TOP: i16 = 4;
-const SIDE: usize = 129;
-const LEVELS: usize = 8;
+/// First and last column, and first and last row.
+pub const LOW: i16 = -256;
+pub const HIGH: i16 = 255;
+pub const BOTTOM: i16 = -8;
+pub const TOP: i16 = 7;
+const LEVELS: usize = 16;
+
+/// The map is stored in square pieces, so that it can grow without moving what exists.
+const CHUNK: i16 = 32;
+const CHUNK_AREA: usize = 1024;
+const CHUNKS_PER_SIDE: usize = 16;
+const CHUNKS: usize = 256;
 
 /// Travel costs of a straight and a diagonal step, in tenths of a tile.
 const STRAIGHT: u32 = 10;
@@ -32,51 +39,112 @@ impl Cell {
             self.2.saturating_add(dz),
         )
     }
+}
 
-    fn index(self) -> Option<usize> {
-        let place = |value: i16, low: i16, size: usize| {
-            usize::try_from(value.checked_sub(low)?)
-                .ok()
-                .filter(|v| *v < size)
-        };
-        place(self.2, BOTTOM, LEVELS)?
-            .checked_mul(SIDE)?
-            .checked_add(place(self.1, -EDGE, SIDE)?)?
-            .checked_mul(SIDE)?
-            .checked_add(place(self.0, -EDGE, SIDE)?)
+/// Something to dig out, in a vein underground or in a patch on the surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Ore {
+    Coal,
+    Copper,
+    Iron,
+    Gold,
+}
+
+impl Ore {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Coal => "coal",
+            Self::Copper => "copper",
+            Self::Iron => "iron",
+            Self::Gold => "gold",
+        }
+    }
+}
+
+/// How much a deposit holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Grade {
+    Poor,
+    Fair,
+    Rich,
+}
+
+impl Grade {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Poor => "Poor",
+            Self::Fair => "Fair",
+            Self::Rich => "Rich",
+        }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Region {
+    Meadow,
+    Forest,
+    Rocky,
+    Marsh,
+}
+
+impl Region {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Meadow => "Meadow",
+            Self::Forest => "Forest",
+            Self::Rocky => "Rocky hills",
+            Self::Marsh => "Marsh",
+        }
+    }
+}
+
+/// What solid ground is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Rock {
+    Earth,
+    Stone,
+    /// The harder stone of the deepest levels.
+    Basalt,
+    Ore(Ore, Grade),
+}
+
+/// What covers a floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Terrain {
-    Grass,
+    /// Plain ground outdoors. Its look follows the region.
+    Ground,
+    /// The floor of a cave.
     Stone,
     Pine,
-    Rock,
-    River,
-    Bridge,
-    Iron,
-    Copper,
-    Coal,
+    Boulder,
+    Berries,
+    Reeds,
+    Clay,
+    Water,
+    /// Shallow water that can be crossed on foot.
+    Ford,
+    Deposit(Ore, Grade),
 }
 
 impl Terrain {
-    pub const fn name(self) -> &'static str {
+    fn name(self) -> String {
         match self {
-            Self::Grass => "Grassland",
+            Self::Ground => "Open ground",
             Self::Stone => "Stone floor",
-            Self::Pine => "Forest",
-            Self::Rock => "Rock",
-            Self::River => "River",
-            Self::Bridge => "Bridge",
-            Self::Iron => "Iron",
-            Self::Copper => "Copper",
-            Self::Coal => "Coal",
+            Self::Pine => "Pine",
+            Self::Boulder => "Boulder",
+            Self::Berries => "Berry bush",
+            Self::Reeds => "Reeds",
+            Self::Clay => "Clay",
+            Self::Water => "Water",
+            Self::Ford => "Ford",
+            Self::Deposit(ore, grade) => return format!("{} {}", grade.name(), ore.name()),
         }
+        .to_owned()
     }
 
     pub const fn open(self) -> bool {
-        !matches!(self, Self::Pine | Self::Rock | Self::River)
+        !matches!(self, Self::Pine | Self::Boulder | Self::Water)
     }
 }
 
@@ -84,55 +152,162 @@ impl Terrain {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Block {
     Air,
-    Solid,
+    Solid(Rock),
     Floor(Terrain),
     /// Climbs one level toward the given side.
     Ramp(Direction),
 }
 
 impl Block {
-    pub const fn name(self) -> &'static str {
+    pub fn name(self) -> String {
         match self {
-            Self::Air => "Open air",
-            Self::Solid => "Solid rock",
+            Self::Air => "Open air".to_owned(),
+            Self::Solid(Rock::Earth) => "Earth".to_owned(),
+            Self::Solid(Rock::Stone) => "Solid stone".to_owned(),
+            Self::Solid(Rock::Basalt) => "Basalt".to_owned(),
+            Self::Solid(Rock::Ore(ore, grade)) => Terrain::Deposit(ore, grade).name(),
             Self::Floor(terrain) => terrain.name(),
-            Self::Ramp(_) => "Ramp",
+            Self::Ramp(_) => "Ramp".to_owned(),
         }
+    }
+
+    pub const fn solid(self) -> bool {
+        matches!(self, Self::Solid(_))
     }
 
     pub const fn open(self) -> bool {
         match self {
-            Self::Air | Self::Solid => false,
+            Self::Air | Self::Solid(_) => false,
             Self::Floor(terrain) => terrain.open(),
             Self::Ramp(_) => true,
         }
     }
 }
 
+/// One square piece of the map. The levels of a column lie next to each other.
+#[derive(Clone)]
+struct Chunk {
+    blocks: Vec<Block>,
+    /// The highest level of each column that is not air.
+    crest: Vec<i16>,
+    regions: Vec<Region>,
+}
+
+impl Chunk {
+    fn new() -> Self {
+        Self {
+            blocks: vec![Block::Air; CHUNK_AREA.saturating_mul(LEVELS)],
+            crest: vec![BOTTOM; CHUNK_AREA],
+            regions: vec![Region::Meadow; CHUNK_AREA],
+        }
+    }
+
+    fn column(&self, column: usize) -> &[Block] {
+        let start = column.saturating_mul(LEVELS);
+        self.blocks
+            .get(start..start.saturating_add(LEVELS))
+            .unwrap_or_default()
+    }
+
+    fn set(&mut self, column: usize, height: usize, block: Block) {
+        let place = column.saturating_mul(LEVELS).saturating_add(height);
+        if let Some(slot) = self.blocks.get_mut(place) {
+            *slot = block;
+        }
+        let top = self.column(column).iter().rposition(|b| *b != Block::Air);
+        let top = top.and_then(|h| i16::try_from(h).ok()).unwrap_or(0);
+        if let Some(crest) = self.crest.get_mut(column) {
+            *crest = BOTTOM.saturating_add(top);
+        }
+    }
+}
+
+/// The piece that holds a column, and the place of the column in it.
+fn locate(x: i16, y: i16) -> Option<(usize, usize)> {
+    if !(LOW..=HIGH).contains(&x) || !(LOW..=HIGH).contains(&y) {
+        return None;
+    }
+    let (x, y, size) = (x.abs_diff(LOW), y.abs_diff(LOW), CHUNK.unsigned_abs());
+    let join = |row: u16, side: usize, column: u16| {
+        usize::from(row)
+            .saturating_mul(side)
+            .saturating_add(usize::from(column))
+    };
+    Some((
+        join(y.checked_div(size)?, CHUNKS_PER_SIDE, x.checked_div(size)?),
+        join(
+            y.checked_rem(size)?,
+            usize::from(size),
+            x.checked_rem(size)?,
+        ),
+    ))
+}
+
+fn height_of(z: i16) -> Option<usize> {
+    (BOTTOM..=TOP)
+        .contains(&z)
+        .then(|| usize::from(z.abs_diff(BOTTOM)))
+}
+
 pub struct World {
     pub seed: u16,
-    blocks: Vec<Block>,
+    /// Where the player begins.
+    pub start: Cell,
+    chunks: Vec<Chunk>,
 }
 
 impl World {
     pub fn new(seed: u16) -> Self {
-        let mut world = Self {
-            seed,
-            blocks: vec![Block::Air; SIDE.saturating_mul(SIDE).saturating_mul(LEVELS)],
-        };
+        let mut world = Self::empty(seed);
         crate::mapgen::fill(&mut world);
         world
     }
 
-    pub fn set(&mut self, cell: Cell, block: Block) {
-        if let Some(slot) = cell.index().and_then(|i| self.blocks.get_mut(i)) {
-            *slot = block;
+    pub fn empty(seed: u16) -> Self {
+        Self {
+            seed,
+            start: Cell::default(),
+            chunks: vec![Chunk::new(); CHUNKS],
         }
+    }
+
+    pub fn set(&mut self, cell: Cell, block: Block) {
+        if let (Some((chunk, column)), Some(height)) = (locate(cell.0, cell.1), height_of(cell.2)) {
+            if let Some(chunk) = self.chunks.get_mut(chunk) {
+                chunk.set(column, height, block);
+            }
+        }
+    }
+
+    pub fn set_region(&mut self, x: i16, y: i16, region: Region) {
+        if let Some((chunk, column)) = locate(x, y) {
+            let chunk = self.chunks.get_mut(chunk);
+            if let Some(slot) = chunk.and_then(|c| c.regions.get_mut(column)) {
+                *slot = region;
+            }
+        }
+    }
+
+    pub fn region(&self, x: i16, y: i16) -> Option<Region> {
+        let (chunk, column) = locate(x, y)?;
+        self.chunks.get(chunk)?.regions.get(column).copied()
+    }
+
+    /// A number of its own for each cell of the map.
+    pub fn slot(cell: Cell) -> Option<usize> {
+        let (chunk, column) = locate(cell.0, cell.1)?;
+        chunk
+            .checked_mul(CHUNK_AREA)?
+            .checked_add(column)?
+            .checked_mul(LEVELS)?
+            .checked_add(height_of(cell.2)?)
     }
 
     /// The content of a cell, or nothing outside the map.
     pub fn block(&self, cell: Cell) -> Option<Block> {
-        self.blocks.get(cell.index()?).copied()
+        let (chunk, column) = locate(cell.0, cell.1)?;
+        let height = height_of(cell.2)?;
+        self.chunks.get(chunk)?.column(column).get(height).copied()
     }
 
     pub fn open(&self, cell: Cell) -> bool {
@@ -141,12 +316,17 @@ impl World {
 
     /// The first thing met when looking straight down a column from a level.
     pub fn top(&self, x: i16, y: i16, level: i16) -> Option<(Cell, Block)> {
-        (BOTTOM..=level).rev().find_map(|z| {
-            let cell = Cell(x, y, z);
-            self.block(cell)
-                .filter(|b| *b != Block::Air)
-                .map(|b| (cell, b))
-        })
+        let (chunk, column) = locate(x, y)?;
+        let chunk = self.chunks.get(chunk)?;
+        let level = level.min(chunk.crest.get(column).copied()?);
+        let blocks = chunk.column(column).get(..=height_of(level)?)?;
+        let (height, block) = blocks
+            .iter()
+            .enumerate()
+            .rev()
+            .find(|(_, b)| **b != Block::Air)?;
+        let z = BOTTOM.checked_add(i16::try_from(height).ok()?)?;
+        Some((Cell(x, y, z), *block))
     }
 
     /// Whether nothing but air stands above a cell.
@@ -191,9 +371,31 @@ impl World {
             .filter_map(move |(way, cost)| Some((self.step(cell, way)?, cost)))
     }
 
+    /// Whether a small closed place surrounds one cell but not the other. This saves a search
+    /// of the whole map before giving up on a clearing behind trees or a sealed cave.
+    fn shut_in(&self, inside: Cell, other: Cell) -> bool {
+        const SMALL: usize = 2_000;
+        let mut seen = HashSet::from([inside]);
+        let mut frontier = VecDeque::from([inside]);
+        while let Some(cell) = frontier.pop_front() {
+            if cell == other || seen.len() > SMALL {
+                return false;
+            }
+            for (next, _) in self.neighbors(cell) {
+                if seen.insert(next) {
+                    frontier.push_back(next);
+                }
+            }
+        }
+        true
+    }
+
     /// A shortest route (A*), crossing levels by ramps where needed.
     pub fn path(&self, start: Cell, goal: Cell) -> Option<VecDeque<Cell>> {
         if !self.open(goal) || !self.open(start) {
+            return None;
+        }
+        if self.shut_in(goal, start) {
             return None;
         }
         let mut frontier = BinaryHeap::from([Reverse((estimate(start, goal), 0_u32, start))]);

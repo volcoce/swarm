@@ -1,12 +1,24 @@
 # Swarm
 
-A native Rust prototype for exploring a map as a lone survivor. The map is a square grid of 129 × 129 tiles on 8 levels, from −3 to +4. Macroquad handles the window, rendering and input. The world, map generation and movement modules run independently of the graphics context, so another view could be added without touching the rules. No browser or web runtime is needed.
+A native Rust prototype for exploring a map as a lone survivor. Each game creates a different map of 512 × 512 tiles on 16 levels, from −8 to +7. Macroquad handles the window, rendering and input. The world, map generation and movement modules run independently of the graphics context, so another view could be added without touching the rules. No browser or web runtime is needed.
 
-At 1280 × 800 logical pixels the starting view spans about 40 columns. The clearing, ore patches, wooded areas, bridge, hill and pit give the player landmarks. Iron, copper and coal deposits are walkable. Trees, rocks and open water block movement. Digging, gathering, factories and combat are outside this milestone.
+At 1280 × 800 logical pixels the starting view spans about 40 columns, and `Tab` shows the whole map. Trees, boulders and open water block movement. Digging, gathering, factories and combat are outside this milestone.
+
+## World
+
+A seed from 0 to 65535 decides everything, and the same seed gives the same map on every computer. The top left corner shows it. Start with `cargo run --release --locked -- --seed 263` to play a map again.
+
+- **Relief and water:** height, rain and drainage come first. Water then runs downhill to the edge of the map, fills hollows into lakes and gathers into rivers. Fords cross the rivers.
+- **Regions:** meadows have berries and some copper and iron. Forests have wood and coal. Rocky hills have boulders and the most iron, coal and copper. Marshes have reeds, pools and clay.
+- **Underground:** earth lies over stone, and basalt starts at level −5. Caves cover levels −2, −5 and −8, and sloped tunnels join them to the surface. Coal is shallow, copper lies a little deeper, iron goes to the bottom, and gold only appears at the deepest levels.
+- **Start:** a meadow or a light wood with iron, copper, coal, boulders, trees, berries, water and a cave within a short walk.
+- **Distance:** deposits grow larger and richer away from the start. A deposit is poor, fair or rich, and shows more pieces when richer.
+
+The generator is in `src/mapgen`. The map is stored in pieces of 32 × 32 columns, so that it can be extended later. The size, the number of levels and the amounts are first guesses to adjust by playing.
 
 ## Levels
 
-The start is on level 0. Hills rise up to level +4, and a pit south of the start leads to connected caves on levels −1 to −3. Every cell of every level holds air, solid rock, a floor or a ramp, so a cave can lie under walkable ground. Ramps are the only way to change level. Their arrows point uphill.
+Every cell of every level holds air, solid rock, a floor or a ramp, so a cave can lie under walkable ground. Ramps are the only way to change level. Their arrows point uphill.
 
 The map is seen from above at a slight tilt. Outdoors the whole landscape shows, hills included, and high ground turns transparent where it hides the player. Under a roof the ground is cut at the player's level, so that the cave is visible.
 
@@ -30,6 +42,7 @@ On Apple Silicon, run `bash build-mac.command` to create the app and reveal it i
 | 0 / Space | Restore initial zoom / follow the player |
 | G / H | Toggle the grid / pause and display controls |
 | Esc | Finish the current step and clear the route |
+| Tab | Show or hide the world map |
 | N | Generate the next seed and reset the player |
 
 ## Checks
@@ -41,6 +54,8 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --locked
 cargo build --release --locked
 ```
+
+After a change to the generator, also run `cargo test --locked many_maps -- --ignored`, which checks the start of 200 maps.
 
 All first-party targets, including tests, inherit the lint rules in Cargo.toml. Warnings, unsafe code, Clippy all, pedantic, nursery, unchecked integer arithmetic, unchecked indexing, panic-prone shortcuts, unfinished code and debugging macros are denied. Keep changes formatted and test new simulation behavior with deterministic seeds. Document any necessary exception at the narrowest scope with a reason. Do not disable lint groups.
 
