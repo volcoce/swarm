@@ -5,6 +5,7 @@ mod deposits;
 mod geology;
 mod links;
 mod noise;
+mod plates;
 mod relief;
 
 pub use noise::{columns, hash};
@@ -27,13 +28,12 @@ pub fn fill(world: &mut World) {
 
 /// Fills each column with ground and covers it.
 fn raise(world: &mut World, relief: &Relief) {
-    let provinces = geology::provinces(&relief.level, world.seed);
     for (x, y) in columns() {
         let (Some(level), Some(region)) = (relief.level.get(x, y), relief.region.get(x, y)) else {
             continue;
         };
         world.set_region(x, y, region);
-        let province = provinces.get(x, y).unwrap_or(Province::Basin);
+        let province = relief.province.get(x, y).unwrap_or(Province::Basin);
         world.set_province(x, y, province);
         let soil = match region {
             Region::Rocky | Region::Snow => 0,

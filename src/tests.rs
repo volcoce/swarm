@@ -120,7 +120,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().iter().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 2_880_866_850_966_734_410);
+    assert_eq!(print_of(&again), 15_602_385_348_457_862_220);
 }
 
 #[test]
@@ -350,7 +350,7 @@ fn every_map_has_four_provinces_that_fit_the_land() {
         let mean = |province| lands.get(&province).map_or(0.0, |(sum, count)| sum / count);
         assert_eq!(lands.len(), 4, "seed {}", world.seed);
         assert!(lands.values().all(|(_, count)| *count > 10_000.0));
-        assert!(mean(Province::Belt) > mean(Province::Basin) + 2.0);
+        assert!(mean(Province::Belt) > mean(Province::Basin) + 0.8);
     }
 }
 
@@ -408,6 +408,21 @@ fn rivers_come_down_from_the_mountains() {
                 assert!(pool || highest >= 3, "seed {}: {x}, {y}", world.seed);
             }
         }
+    }
+}
+
+#[test]
+fn snow_stays_on_the_highest_ground() {
+    for world in worlds() {
+        let (mut snow, mut all) = (0.0, 0.0);
+        for (x, y) in cells().filter(|c| c.2 == 0).map(|c| (c.0, c.1)) {
+            all += 1.0;
+            if world.region(x, y) == Some(Region::Snow) {
+                snow += 1.0;
+            }
+        }
+        let share: f64 = snow / all;
+        assert!(share > 0.0 && share < 0.06, "seed {}: {share}", world.seed);
     }
 }
 

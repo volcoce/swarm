@@ -1,8 +1,11 @@
-//! The shape of the land, built from causes in the order that Dwarf Fortress uses: height, rain,
-//! erosion, rivers, temperature and drainage. The regions follow from all of these.
+//! The shape of the land, built from causes in the order that Dwarf Fortress uses: plates and
+//! height, rain, erosion, rivers, temperature and drainage. The regions follow from all of these.
 
-use super::noise::{Grid, chance, columns, disk, rough, smooth};
-use crate::world::{LOW, Region, TOP};
+use super::{
+    noise::{Grid, chance, columns, disk, rough, smooth},
+    plates::{self, Plates},
+};
+use crate::world::{LOW, Province, Region, TOP};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 /// Height, in levels, from which the land counts as mountain. Rivers rise above it.
@@ -35,6 +38,7 @@ pub struct Relief {
     pub water: Grid<bool>,
     pub region: Grid<Region>,
     pub shore: Grid<Shore>,
+    pub province: Grid<Province>,
 }
 
 /// The closest open water.
@@ -53,16 +57,29 @@ fn drainage(x: i16, y: i16, seed: u16) -> f32 {
 }
 
 /// Height in levels before the water shapes it. The lowest plains are below zero.
-fn height(x: i16, y: i16, seed: u16) -> f32 {
+fn height(x: i16, y: i16, plates: &Plates, seed: u16) -> f32 {
+    let lift = plates.lift.get(x, y).unwrap_or(0.0);
+    let sharp = plates.sharp.get(x, y).unwrap_or(0.0);
     // Ground that drains well breaks into hills.
     let hills = ((drainage(x, y, seed) - 55.0) * 0.03).max(0.0);
     let (x, y) = (f32::from(x), f32::from(y));
-    let bend = |purpose| smooth(x, y, 70.0, purpose, seed) * 16.0;
-    let (x, y) = (x + bend(1), y + bend(2));
-    let broad = rough(x, y, 165.0, 5, 3, seed).mul_add(11.5, 1.7);
-    let height = smooth(x, y, 26.0, 32, seed).mul_add(hills, broad);
-    // Shallow lowlands keep the lakes small and leave room for rivers.
-    if height < 0.0 { height * 0.4 } else { height }
+    let plain = rough(x, y, 150.0, 5, 3, seed).mul_add(4.4, 0.9 + lift);
+    let uneven = smooth(x, y, 26.0, 32, seed).mul_add(hills, plain);
+    // The zero lines of the noise become the ridges of young mountains.
+    let crest = rough(x, y, 30.0, 3, 47, seed)
+        .abs()
+        .mul_add(-4.0, 1.0)
+        .max(-0.9);
+    let height = (crest * sharp).mul_add(3.0, uneven);
+    if height < 0.0 {
+        // Shallow lowlands keep the lakes small and leave room for rivers.
+        height * 0.4
+    } else if height > 5.0 {
+        // Only the highest summits reach the top level.
+        (height - 5.0).mul_add(0.6, 5.0)
+    } else {
+        height
+    }
 }
 
 /// Rain, from 0 to 100. The wind comes from the west. Rain falls where the ground rises and
@@ -334,7 +351,8 @@ fn regions(relief: &Relief, height: &Grid<f32>, rain: &Grid<f32>, seed: u16) -> 
 }
 
 pub fn shape(seed: u16) -> Relief {
-    let height = Grid::from_fn(|x, y| height(x, y, seed));
+    let plates = plates::draw(seed);
+    let height = Grid::from_fn(|x, y| height(x, y, &plates, seed));
     let rain = rain(&height, seed);
     let height = erode(height, &rain);
     // Small bumps make the rivers wind instead of running straight down even slopes.
@@ -378,6 +396,7 @@ pub fn shape(seed: u16) -> Relief {
         water,
         region: Grid::new(Region::Meadow),
         shore,
+        province: plates.province,
     };
     // The wind meets the mountains as erosion left them.
     let rain = self::rain(&drain.filled, seed);
