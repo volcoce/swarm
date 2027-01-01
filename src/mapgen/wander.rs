@@ -381,6 +381,38 @@ fn round(rivers: &mut [Wandered]) {
     }
 }
 
+/// Takes the corner away where a river has just cut through a bend.
+fn worn(points: &mut [Knot]) {
+    let sharp = |three: &[Knot]| {
+        let [a, b, c] = three else {
+            return false;
+        };
+        let (into, out) = ((b.x - a.x, b.y - a.y), (c.x - b.x, c.y - b.y));
+        let along = into.0.mul_add(out.0, into.1 * out.1);
+        along < length(into.0, into.1) * length(out.0, out.1) * 0.7
+    };
+    let corners: Vec<_> = points
+        .windows(3)
+        .enumerate()
+        .filter_map(|(at, three)| sharp(three).then_some(at))
+        .collect();
+    for corner in corners {
+        let first = corner.saturating_sub(5);
+        for _ in 0..12 {
+            let Some(part) = points.get_mut(first..) else {
+                continue;
+            };
+            let old: Vec<_> = part.iter().take(13).copied().collect();
+            for (three, knot) in old.windows(3).zip(part.iter_mut().skip(1)) {
+                if let [a, b, c] = three {
+                    let mean = a.to(*c, 0.5).to(*b, 0.5);
+                    (knot.x, knot.y) = (mean.x, mean.y);
+                }
+            }
+        }
+    }
+}
+
 /// The part of a river that goes on from the end of another one.
 fn next_part(rivers: &[Wandered], up: usize) -> Option<usize> {
     let own = rivers.get(up).filter(|river| !river.joins)?;
@@ -785,6 +817,9 @@ pub fn all(courses: &[&Course], seed: u16, free: impl Fn(f32, f32) -> f32 + Sync
     });
     let mut arms = knit(&mut rivers);
     round(&mut rivers);
+    for river in &mut rivers {
+        worn(&mut river.bed.points);
+    }
     arms.extend(
         rivers
             .iter_mut()

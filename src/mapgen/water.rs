@@ -146,6 +146,20 @@ impl Drain {
         flow
     }
 
+    /// Water never slips through between two cells of a river that only touch at a corner.
+    pub fn held(&self, river: &Grid<bool>) -> Grid<(i16, i16)> {
+        Grid::from_fn(|x, y| {
+            let (u, v) = self.outlet.get(x, y).unwrap_or((x, y));
+            let corner = u != x && v != y && river.get(x, y) != Some(true);
+            let sides = [(u, y), (x, v)];
+            if corner && sides.iter().all(|(a, b)| river.get(*a, *b) == Some(true)) {
+                (u, y)
+            } else {
+                (u, v)
+            }
+        })
+    }
+
     /// The bed of every river, which cuts through what closes its valley instead of filling it.
     pub fn breach(&self, height: &Grid<f32>) -> Grid<f32> {
         let mut bed = height.clone();

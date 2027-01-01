@@ -622,7 +622,13 @@ impl Draft<'_> {
             let Some((_, reach)) = old.get(x, y).flatten() else {
                 continue;
             };
-            if reach.away <= 0.0 && close.get(x, y).flatten().is_none() && !sea(x, y) {
+            // A small stream only runs through the arm.
+            let other = close
+                .get(x, y)
+                .flatten()
+                .map_or(0.0, |(_, r)| r.stream.flow);
+            let taken = other > reach.stream.flow * 0.1;
+            if reach.away <= 0.0 && !taken && !sea(x, y) {
                 levels.set(x, y, Some(reach.level.max(0.5)));
             }
         }
@@ -821,8 +827,8 @@ impl Draft<'_> {
             // The sides of a valley slide down to its stream.
             water::slide(&mut height, self.size * pick(SLIDES, self.depth));
         }
-        let drain = water::drain(&height, &supply, &still).tilted(self.size * TILT);
-        let (mut flow, mut outlet, mut lined) = self.led(&drain, &supply, &beds);
+        let mut drain = water::drain(&height, &supply, &still).tilted(self.size * TILT);
+        let (mut flow, mut outlet, mut lined) = self.led(&mut drain, &supply, &beds);
         let fills = |x, y| flow.get(x, y).is_some_and(|f| f >= FILLS);
         let running = Grid::from_fn(|x, y| {
             let own = lined.get(x, y) == Some(true) || (self.depth == 0 && fills(x, y));
@@ -844,7 +850,7 @@ impl Draft<'_> {
         });
         if self.depth == 0 {
             beds.extend(self.streams(&beds, (&flow, &outlet), &ground, &still));
-            (flow, outlet, lined) = self.led(&drain, &supply, &beds);
+            (flow, outlet, lined) = self.led(&mut drain, &supply, &beds);
         }
         let flow = Grid::from_fn(|x, y| {
             let own = lined.get(x, y) == Some(true) && still.get(x, y) == Some(false);
@@ -926,7 +932,7 @@ impl Draft<'_> {
     /// bends, and all other water runs down until it meets one of them.
     fn led(
         &self,
-        drain: &water::Drain,
+        drain: &mut water::Drain,
         supply: &Grid<f32>,
         beds: &[Bed],
     ) -> (Grid<f32>, Grid<(i16, i16)>, Grid<bool>) {
@@ -950,6 +956,7 @@ impl Draft<'_> {
             }
         }
         let lined = Grid::from_fn(|x, y| next.get(x, y).flatten().is_some());
+        drain.outlet = drain.held(&lined);
         let gathered = drain.gathered(supply, &lined);
         let flow = Grid::from_fn(|x, y| {
             let great = next.get(x, y).flatten().map(|(_, flow)| flow);
