@@ -43,6 +43,9 @@ pub enum Form {
     Moss,
     Tuft,
     Reed,
+    /// Stalks with ears, and stems that creep or climb.
+    Grain,
+    Vine,
 }
 
 /// The three heights of the plants of a place.
@@ -145,7 +148,7 @@ pub mod lands {
 }
 
 /// How much a plant of another part of the world is worth. It only counts where no other can live.
-const STRANGER: f32 = 0.01;
+const STRANGER: f32 = 0.003;
 
 /// Something that a plant only shows for some months. They are those of the northern half.
 #[derive(Clone, Copy, Debug)]
@@ -305,7 +308,9 @@ impl Species {
             | Form::Mushroom
             | Form::Moss
             | Form::Tuft
-            | Form::Reed => Layer::Herb,
+            | Form::Reed
+            | Form::Grain
+            | Form::Vine => Layer::Herb,
             _ => Layer::Tree,
         }
     }
@@ -385,7 +390,7 @@ pub struct Habitat<'a> {
 
 /// A plant, by its place in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Plant(u8);
+pub struct Plant(u16);
 
 const FIRST: &Species = {
     let [first, ..] = &SPECIES;
@@ -394,7 +399,7 @@ const FIRST: &Species = {
 
 impl Plant {
     pub fn all() -> impl Iterator<Item = Self> {
-        (0..=u8::MAX)
+        (0..=u16::MAX)
             .take_while(|n| usize::from(*n) < SPECIES.len())
             .map(Self)
     }
@@ -404,7 +409,7 @@ impl Plant {
         Self::all().find(|p| p.name() == name)
     }
 
-    pub const fn number(self) -> u8 {
+    pub const fn number(self) -> u16 {
         self.0
     }
 

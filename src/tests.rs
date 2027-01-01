@@ -159,7 +159,9 @@ fn print_of(world: &World) -> u64 {
             Block::Floor(Terrain::Deposit(..)) => 9,
             Block::Floor(Terrain::Ice) => 19,
             Block::Floor(Terrain::Plant(plant)) => u64::from(plant.number()).saturating_add(100),
-            Block::Floor(Terrain::Sapling(plant)) => u64::from(plant.number()).saturating_add(400),
+            Block::Floor(Terrain::Sapling(plant)) => {
+                u64::from(plant.number()).saturating_add(1_000)
+            }
             Block::Floor(_) => 10,
         };
         (sum ^ kind).wrapping_mul(0x0100_0000_01b3)
@@ -185,7 +187,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 3_529_172_813_076_262_650);
+    assert_eq!(print_of(&again), 9_843_516_859_866_119_361);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -2530,4 +2532,80 @@ fn each_kind_of_tree_has_its_own_shape() {
     // The same tree keeps its trunk and grows over the years.
     assert!(of("Oak", 12.0).len() < oak.len());
     assert_eq!(oak, of("Oak", 24.0));
+}
+
+/// The plants that the player asked for. Some stand for a whole kind, such as the umbrella thorn for
+/// the acacias.
+const ASKED: &str = "Alfalfa, Barley, Bitter vetch, Blood amaranth, Buckwheat, Cotton, Elephant-head \
+        amaranth, Finger millet, Flax, Fonio, Foxtail millet, Hard wheat, Hemp, Jute, Kaniwa, \
+        Kenaf, Maize, Oats, Papyrus sedge, Pearl millet, Pendant amaranth, Purple amaranth, \
+        Quinoa, Ramie, Red spinach, Rice, Rye, Single-grain wheat, Soft wheat, Sorghum, Spelt, \
+        Teff, Two-grain wheat, White millet, Artichoke, Asparagus, Bambara groundnut, Broad \
+        bean, Beet, Bilberry, Bitter melon, Blackberry, Blueberry, Cabbage, Caper, Cassava, \
+        Celery, Chickpea, Chicory, Cowpea, Cucumber, Cranberry, Eggplant, Garden cress, Garlic, \
+        Grape, Horned melon, Leek, Lentil, Lesser yam, Lettuce, Long yam, Mung bean, Muskmelon, \
+        Onion, Parsnip, Passion fruit, Pea, Peanut, Pepper, Pineapple, Potato, Purple yam, \
+        Radish, Raspberry, Red bean, Rhubarb, Soybean, Spinach, Squash, String bean, Sweet \
+        potato, Taro, Tomatillo, Tomato, Turnip, Urad bean, Watermelon, White yam, Wild carrot, \
+        Winter melon, Strawberry, Abaca, Umbrella thorn, Alder, Almond, Apple, Apricot, Ash, \
+        Avocado, Banana, Bayberry, Birch, Bitter orange, Cacao tree, Candlenut, Carambola, \
+        Cashew, Cedar, Cherry, Chestnut, Citron, Coconut palm, Coffee, Custard-apple, Date palm, \
+        Desert lime, Durian, Finger lime, Ginkgo, Guava, Hazel, Kapok, Kumquat, Siberian larch, \
+        Lime, Lychee, Macadamia, Mahogany, Mango tree, Red mangrove, Maple, Oak, Olive, Orange, \
+        Papaya, Paradise nut, Peach, Pear, Pecan, Persimmon, Scots pine, Plum, Pomegranate, \
+        Pomelo, Rambutan, Round lime, Rubber tree, Saguaro, Sand pear, Tea, Walnut, Willow";
+
+#[test]
+fn the_plants_that_feed_people_grow_wild_where_they_come_from() {
+    let names: Vec<_> = ASKED.split(", ").collect();
+    assert_eq!(names.len(), 153);
+    for name in names {
+        assert!(Plant::named(name).is_some(), "{name}");
+    }
+    let steppe = year(-5.0, 23.0, 35.0, 35.0);
+    let forest = year(20.0, 27.0, 190.0, 60.0);
+    let sahel = year(21.0, 33.0, 60.0, 1.0);
+    for (name, region, year, own, other) in [
+        (
+            "Rye",
+            Region::Grassland(Zone::Temperate),
+            steppe,
+            lands::EURASIA,
+            lands::NORTH,
+        ),
+        (
+            "Mango tree",
+            Region::DryBroadleaf,
+            forest,
+            lands::INDIES,
+            lands::SOUTH,
+        ),
+        (
+            "Papaya",
+            Region::DryBroadleaf,
+            forest,
+            lands::SOUTH,
+            lands::INDIES,
+        ),
+        (
+            "Watermelon",
+            Region::Savanna(Zone::Tropical),
+            sahel,
+            lands::AFRICA,
+            lands::SOUTH,
+        ),
+    ] {
+        let lives = |lands| {
+            let place = Habitat {
+                year,
+                homes: homes(region),
+                lands,
+                soil: Soil::Plain,
+            };
+            Plant::suited(&place, |_| true)
+                .iter()
+                .any(|(plant, _)| plant.name() == name)
+        };
+        assert!(lives(own) && !lives(other), "{name}");
+    }
 }

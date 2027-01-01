@@ -23,7 +23,7 @@ use std::{collections::HashMap, sync::Arc};
 /// Levels in a band of height that shares its plants.
 const STEP: i16 = 40;
 /// Kinds of plants in a layer of a place.
-const KINDS: usize = 9;
+const KINDS: usize = 14;
 /// Columns along a square that shares its climate.
 const BLOCK: i16 = 160;
 /// How the plants came before the game: steps, and years in each.
@@ -63,7 +63,7 @@ pub struct Flora<'a> {
     datum: i16,
     anchor: Anchor,
     /// How well each kind of plant has done around there.
-    luck: [f32; 256],
+    luck: Vec<f32>,
     /// The kinds of places, and the number of that of each column.
     pub sites: Arc<Vec<Site>>,
     pub site: Grid<u32>,
@@ -79,13 +79,16 @@ impl<'a> Flora<'a> {
             frame: scene.frame,
             datum,
             anchor: scene.anchor,
-            luck: std::array::from_fn(|n| {
-                let n = u8::try_from(n).unwrap_or(0);
-                let wide = scene.anchor.with(scene.anchor.seed.wrapping_add(977));
-                wide.smooth(0.0, 0.0, 6_000.0, n)
-                    .mul_add(0.9, 0.5)
-                    .clamp(0.0, 1.0)
-            }),
+            luck: Plant::all()
+                .map(|plant| {
+                    let [low, high] = plant.number().to_le_bytes();
+                    let salt = u16::from(high).wrapping_mul(131).wrapping_add(977);
+                    let wide = scene.anchor.with(scene.anchor.seed.wrapping_add(salt));
+                    wide.smooth(0.0, 0.0, 6_000.0, low)
+                        .mul_add(0.9, 0.5)
+                        .clamp(0.0, 1.0)
+                })
+                .collect(),
             sites: Arc::default(),
             site: Grid::new(0),
             boulder: Grid::new(false),

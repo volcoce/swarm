@@ -68,7 +68,7 @@ const fn rank(layer: Layer) -> usize {
 impl Site {
     /// The plants of the three layers that suit a place, with their shares.
     pub fn new(found: [Vec<(Plant, f32)>; 3], room: [f32; 3], burns: bool) -> Self {
-        let mut fit = vec![0; 256];
+        let mut fit = vec![0; Plant::all().count()];
         for list in &found {
             let best = list.iter().map(|f| f.1).fold(0.0, f32::max).max(1e-6);
             for (plant, share) in list {
