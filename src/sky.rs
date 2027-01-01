@@ -2,7 +2,10 @@
 //! the summer and the winter that the planet computed for the place. Snow, ice and plants answer to
 //! the weather hour after hour, at every height.
 
-use crate::mapgen::{AREA, Climate, Dry, LAPSE, LEVEL, Planet, Year, chance, column, length};
+use crate::{
+    basin::Basin,
+    mapgen::{AREA, Climate, Dry, LAPSE, LEVEL, Planet, Year, chance, column, gale, length},
+};
 use std::f32::consts::TAU;
 
 pub const HOURS: u32 = 24;
@@ -56,6 +59,73 @@ const WET: f32 = 140.0;
 const DAILY: f32 = 4.0;
 const SPELL: f32 = 5.0;
 
+/// Violent weather.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Storm {
+    /// Wind and rain where cold air meets warm air.
+    Gale,
+    /// The same with snow.
+    Blizzard,
+    /// Clouds that piled up over warm ground since the morning.
+    Thunder,
+    /// A whirl born over a hot sea.
+    Cyclone,
+    /// Wind over bare and dry ground.
+    Sand,
+}
+
+impl Storm {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Gale => "Storm",
+            Self::Blizzard => "Blizzard",
+            Self::Thunder => "Thunderstorm",
+            Self::Cyclone => "Cyclone",
+            Self::Sand => "Sandstorm",
+        }
+    }
+
+    /// How many times more rain falls than in a usual hour of the month.
+    const fn pour(self) -> f32 {
+        match self {
+            Self::Gale | Self::Thunder => 3.0,
+            Self::Blizzard => 2.0,
+            Self::Cyclone => 8.0,
+            Self::Sand => 0.0,
+        }
+    }
+
+    /// Strength of its wind.
+    const fn blow(self) -> f32 {
+        match self {
+            Self::Thunder => 1.2,
+            Self::Gale | Self::Blizzard => 2.2,
+            Self::Sand => 2.6,
+            Self::Cyclone => 4.5,
+        }
+    }
+
+    /// Whether it brings lightning.
+    pub const fn flashes(self) -> bool {
+        matches!(self, Self::Thunder | Self::Cyclone)
+    }
+}
+
+/// A kind of storm that may come at this time of the year.
+struct Brew {
+    storm: Storm,
+    /// Chance that one comes in each span of some hours, and the share of each span that counts.
+    chance: f32,
+    span: u32,
+    part: f32,
+    purpose: u8,
+}
+
+/// Cubic meters of water in a second from which a river is a great one.
+const GREAT: f32 = 300.0;
+/// Hours of the afternoon in which thunder is heard.
+const THUNDER: std::ops::Range<u32> = 14..20;
+
 /// What the weather does to the ground at one height.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Band {
@@ -96,14 +166,28 @@ pub struct Site {
     pub south: bool,
     /// Sine of the latitude, from the equator to the north.
     pub north: f32,
+    /// How stormy July and January are, from 0 to about 1.
+    pub gales: [f32; 2],
+    /// Temperature of the sea in its warm season, if it is close enough to send its storms.
+    pub sea: Option<f32>,
+    /// The year over all the ground that the great river of the place comes from.
+    pub upstream: Year,
     pub seed: u16,
 }
 
 impl Site {
     /// A place on a planet.
     pub fn of(planet: &Planet, (u, v): (f32, f32)) -> Self {
+        let year = planet.year_at(u, v, 0.0);
+        let at = (column(u).unwrap_or(0), column(v).unwrap_or(0));
+        let height = planet.surface.get(at.0, at.1).unwrap_or(0.0);
         Self {
-            year: planet.year_at(u, v, 0.0),
+            year,
+            gales: [1.0, -1.0].map(|sun| gale(v / 256.0, sun)),
+            sea: planet.hot_sea(at),
+            upstream: planet
+                .upstream(at)
+                .unwrap_or_else(|| planet.year_at(u, v, height)),
             winds: [0_usize, 1].map(|half| {
                 let wind = planet.air.winds.get(half);
                 wind.map_or((0.0, 0.0), |w| (w.east.at(u, v), w.south.at(u, v)))
@@ -117,13 +201,17 @@ impl Site {
 
 impl Default for Site {
     fn default() -> Self {
+        let year = Year {
+            warmth: 18.0,
+            season: 0.0,
+            summer: 90.0,
+            winter: 90.0,
+        };
         Self {
-            year: Year {
-                warmth: 18.0,
-                season: 0.0,
-                summer: 90.0,
-                winter: 90.0,
-            },
+            year,
+            upstream: year,
+            gales: [0.0; 2],
+            sea: None,
             winds: [(0.0, 0.0); 2],
             south: false,
             north: 0.0,
@@ -144,6 +232,8 @@ pub struct Sky {
     bands: Vec<Band>,
     /// Centimeters of ice on the sea.
     pack: f32,
+    /// What feeds the streams of the place, and its great river.
+    basins: [Basin; 2],
 }
 
 impl Sky {
@@ -166,6 +256,7 @@ impl Sky {
             speed: 0,
             bands: Vec::new(),
             pack: 0.0,
+            basins: [Basin::default(); 2],
         };
         let mut starts = |day: u32| {
             sky.hours = DAYS
@@ -197,6 +288,7 @@ impl Sky {
             speed: 0,
             bands: vec![Band::default(); BANDS],
             pack: 0.0,
+            basins: [Basin::default(); 2],
         };
         while sky.hours < start {
             sky.pass();
@@ -256,6 +348,11 @@ impl Sky {
     fn summer(&self) -> f32 {
         let wave = ((self.date() - HOTTEST) * TAU).cos();
         if self.site.south { -wave } else { wave }
+    }
+
+    /// 1 in the middle of July, and 0 in the middle of January.
+    fn july(&self) -> f32 {
+        ((self.date() - HOTTEST) * TAU).cos().mul_add(0.5, 0.5)
     }
 
     /// A number from 0 to 1 that stays the same for some hours.
@@ -332,15 +429,82 @@ impl Sky {
             .max(0.0)
     }
 
+    /// The storms of the season. A place only knows a few of them.
+    fn brews(&self) -> [Brew; 4] {
+        let Site { year, .. } = self.site;
+        let july = self.july();
+        let [north, south] = self.site.gales;
+        let winter = self.summer().mul_add(-0.3, 0.7);
+        let month = self.month();
+        let often = month / (month + WET);
+        let heat = ((self.normal() - 12.0) / 16.0).clamp(0.0, 1.0);
+        // The sea is at its warmest two months after the land.
+        let late = ((self.date() - HOTTEST - 0.1) * TAU).cos();
+        let late = if self.site.south { -late } else { late }.max(0.0);
+        let hot = self
+            .site
+            .sea
+            .map_or(0.0, |sea| (sea - 25.0).clamp(0.0, 2.0) * 0.5);
+        let bare = if month < 15.0 && year.rain() < year.thirst() * 0.5 {
+            0.05
+        } else {
+            0.0
+        };
+        let brew = |storm, chance, span, part, purpose| Brew {
+            storm,
+            chance,
+            span,
+            part,
+            purpose,
+        };
+        let gales = (north - south).mul_add(july, south) * winter * 0.16;
+        [
+            brew(Storm::Cyclone, hot * late * 0.06, 36, 1.0, 76),
+            brew(Storm::Thunder, heat * often * 0.8, 24, 0.25, 75),
+            brew(Storm::Gale, gales, 12, 1.0, 74),
+            brew(Storm::Sand, bare, 12, 1.0, 77),
+        ]
+    }
+
+    /// The storm that passes over the place, if any.
+    fn tempest(&self) -> Option<Storm> {
+        let hour = self.hours.rem_euclid(HOURS);
+        self.brews()
+            .into_iter()
+            .filter(|brew| brew.chance > 0.0)
+            .filter(|brew| brew.storm != Storm::Thunder || THUNDER.contains(&hour))
+            .find(|brew| self.luck(brew.span, brew.purpose) < brew.chance)
+            .map(|brew| brew.storm)
+    }
+
+    /// The same at a height, where the rain of a storm may be snow.
+    pub fn storm(&self, level: i16) -> Option<Storm> {
+        let storm = self.tempest()?;
+        Some(if storm == Storm::Gale && self.warmth(level) < 1.0 {
+            Storm::Blizzard
+        } else {
+            storm
+        })
+    }
+
     /// Millimeters of water that fall in the present hour.
     pub fn shower(&self) -> f32 {
         let month = self.month();
+        let hours = real(DAYS) * real(HOURS);
+        if let Some(storm) = self.tempest() {
+            return month / hours * storm.pour();
+        }
         let often = month / (month + WET);
         // The weather holds for a quarter of a day.
         if often <= 0.0 || self.luck(6, 71) >= often {
             return 0.0;
         }
-        month / (real(DAYS) * real(HOURS) * often)
+        // The storms have taken their part of the time and of the rain.
+        let (time, rain) = self.brews().iter().fold((1.0_f32, 1.0_f32), |sum, brew| {
+            let share = brew.chance * brew.part;
+            (sum.0 - share, share.mul_add(-brew.storm.pour(), sum.1))
+        });
+        month * rain.max(0.1) / (hours * often * time.max(0.1))
     }
 
     /// What falls from the sky at a height.
@@ -357,14 +521,17 @@ impl Sky {
     /// The wind of the day, east and south, between that of the summer and that of the winter.
     pub fn wind(&self) -> (f32, f32) {
         let [july, january] = self.site.winds;
-        let share = ((self.date() - HOTTEST) * TAU).cos().mul_add(0.5, 0.5);
+        let share = self.july();
         let blend = |a: f32, b: f32| (a - b).mul_add(share, b);
         // Each day has its own gusts.
         let gust = |purpose| self.luck(12, purpose).mul_add(1.2, -0.6);
-        (
+        let (east, south) = (
             blend(july.0, january.0) + gust(72),
             blend(july.1, january.1) + gust(73),
-        )
+        );
+        let more = self.tempest().map_or(0.0, Storm::blow);
+        let stretch = more / length(east, south).max(0.1) + 1.0;
+        (east * stretch, south * stretch)
     }
 
     /// One hour passes.
@@ -390,6 +557,30 @@ impl Sky {
         self.bands = bands;
         // Salt water freezes later, and the deep gives its heat back for a long time.
         self.pack = freeze(self.pack, self.mean(0) + 6.0, days);
+        // The streams answer to the weather of the place, and a great river to that of a whole
+        // country, where rain falls somewhere every day.
+        let own = self.mean(self.base.saturating_add(BAND));
+        let Year {
+            warmth,
+            season,
+            summer,
+            winter,
+        } = self.site.upstream;
+        let wave = self.summer();
+        let far = (summer - winter)
+            .mul_add(wave.mul_add(0.5, 0.5), winter)
+            .max(0.0);
+        let [near, great] = &mut self.basins;
+        // A month of rain falls in the days of a short month.
+        near.pass(own, water, days);
+        great.pass(wave.mul_add(season, warmth), far * days / 30.4, days);
+    }
+
+    /// How high the water of a river stands: 0 as usual, and each step twice or half as much water.
+    /// Great rivers have their own floods.
+    pub fn stage(&self, flow: f32) -> f32 {
+        let [near, great] = &self.basins;
+        if flow < GREAT { near } else { great }.stage()
     }
 
     /// The state of the ground at a level.

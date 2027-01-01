@@ -9,11 +9,13 @@ use super::{
 };
 use crate::{
     region::{Region, Salt, Zone},
-    world::{Province, STEP},
+    world::{Province, STEP, Turn},
 };
 
 /// Depth of the sea, in meters, down to which its bed shows.
 const SHELF: f32 = -9.0;
+/// The furthest that a flood goes from its river, in columns.
+const PLAIN: u8 = 24;
 /// The highest level of a planet.
 const SUMMIT: i16 = 5_000;
 
@@ -31,6 +33,8 @@ pub struct Relief {
     /// Distance from the water of a column to the closest bank.
     pub bank: Grid<Shore>,
     pub stream: Grid<Option<Stream>>,
+    /// The height of the closest river at which a column is flooded or runs dry.
+    pub turn: Grid<Option<Turn>>,
     /// Sea that stays frozen, and sea whose bottom is close.
     pub ice: Grid<bool>,
     pub shallow: Grid<bool>,
@@ -120,7 +124,9 @@ pub fn shape(planet: &Planet, scene: &Scene) -> Relief {
             own
         }
     });
+    let turn = turns(scene, &level, &water, &salt);
     Relief {
+        turn,
         level,
         water,
         region,
@@ -135,6 +141,56 @@ pub fn shape(planet: &Planet, scene: &Scene) -> Relief {
         broad: Grid::from_fn(|x, y| level_of(get(&scene.broad, x, y)).saturating_sub(datum)),
         datum,
     }
+}
+
+/// Which columns a river leaves when it is low and covers when it is high. A flood spreads over the
+/// ground that lies as low as the river, and goes no further than `PLAIN` columns from it.
+fn turns(
+    scene: &Scene,
+    level: &Grid<i16>,
+    water: &Grid<bool>,
+    salt: &Grid<Salt>,
+) -> Grid<Option<Turn>> {
+    let stream = |x, y| {
+        let stream = scene.stream.get(x, y).flatten();
+        stream.filter(|_| water.get(x, y) == Some(true) && salt.get(x, y) != Some(Salt::Salty))
+    };
+    let mut turns = Grid::from_fn(|x, y| {
+        let Stream { flow, middle, .. } = stream(x, y)?;
+        // A large river is deep, and only leaves its banks.
+        let deep = flow.max(0.01).sqrt().sqrt().mul_add(0.9, 1.0);
+        let stage = middle.mul_add(-deep, -0.7);
+        Some(Turn { stage, flow })
+    });
+    let mut edge: Vec<_> = columns()
+        .filter(|(x, y)| turns.get(*x, *y).flatten().is_some())
+        .collect();
+    for far in 1..=PLAIN {
+        let mut next = Vec::new();
+        for (x, y) in edge {
+            let Some(Turn { flow, .. }) = turns.get(x, y).flatten() else {
+                continue;
+            };
+            // Small rivers have little water to spread.
+            let reach = flow.max(0.01).sqrt().mul_add(0.8, 3.0);
+            let far = f32::from(far);
+            if far > reach {
+                continue;
+            }
+            for (dx, dy) in AROUND {
+                let (u, v) = (x.saturating_add(dx), y.saturating_add(dy));
+                let free = turns.get(u, v).is_some_and(|turn| turn.is_none());
+                if free && water.get(u, v) == Some(false) && level.get(u, v) == level.get(x, y) {
+                    let uneven = scene.anchor.smooth(f32::from(u), f32::from(v), 9.0, 46) * 0.4;
+                    let stage = (far / reach).mul_add(1.3, 1.1 + uneven);
+                    turns.set(u, v, Some(Turn { stage, flow }));
+                    next.push((u, v));
+                }
+            }
+        }
+        edge = next;
+    }
+    turns
 }
 
 fn regions(planet: &Planet, scene: &Scene, level: &Grid<i16>) -> Grid<Region> {

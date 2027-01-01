@@ -38,6 +38,10 @@ const CHUNK_AREA: usize = 1024;
 const CHUNKS_PER_SIDE: usize = 30;
 const CHUNKS: usize = 900;
 
+/// Stage at which a ford gets too deep, and how far above the ground a flood can be waded.
+const CLOSED: f32 = 1.6;
+const WADE: f32 = 0.7;
+
 /// Travel costs of a straight and a diagonal step, in tenths of a tile.
 const STRAIGHT: u32 = 10;
 const DIAGONAL: u32 = 14;
@@ -148,6 +152,11 @@ pub enum Terrain {
     Ford,
     /// The frozen sea.
     Ice,
+    /// A river that has spread over its banks, low enough to wade. It is never stored: the height of
+    /// the rivers decides where it lies.
+    Flood,
+    /// The bed of a river that has run dry.
+    Bed,
     Deposit(Ore, Grade),
 }
 
@@ -162,6 +171,8 @@ impl Terrain {
             Self::Water => "Water",
             Self::Ford => "Ford",
             Self::Ice => "Ice",
+            Self::Flood => "Flood water",
+            Self::Bed => "Dry river bed",
             Self::Deposit(ore, grade) => return format!("{} {}", grade.name(), ore.name()),
         }
         .to_owned()
@@ -273,6 +284,17 @@ pub struct Column {
     pub bank: f32,
     /// How its water runs.
     pub stream: Option<Stream>,
+    /// Which height of its river changes it.
+    pub turn: Option<Turn>,
+}
+
+/// How a column answers to the height of a river.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turn {
+    /// Above this stage the ground is flooded, and below it the bed runs dry.
+    pub stage: f32,
+    /// Cubic meters in a second for the whole river, which tell whose floods it follows.
+    pub flow: f32,
 }
 
 const BARE: Column = Column {
@@ -284,6 +306,7 @@ const BARE: Column = Column {
     salt: Salt::Fresh,
     bank: 1.0,
     stream: None,
+    turn: None,
 };
 
 /// A piece in its place, and how many levels its own level 0 lies above that of the world.
@@ -736,10 +759,63 @@ impl World {
     }
 
     pub fn open(&self, cell: Cell) -> bool {
-        match self.block(cell) {
+        let block = self.block(cell).map(|block| self.today(cell, block));
+        match block {
             Some(Block::Floor(Terrain::Water)) => self.frozen(cell),
             block => block.is_some_and(Block::open),
         }
+    }
+
+    /// What the height of the river makes of the floor of a cell on the present day.
+    fn tide(&self, cell: Cell, kind: Terrain) -> Terrain {
+        let column = self.column(cell.0, cell.1);
+        let column = column.filter(|column| cell.2 == column.ground);
+        let Some(turn) = column.and_then(|column| column.turn) else {
+            return kind;
+        };
+        let stage = self.sky.stage(turn.flow);
+        let wet = matches!(kind, Terrain::Water | Terrain::Ford);
+        match stage - turn.stage {
+            over if wet && over < 0.0 => Terrain::Bed,
+            _ if kind == Terrain::Ford && stage >= CLOSED => Terrain::Water,
+            over if !wet && over >= WADE => Terrain::Water,
+            over if !wet && over >= 0.0 => Terrain::Flood,
+            _ => kind,
+        }
+    }
+
+    /// The block that the player meets in a cell on the present day. Trees and boulders stand in
+    /// the water of a flood.
+    pub fn today(&self, cell: Cell, block: Block) -> Block {
+        match block {
+            Block::Floor(kind) if !kind.tree() && kind != Terrain::Boulder => {
+                Block::Floor(self.tide(cell, kind))
+            }
+            _ => block,
+        }
+    }
+
+    /// Whether a river has spread over a cell that is dry on other days.
+    pub fn flooded(&self, cell: Cell) -> bool {
+        self.column(cell.0, cell.1)
+            .filter(|column| column.ground == cell.2)
+            .and_then(|column| column.turn)
+            .is_some_and(|turn| turn.stage > 0.0 && self.sky.stage(turn.flow) >= turn.stage)
+    }
+
+    /// How high the largest river close to a cell stands, if there is one in sight.
+    pub fn river(&self, cell: Cell) -> Option<f32> {
+        let near = (-32..=32_i16).step_by(4);
+        let places = near
+            .clone()
+            .flat_map(|dy| near.clone().map(move |dx| (dx, dy)));
+        places
+            .filter_map(|way| {
+                let Cell(x, y, _) = cell.offset(way, 0);
+                self.column(x, y)?.turn
+            })
+            .max_by(|a, b| a.flow.total_cmp(&b.flow))
+            .map(|turn| self.sky.stage(turn.flow))
     }
 
     /// Whether the water of a cell is hard enough to walk on.
@@ -758,7 +834,7 @@ impl World {
             }
             for way in SIDES {
                 let other = next.offset(way, 0);
-                let near = matches!(self.block(other), Some(block) if block.open() || block == Block::Floor(Terrain::Water));
+                let near = matches!(self.block(other), Some(block) if block.open() || self.today(other, block) == Block::Floor(Terrain::Water));
                 if near && seen.insert(other) {
                     frontier.push_back(other);
                 }

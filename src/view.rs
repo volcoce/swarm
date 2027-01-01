@@ -8,7 +8,7 @@ use crate::{
     plants::{Look, Plant},
     player::Player,
     region::Salt,
-    sky::{Fall, wind_name},
+    sky::{Fall, Storm, wind_name},
     world::{
         BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Province, Region, Rock, TOP,
         Terrain, World,
@@ -446,6 +446,7 @@ impl View {
             veil(cell, block, position) > 0.65
         })
         .or_else(|| cell_at(world, ceiling, (x, y), |_, _| true))
+        .map(|(cell, block)| (cell, world.today(cell, block)))
     }
 
     pub fn draw(&self, world: &World, player: &Player, mouse: (f32, f32)) {
@@ -493,6 +494,7 @@ impl View {
             let row: Vec<_> = columns
                 .iter()
                 .filter_map(|x| world.top(*x, y, ceiling))
+                .map(|(cell, block)| (cell, world.today(cell, block)))
                 .filter(|(cell, block)| {
                     // High ground reaches the screen from far away, and so does the foot of a cliff.
                     let at = |z: i16| f32::from(z).mul_add(-LIFT, f32::from(y)) - self.center.1;
@@ -612,17 +614,23 @@ impl View {
     /// The date and the weather, under the name of the planet.
     fn weather(world: &World, player: &Player) {
         let (sky, level) = (&world.sky, player.cell.2);
-        let fall = match sky.fall(level) {
-            Fall::None => "Dry",
-            Fall::Rain => "Rain",
-            Fall::Snow => "Snow",
+        let fall = match (sky.storm(level), sky.fall(level)) {
+            (Some(storm), _) => storm.name(),
+            (None, Fall::None) => "Dry",
+            (None, Fall::Rain) => "Rain",
+            (None, Fall::Snow) => "Snow",
+        };
+        let river = match world.river(player.cell) {
+            Some(stage) if stage >= 1.0 => "  ·  River in flood",
+            Some(stage) if stage <= -1.0 => "  ·  River low",
+            _ => "",
         };
         let speed = match sky.speed() {
             1 => "T  Faster".to_owned(),
             speed => format!("T  Time x{speed}"),
         };
         let text = format!(
-            "{}  ·  {}  ·  {} °C  ·  {fall}  ·  {}  ·  {speed}",
+            "{}  ·  {}  ·  {} °C  ·  {fall}  ·  {}{river}  ·  {speed}",
             sky.calendar(),
             sky.season(),
             sky.warmth(level).round() + 0.0,
@@ -653,31 +661,7 @@ impl View {
         let Cell(col, row, level) = player.cell;
         let (east, south) = world.way(col, row);
         let meters = f32::from(level.saturating_add(world.datum)) * AREA;
-        let terrain = hover.map_or_else(String::new, |(cell, block)| {
-            let state = if let Block::Floor(Terrain::Plant(plant)) = block {
-                let [shade, ..] = world.luck(cell.0, cell.1);
-                look_of(world, cell, plant, shade).words()
-            } else {
-                ""
-            };
-            let name = match block {
-                Block::Floor(kind @ (Terrain::Water | Terrain::Ford)) => {
-                    let salt = match world.salt(cell.0, cell.1) {
-                        Salt::Fresh => "Fresh water",
-                        Salt::Brackish => "Brackish water, not to drink",
-                        Salt::Salty => "Salt water, not to drink",
-                    };
-                    let shape = match kind {
-                        _ if world.frozen(cell) => ", frozen",
-                        Terrain::Ford => ", shallow",
-                        _ => "",
-                    };
-                    format!("{salt}{shape}")
-                }
-                _ => block.name(),
-            };
-            format!("{name}{state}")
-        });
+        let terrain = hover.map_or_else(String::new, |(cell, block)| describe(world, cell, block));
         let region = if world.outdoors(player.cell) {
             world.region(col, row).map_or("", Region::name)
         } else {
@@ -739,6 +723,39 @@ fn level_name(level: i16) -> String {
     } else {
         level.to_string()
     }
+}
+
+/// The words for the block under the mouse, on the present day.
+fn describe(world: &World, cell: Cell, block: Block) -> String {
+    let state = if let Block::Floor(Terrain::Plant(plant)) = block {
+        let [shade, ..] = world.luck(cell.0, cell.1);
+        look_of(world, cell, plant, shade).words()
+    } else {
+        ""
+    };
+    let name = match block {
+        Block::Floor(kind @ (Terrain::Water | Terrain::Ford)) => {
+            let salt = match world.salt(cell.0, cell.1) {
+                _ if world.flooded(cell) => "Deep flood water",
+                Salt::Fresh => "Fresh water",
+                Salt::Brackish => "Brackish water, not to drink",
+                Salt::Salty => "Salt water, not to drink",
+            };
+            let shape = match kind {
+                _ if world.frozen(cell) => ", frozen",
+                Terrain::Ford => ", shallow",
+                _ => "",
+            };
+            format!("{salt}{shape}")
+        }
+        _ => block.name(),
+    };
+    let flood = if state.is_empty() || !world.flooded(cell) {
+        ""
+    } else {
+        ", in flood water"
+    };
+    format!("{name}{state}{flood}")
 }
 
 /// What the season does to a tile.
@@ -824,48 +841,113 @@ fn ripples(dress: Dress, block: impl Fn(f32, f32, f32, f32, u32), line: impl Fn(
 /// The light of the hour, and the rain or the snow that falls.
 fn air(world: &World, level: i16, time: f32) {
     let sky = &world.sky;
-    let (width, height, d) = (screen_width(), screen_height(), dpi());
-    // When the days pass too fast, the nights would only flicker.
+    let (width, height) = (screen_width(), screen_height());
+    let cover = |color: Color| draw_rectangle(0.0, 0.0, width, height, color);
+    let storm = sky.storm(level);
+    // When the days pass too fast, the nights and the storms would only flicker.
     if sky.speed() <= 60 {
-        let dark = (1.0 - sky.light()) * 0.45;
-        draw_rectangle(0.0, 0.0, width, height, Color::new(0.03, 0.06, 0.2, dark));
+        cover(Color::new(0.03, 0.06, 0.2, (1.0 - sky.light()) * 0.45));
+        match storm {
+            Some(Storm::Blizzard) => cover(Color::new(0.85, 0.9, 0.95, 0.3)),
+            Some(Storm::Sand) => cover(Color::new(0.78, 0.58, 0.32, 0.42)),
+            Some(_) => cover(Color::new(0.1, 0.13, 0.2, 0.3)),
+            None => {}
+        }
     }
-    let fall = sky.fall(level);
-    if fall == Fall::None {
-        return;
+    if storm.is_some_and(Storm::flashes) && sky.speed() == 1 {
+        cover(Color::new(0.9, 0.93, 1.0, flash(time)));
     }
     let (east, _) = sky.wind();
-    let (speed, long, color) = if fall == Fall::Rain {
-        (900.0, 15.0, Color::new(0.75, 0.87, 0.95, 0.5))
-    } else {
-        (110.0, 0.0, Color::new(1.0, 1.0, 1.0, 0.85))
+    let drops = match (storm, sky.fall(level)) {
+        (Some(Storm::Sand), _) => Drops {
+            count: 420,
+            speed: 130.0,
+            lean: east.signum() * 7.0,
+            long: 3.0,
+            flake: false,
+            color: Color::new(0.93, 0.78, 0.5, 0.5),
+        },
+        (_, Fall::None) => return,
+        (_, Fall::Rain) => Drops {
+            count: if storm.is_some() { 620 } else { 220 },
+            speed: if storm.is_some() { 1_250.0 } else { 900.0 },
+            lean: (east * 0.25).clamp(-0.8, 0.8),
+            long: if storm.is_some() { 22.0 } else { 15.0 },
+            flake: false,
+            color: Color::new(0.75, 0.87, 0.95, 0.5),
+        },
+        (_, Fall::Snow) => Drops {
+            count: if storm.is_some() { 900 } else { 220 },
+            speed: if storm.is_some() { 260.0 } else { 110.0 },
+            lean: if storm.is_some() {
+                east.signum() * 2.2
+            } else {
+                (east * 0.25).clamp(-0.8, 0.8)
+            },
+            long: 0.0,
+            flake: true,
+            color: Color::new(1.0, 1.0, 1.0, 0.85),
+        },
     };
-    let lean = (east * 0.25).clamp(-0.8, 0.8);
-    for drop in 0..220_i16 {
-        let [across, down, fine, more] = hash(drop, 0, 91).map(f32::from);
-        let pace = fine.mul_add(0.002, 0.8);
-        let y = more
-            .mul_add(4.0, down.mul_add(256.0, time * speed * pace * d))
-            .rem_euclid(height + 40.0);
-        let sway = if fall == Fall::Snow {
-            (time + down).sin() * 12.0
-        } else {
-            0.0
-        };
-        let share = (across.mul_add(256.0, fine) / 65_536.0).mul_add(1.4, -0.2);
-        let x = share.mul_add(width, y.mul_add(lean, sway * d));
-        if fall == Fall::Rain {
-            draw_line(
-                x,
-                y,
-                (long * lean).mul_add(-d, x),
-                long.mul_add(-d, y),
-                1.3 * d,
-                color,
-            );
-        } else {
-            let size = fine.mul_add(0.008, 2.0) * d;
-            draw_rectangle(x, y, size, size, color);
+    drops.draw(time);
+}
+
+/// Light of a distant lightning, which fades away softly. There are several seconds between two.
+fn flash(time: f32) -> f32 {
+    const EVERY: f32 = 7.0;
+    let turn = (time / EVERY).floor();
+    let [first, second, ..] = turn.to_bits().wrapping_mul(0x9e37_79b9).to_be_bytes();
+    let since = time.rem_euclid(EVERY) - f32::from(first) / 60.0;
+    if second < 90 || since < 0.0 {
+        return 0.0;
+    }
+    (since / 0.5).mul_add(-1.0, 1.0).max(0.0) * 0.28
+}
+
+/// What falls over the screen.
+struct Drops {
+    count: i16,
+    /// Points in a second, and how far each one goes aside on the way.
+    speed: f32,
+    lean: f32,
+    long: f32,
+    flake: bool,
+    color: Color,
+}
+
+impl Drops {
+    fn draw(&self, time: f32) {
+        let (width, height, d) = (screen_width(), screen_height(), dpi());
+        for drop in 0..self.count {
+            let [across, down, fine, more] = hash(drop, 0, 91).map(f32::from);
+            let pace = fine.mul_add(0.002, 0.8);
+            let y = more
+                .mul_add(4.0, down.mul_add(256.0, time * self.speed * pace * d))
+                .rem_euclid(height + 40.0);
+            let sway = if self.flake {
+                (time + down).sin() * 12.0
+            } else {
+                0.0
+            };
+            let share = across.mul_add(256.0, fine) / 65_536.0;
+            // What leaves on one side comes back on the other.
+            let x = share
+                .mul_add(width, y.mul_add(self.lean, sway * d))
+                .rem_euclid(width + 40.0)
+                - 20.0;
+            if self.flake {
+                let size = fine.mul_add(0.008, 2.0) * d;
+                draw_rectangle(x, y, size, size, self.color);
+            } else {
+                draw_line(
+                    x,
+                    y,
+                    (self.long * self.lean).mul_add(-d, x),
+                    self.long.mul_add(-d, y),
+                    1.3 * d,
+                    self.color,
+                );
+            }
         }
     }
 }
@@ -887,6 +969,13 @@ fn decoration(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32)
                 );
                 draw_line(from.0, from.1, to.0, to.1, s * 0.05, color(0x8a_d4_d8));
             });
+        }
+        Terrain::Flood => ripples(dress, block, |_| {}),
+        Terrain::Bed => {
+            block(-0.28, -0.12, 0.2, 0.1, 0x8f_8a_7c);
+            if shade < 120 {
+                block(0.1, 0.12, 0.14, 0.08, 0xa9_a3_92);
+            }
         }
         Terrain::Ford => {
             for (u, v, w) in [
@@ -993,11 +1082,18 @@ pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 
         world.sky.band(cell.2).white(luck) && world.outdoors(cell)
     };
     match block {
+        Block::Floor(_) if world.flooded(cell) => pick([0x7f_92_7a, 0x7a_8d_76, 0x85_97_7e], shade),
         Block::Floor(Terrain::Water | Terrain::Ford) if world.frozen(cell) => {
             let ice = pick([0xb4_d3_e0, 0xbd_da_e5, 0xab_cc_db], shade);
             if white() { mix(ice, SNOW, 0.6) } else { ice }
         }
-        Block::Floor(Terrain::Water | Terrain::Ford) => bare_color(world, cell, block, shade),
+        Block::Floor(Terrain::Water | Terrain::Ford) => {
+            let color = bare_color(world, cell, block, shade);
+            let turn = world.column(cell.0, cell.1).and_then(|column| column.turn);
+            let high = turn.map_or(0.0, |turn| world.sky.stage(turn.flow));
+            // A river that swells carries the earth of its banks.
+            mix(color, 0x8a_86_5c, ((high - 0.5) * 0.4).clamp(0.0, 0.5))
+        }
         Block::Floor(_) if white() => pick([SNOW, 0xe6_ed_f3, 0xf5_f8_fa], shade),
         Block::Ramp(_) if white() => 0xd6_d9_d8,
         _ => bare_color(world, cell, block, shade),
@@ -1025,6 +1121,7 @@ fn bare_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
         Block::Ramp(_) if cell.2 < 0 => 0xa0_96_86,
         Block::Ramp(_) => 0xc6_b1_74,
         Block::Floor(Terrain::Clay) => 0xb8_7a_5e,
+        Block::Floor(Terrain::Bed) => pick([0xb5_ab_92, 0xad_a3_8b, 0xbc_b3_9b]),
         Block::Floor(kind) => {
             let region = world.region(cell.0, cell.1).unwrap_or(Region::Mountain);
             if kind == Terrain::Ice {

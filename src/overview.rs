@@ -27,6 +27,7 @@ pub fn pixels(world: &World) -> Vec<u8> {
             let Some((cell, block)) = world.top(x, y, TOP) else {
                 return [0; 4];
             };
+            let block = world.today(cell, block);
             let [shade, ..] = world.luck(x, y);
             let color = Color::from_hex(match block {
                 Block::Floor(Terrain::Plant(plant)) => {

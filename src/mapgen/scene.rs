@@ -700,9 +700,16 @@ impl Draft<'_> {
     /// Takes away from each cell of the wider view what the new shapes add to its mean.
     fn settle(&self, bare: &Grid<f32>) -> Grid<f32> {
         let parent = &self.parent;
+        // The cells are counted from the middle of this view: counted from that of the wider one,
+        // those next to its edge would lie outside of a grid.
+        let cell = |x: i16, y: i16| {
+            let (u, v) = parent.cell(x, y);
+            let (i, j) = parent.spot;
+            (u.saturating_sub(i), v.saturating_sub(j))
+        };
         let mut sums = Grid::new((0.0_f32, 0.0_f32));
         for (x, y) in columns() {
-            let (u, v) = parent.cell(x, y);
+            let (u, v) = cell(x, y);
             let known = parent.read(|p| p.ground, x, y);
             let own = bare.get(x, y).unwrap_or(known) - known;
             if let Some((sum, count)) = sums.get(u, v) {
@@ -716,8 +723,7 @@ impl Draft<'_> {
         Grid::from_fn(|x, y| {
             let own = bare.get(x, y).unwrap_or(0.0);
             let most = own.abs() * 0.5;
-            let (u, v) = parent.at(x, y);
-            own - extra.near(u, v, parent.zoom).clamp(-most, most)
+            own - extra.near(x, y, parent.zoom).clamp(-most, most)
         })
     }
 

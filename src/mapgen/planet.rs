@@ -3,7 +3,9 @@
 //! detail from what the planet says about it.
 
 use super::{
-    climate::{Air, FLOES, Site, Weather, cooled, evaporation, frozen, inland, runoff, season},
+    climate::{
+        Air, FLOES, Site, Weather, cooled, evaporation, frozen, inland, latitude, runoff, season,
+    },
     earth,
     globe::Globe,
     koppen::{Climate, Year},
@@ -334,6 +336,60 @@ impl Planet {
             summer: soft(summer, x, y),
             winter: soft(winter, x, y),
         }
+    }
+
+    /// Temperature of the sea in its warm season, where a place lies close to it and far enough from
+    /// the equator for a cyclone to turn.
+    pub fn hot_sea(&self, (x, y): (i16, i16)) -> Option<f32> {
+        if !(0.06..0.4).contains(&latitude(y)) {
+            return None;
+        }
+        disk(x, y, 3)
+            .filter(|(u, v, _)| self.sea.get(*u, *v) == Some(true))
+            .filter_map(|(u, v, _)| Some(self.warmth.get(u, v)? + season(v, 0.0)))
+            .max_by(f32::total_cmp)
+    }
+
+    /// The year over all the ground that the largest river close to a place comes from. The
+    /// seasons are those of the place, even where the river comes from across the equator.
+    pub fn upstream(&self, (x, y): (i16, i16)) -> Option<Year> {
+        let water = |u: i16, v: i16| self.flow.get(u, v).unwrap_or(0.0);
+        let mouth = disk(x, y, 1)
+            .filter(|(u, v, _)| self.river.get(*u, *v) == Some(true))
+            .max_by(|a, b| water(a.0, a.1).total_cmp(&water(b.0, b.1)))?;
+        let mut found = vec![(mouth.0, mouth.1)];
+        let (mut sum, mut next) = ([0.0_f32; 5], 0_usize);
+        while let Some((u, v)) = found.get(next).copied() {
+            next = next.saturating_add(1);
+            let own = self.year(u, v);
+            let side = if (v < 0) == (y < 0) { 1.0 } else { -1.0 };
+            let [summer, winter] = self.halves(y);
+            let rain = |grid: &Grid<f32>| grid.get(u, v).unwrap_or(0.0);
+            // Dry ground sends nothing down the river.
+            let share = self.runoff.get(u, v).unwrap_or(0.0).max(0.001);
+            let parts = [
+                own.warmth,
+                own.season * side,
+                rain(summer),
+                rain(winter),
+                1.0,
+            ];
+            for (sum, part) in sum.iter_mut().zip(parts) {
+                *sum = part.mul_add(share, *sum);
+            }
+            for (a, b, _) in disk(u, v, 1) {
+                if (a, b) != (u, v) && self.outlet.get(a, b) == Some((u, v)) {
+                    found.push((a, b));
+                }
+            }
+        }
+        let [warmth, season, summer, winter, whole] = sum;
+        Some(Year {
+            warmth: warmth / whole,
+            season: season / whole,
+            summer: summer / whole,
+            winter: winter / whole,
+        })
     }
 
     /// The biome of dry ground at any place, for its height in meters and its slope.

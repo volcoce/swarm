@@ -12,8 +12,8 @@ use crate::{
     sky::{Fall, Site, Sky},
     view::{cell_at, veil},
     world::{
-        BOTTOM, Block, Cell, Grade, HIGH, LOW, Ore, PLOT, Province, Region, Rock, SIDES, TOP,
-        Terrain, World,
+        BOTTOM, Block, Cell, Column, Grade, HIGH, LOW, Ore, PLOT, Province, Region, Rock, SIDES,
+        TOP, Terrain, Turn, World,
     },
 };
 use macroquad::prelude::KeyCode;
@@ -182,7 +182,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 15_701_361_779_455_915_684);
+    assert_eq!(print_of(&again), 5_785_405_045_156_776_438);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -191,7 +191,9 @@ fn a_seed_always_gives_the_same_map() {
 fn plots_go_on_where_the_others_end() {
     for planet in planets().take(2) {
         let atlas = Atlas::found(Arc::clone(planet), planet.suggest(), None, None);
-        for at in [(0, 0), (13, -12)] {
+        // The last one lies where the district of the start ends.
+        let edge = 250_i16.saturating_sub(atlas.place().district.0);
+        for at in [(0, 0), (13, -12), (edge.div_euclid(16), 1)] {
             let (own, next) = (
                 atlas.draw(at, Some((0, 0))),
                 atlas.draw((at.0 + 1, at.1), Some((0, 0))),
@@ -202,6 +204,7 @@ fn plots_go_on_where_the_others_end() {
                     column.ground.saturating_add(world.datum),
                     column.cover.saturating_add(world.datum),
                     column.region,
+                    column.turn,
                     column.province,
                     column.salt,
                     column.stream.map(|s| s.flow.to_bits()),
@@ -243,7 +246,7 @@ fn the_world_moves_along_and_comes_back() {
 #[test]
 fn every_step_can_be_walked_back() {
     for world in worlds() {
-        for cell in blocks(world).filter(|(_, b)| b.open()).map(|(c, _)| c) {
+        for cell in blocks(world).map(|(c, _)| c).filter(|c| world.open(*c)) {
             for (other, _) in world.neighbors(cell) {
                 assert!(world.open(other));
                 assert!(
@@ -330,8 +333,9 @@ fn mainland(world: &World) -> HashSet<(i16, i16)> {
 fn almost_everything_on_the_mainland_can_be_reached_on_foot() {
     for world in worlds() {
         let (reached, land) = (reach(world), mainland(world));
-        // Deep caves may have no way in: miners will find them.
-        for (name, outside, least) in [("surface", true, 0.9), ("upper caves", false, 0.7)] {
+        // Deep caves, and small ones inside steep mountains, may have no way in: miners will find
+        // them.
+        for (name, outside, least) in [("surface", true, 0.9), ("upper caves", false, 0.65)] {
             let high = |c: Cell| {
                 let ground = world.column(c.0, c.1).map_or(0, |column| column.ground);
                 outside || ground.saturating_sub(c.2) < 14
@@ -2038,4 +2042,157 @@ fn the_map_of_a_planet_shows_land_and_sea() {
         let part = share(blue, pixels);
         assert!((0.02..0.9).contains(&part), "{part}");
     }
+}
+
+/// A sky with a river, and how stormy July and January are.
+fn stormy(warmth: f32, season: f32, rain: (f32, f32), gales: [f32; 2], sea: Option<f32>) -> Sky {
+    let year = Year {
+        warmth,
+        season,
+        summer: rain.0,
+        winter: rain.1,
+    };
+    let site = Site {
+        year,
+        upstream: year,
+        gales,
+        sea,
+        north: 0.5,
+        ..Site::default()
+    };
+    Sky::over(site, 0)
+}
+
+/// Mean height of the rivers in each month of several years.
+fn stages(mut sky: Sky, flow: f32) -> HashMap<String, f32> {
+    let mut sums: HashMap<String, (f32, f32)> = HashMap::new();
+    for _ in 0..2_304 * 4 {
+        sky.tick(50.0);
+        let date = sky.calendar();
+        let month = date.split_whitespace().nth(2);
+        let sum = sums.entry(month.unwrap_or_default().to_owned());
+        let sum = sum.or_default();
+        *sum = (sum.0 + sky.stage(flow), sum.1 + 1.0);
+    }
+    sums.into_iter()
+        .map(|(month, (sum, count))| (month, sum / count))
+        .collect()
+}
+
+#[test]
+fn rivers_rise_with_the_rain_and_with_the_melting_snow() {
+    let year = |sky, flow| {
+        let stages = stages(sky, flow);
+        move |month: &str| stages.get(month).copied().unwrap_or(f32::NAN)
+    };
+    for flow in [1.0, 5_000.0] {
+        // The monsoon fills the rivers from July on, and they are almost dry in April.
+        let india = year(stormy(26.0, 4.0, (250.0, 8.0), [0.0; 2], None), flow);
+        let (high, low) = (india("August"), india("April"));
+        assert!(high > 0.3 && low < -0.5 && high - low > 1.3, "{high} {low}");
+        // The snow of Russia holds the water back, and lets it all go by May.
+        let russia = year(stormy(3.0, 15.0, (70.0, 40.0), [0.6, 0.9], None), flow);
+        let (high, low) = (russia("May"), russia("February"));
+        assert!(high > 0.5 && low < -0.5 && high - low > 1.3, "{high} {low}");
+        // The Mediterranean is dry in summer.
+        let greece = year(stormy(16.0, 8.0, (12.0, 85.0), [0.1, 0.8], None), flow);
+        let (high, low) = (greece("January"), greece("August"));
+        assert!(high > 0.2 && low < -0.5 && high - low > 1.3, "{high} {low}");
+    }
+}
+
+#[test]
+fn each_climate_has_its_own_storms() {
+    let hours = |mut sky: Sky| {
+        let mut hours: HashMap<&str, u32> = HashMap::new();
+        for _ in 0..2_304 * 5 {
+            sky.tick(50.0);
+            if let Some(storm) = sky.storm(0) {
+                let count = hours.entry(storm.name()).or_default();
+                *count = count.saturating_add(1);
+                assert!(length(sky.wind().0, sky.wind().1) > 1.0);
+            }
+        }
+        move |name: &str| hours.get(name).copied().unwrap_or(0)
+    };
+    let russia = hours(stormy(3.0, 15.0, (70.0, 40.0), [0.6, 0.9], None));
+    assert!(russia("Blizzard") > 100 && russia("Cyclone") == 0 && russia("Sandstorm") == 0);
+    let islands = hours(stormy(26.0, 3.0, (250.0, 60.0), [0.0; 2], Some(28.5)));
+    assert!(islands("Cyclone") > 30 && islands("Thunderstorm") > 200);
+    assert!(islands("Blizzard") == 0 && islands("Storm") == 0);
+    let desert = hours(stormy(25.0, 8.0, (1.0, 3.0), [0.0; 2], None));
+    assert!(desert("Sandstorm") > 100 && desert("Thunderstorm") < 60);
+}
+
+/// The columns that answer to a river are its own, and the ground around it that lies as low.
+#[test]
+fn floods_only_spread_over_ground_as_low_as_the_river() {
+    let mut floods = 0_u32;
+    for world in worlds() {
+        for (x, y) in World::columns() {
+            let Some(column) = world.column(x, y) else {
+                continue;
+            };
+            let Some(turn) = column.turn else { continue };
+            if turn.stage < 0.0 {
+                assert!(column.stream.is_some());
+                continue;
+            }
+            floods = floods.saturating_add(1);
+            let top = world.top(x, y, TOP);
+            assert!(!matches!(top, Some((_, Block::Floor(Terrain::Water)))));
+            let fed = (-1..=1_i16).any(|dy| {
+                (-1..=1_i16).any(|dx| {
+                    let near = world.column(x.saturating_add(dx), y.saturating_add(dy));
+                    (dx, dy) != (0, 0) && near.is_none_or(|near| near.ground == column.ground)
+                })
+            });
+            assert!(fed, "{x} {y}");
+        }
+    }
+    assert!(floods > 1_000, "{floods}");
+}
+
+/// A river, a ford and the low ground next to them, over a year of monsoon.
+#[test]
+fn a_river_floods_its_banks_and_runs_dry() {
+    let mut world = World::empty(0);
+    let (river, ford, bank, tree) = (Cell(0, 0, 0), Cell(0, 1, 0), Cell(1, 0, 0), Cell(1, 1, 0));
+    let covers = [
+        (river, Terrain::Water, -1.5),
+        (ford, Terrain::Ford, -1.5),
+        (bank, Terrain::Ground, 0.8),
+        (tree, plant("Oak"), 0.8),
+    ];
+    for (cell, kind, stage) in covers {
+        world.set(cell, Block::Floor(kind));
+        let column = world.column(cell.0, cell.1);
+        let turn = Some(Turn { stage, flow: 1.0 });
+        if let Some(column) = column {
+            world.set_column(cell.0, cell.1, Column { turn, ..column });
+        }
+    }
+    world.sky = stormy(26.0, 4.0, (250.0, 8.0), [0.0; 2], None);
+    let today = |world: &World, cell| world.block(cell).map(|block| world.today(cell, block));
+    let (mut high, mut low) = (false, false);
+    for _ in 0..2_304 {
+        world.sky.tick(50.0);
+        let stage = world.sky.stage(1.0);
+        assert_eq!(world.open(river), stage < -1.5);
+        assert_eq!(world.open(ford), stage < 1.6);
+        assert!(!world.open(tree));
+        assert_eq!(world.flooded(tree), stage >= 0.8);
+        if stage > 1.5 {
+            high = true;
+            assert_eq!(today(&world, bank), Some(Block::Floor(Terrain::Water)));
+            assert!(!world.open(bank));
+        } else if stage > 0.8 {
+            assert!(world.open(bank) && world.flooded(bank));
+        }
+        if stage < -1.5 {
+            low = true;
+            assert_eq!(today(&world, river), Some(Block::Floor(Terrain::Bed)));
+        }
+    }
+    assert!(high && low);
 }

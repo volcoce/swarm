@@ -26,7 +26,7 @@ mod survey;
 mod tables;
 mod water;
 
-pub use air::Wind;
+pub use air::{Wind, gale};
 pub use atlas::Atlas;
 pub use climate::{LAPSE, cooled};
 pub use koppen::Dry;
@@ -136,6 +136,7 @@ fn raise_column(world: &mut World, relief: &Relief, flora: &mut Flora, (x, y): (
             salt: relief.salt.get(x, y).unwrap_or(Salt::Fresh),
             bank: relief.bank.get(x, y).map_or(0.0, |s| s.far),
             stream: relief.stream.get(x, y).flatten(),
+            turn: relief.turn.get(x, y).flatten(),
         },
     );
     let (soil, ground) = soil(region);
