@@ -43,6 +43,9 @@ pub enum Form {
     Moss,
     Tuft,
     Reed,
+    /// Stalks with ears, and stems that creep or climb.
+    Grain,
+    Vine,
 }
 
 /// The three heights of the plants of a place.
@@ -88,6 +91,57 @@ pub enum Sheds {
     Drought,
 }
 
+/// How the seeds of a plant travel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seeds {
+    /// Light ones, that fly.
+    Wind,
+    /// In fruit and nuts that birds and other beasts carry away.
+    Beasts,
+    /// Heavy ones, that drop at the foot of the plant.
+    Fall,
+    /// New stems that rise from its roots.
+    Runners,
+    /// Along the rivers and the coasts.
+    Water,
+}
+
+impl Seeds {
+    /// Columns that most of them cross at most.
+    pub const fn reach(self) -> f32 {
+        match self {
+            Self::Wind | Self::Water => 7.0,
+            Self::Beasts => 6.5,
+            Self::Fall => 5.0,
+            Self::Runners => 3.0,
+        }
+    }
+
+    /// How many of them come from far beyond.
+    pub const fn stray(self) -> f32 {
+        match self {
+            Self::Wind => 1.0,
+            Self::Beasts | Self::Water => 0.5,
+            Self::Fall | Self::Runners => 0.05,
+        }
+    }
+}
+
+/// The parts of the world where plants evolved apart from each other, one bit for each.
+pub mod lands {
+    pub const NORTH: u8 = 1;
+    pub const SOUTH: u8 = 2;
+    pub const EURASIA: u8 = 4;
+    pub const AFRICA: u8 = 8;
+    pub const INDIES: u8 = 16;
+    pub const OCEANIA: u8 = 32;
+    pub const ALL: u8 = 63;
+    pub const EACH: [u8; 6] = [NORTH, SOUTH, EURASIA, AFRICA, INDIES, OCEANIA];
+}
+
+/// How much a plant of another part of the world is worth. It only counts where no other can live.
+const STRANGER: f32 = 0.003;
+
 /// Something that a plant only shows for some months. They are those of the northern half.
 #[derive(Clone, Copy, Debug)]
 struct Months {
@@ -95,6 +149,9 @@ struct Months {
     to: u8,
     color: u32,
 }
+
+/// Width in meters from which a trunk fills two columns by two.
+const BROAD: f32 = 2.6;
 
 /// A kind of plant.
 #[derive(Debug)]
@@ -109,7 +166,24 @@ pub struct Species {
     wet: (f32, f32),
     /// How common it is where all suits it.
     share: f32,
-    pub size: f32,
+    /// Its height in meters once it is grown, and the years that it may live.
+    high: f32,
+    pub years: i16,
+    /// The width of the trunk of an old one in meters. Without it, it follows from the height.
+    girth: f32,
+    /// The share of the daylight that it needs.
+    pub light: f32,
+    pub seeds: Seeds,
+    /// Where it comes from.
+    lands: u8,
+    /// The acidity of the soil (pH) that it stands at all, the span that suits it best, and again the
+    /// one that it stands.
+    soil: [f32; 4],
+    /// The acidity toward which its dead leaves and its roots push the soil, and how thick the leaves
+    /// lie there, from 0 where worms take them at once to 1.
+    pub litter: (f32, f32),
+    /// Days that its roots stand under water while it grows, before it suffers.
+    pub soak: f32,
     pub leaf: u32,
     sheds: Sheds,
     /// The color of its leaves before they fall.
@@ -121,6 +195,8 @@ pub struct Species {
     /// The color of the head of a reed.
     pub head: Option<u32>,
     food: bool,
+    /// Whether it leaves food in the soil, as beans and alders do with that of the air.
+    pub feeds: bool,
 }
 
 impl Species {
@@ -133,7 +209,15 @@ impl Species {
             heat: (0.0, 0.0),
             wet: (0.0, 0.0),
             share: 1.0,
-            size: 1.0,
+            high: 1.0,
+            years: 10,
+            girth: 0.0,
+            light: 0.3,
+            seeds: Seeds::Wind,
+            lands: lands::ALL,
+            soil: [4.5, 5.5, 7.0, 8.0],
+            litter: (5.8, 0.2),
+            soak: 14.0,
             leaf,
             sheds: Sheds::Never,
             autumn: None,
@@ -142,6 +226,7 @@ impl Species {
             out: None,
             head: None,
             food: false,
+            feeds: false,
         }
     }
 
@@ -154,11 +239,75 @@ impl Species {
         }
     }
 
-    pub const fn common(self, share: f32, size: f32) -> Self {
+    pub const fn common(self, share: f32) -> Self {
+        Self { share, ..self }
+    }
+
+    /// Its height, the years that it may live and the light that it needs.
+    pub const fn grows(self, high: f32, years: i16, light: f32) -> Self {
         Self {
-            share,
-            size,
+            high,
+            years,
+            light,
             ..self
+        }
+    }
+
+    /// The width in meters of the trunk of an old one.
+    pub const fn stout(self, girth: f32) -> Self {
+        Self { girth, ..self }
+    }
+
+    pub const fn sows(self, seeds: Seeds) -> Self {
+        Self { seeds, ..self }
+    }
+
+    pub const fn native(self, lands: u8) -> Self {
+        Self { lands, ..self }
+    }
+
+    /// The acidity that it stands and the one that it likes, from sour to limy.
+    pub const fn soil(self, soil: [f32; 4]) -> Self {
+        Self { soil, ..self }
+    }
+
+    /// The acidity that it brings to the soil, and how thick its dead leaves lie.
+    pub const fn litter(self, acidity: f32, thick: f32) -> Self {
+        Self {
+            litter: (acidity, thick),
+            ..self
+        }
+    }
+
+    /// Days under water that it stands while it grows.
+    pub const fn soak(self, soak: f32) -> Self {
+        Self { soak, ..self }
+    }
+
+    /// How well it does in a soil of some acidity, from 0 to 1.
+    pub fn suits(&self, acidity: f32) -> f32 {
+        let [least, from, to, most] = self.soil;
+        // It still lives at the ends of its span, and fades quickly beyond.
+        let side = |near: f32, end: f32| {
+            let part = (acidity - near) / (end - near);
+            if part <= 1.0 {
+                part.max(0.0).mul_add(-0.65, 1.0)
+            } else {
+                let beyond = (acidity - end).abs() * 2.5;
+                0.35 / beyond.mul_add(beyond, 1.0)
+            }
+        };
+        side(from, least).min(side(to, most))
+    }
+
+    /// The share of its seeds that a thick layer of dead leaves keeps from the soil. The root of a
+    /// nut goes through it, and mosses, mushrooms, ferns and heaths live in it.
+    pub const fn smothered(&self) -> f32 {
+        match (self.form, self.seeds) {
+            (Form::Moss | Form::Mushroom | Form::Fern | Form::Heath, _) => 0.0,
+            (_, Seeds::Fall | Seeds::Runners) => 0.2,
+            (_, Seeds::Beasts) => 0.45,
+            _ => 0.75,
         }
     }
 
@@ -205,6 +354,30 @@ impl Species {
         Self { food: true, ..self }
     }
 
+    pub const fn feeds(self) -> Self {
+        Self {
+            feeds: true,
+            ..self
+        }
+    }
+
+    /// How much water it takes, around 1. Those of dry lands save it.
+    pub fn thirst(&self) -> f32 {
+        self.wet.0.clamp(0.15, 2.0).sqrt()
+    }
+
+    /// How much food it takes from the soil, around 1. Those that grow fast need more, and those of
+    /// sour soils make do with less.
+    pub fn hunger(&self) -> f32 {
+        let speed = match self.layer() {
+            Layer::Tree => (self.high / self.grown() * 1.2).sqrt().clamp(0.5, 1.4),
+            _ if self.years <= 2 => 1.2,
+            _ => 0.8,
+        };
+        let [_, _, best, _] = self.soil;
+        speed * if best < 6.0 { 0.75 } else { 1.0 }
+    }
+
     pub const fn layer(&self) -> Layer {
         match self.form {
             Form::Bush | Form::Heath | Form::Pads => Layer::Bush,
@@ -215,9 +388,64 @@ impl Species {
             | Form::Mushroom
             | Form::Moss
             | Form::Tuft
-            | Form::Reed => Layer::Herb,
+            | Form::Reed
+            | Form::Grain
+            | Form::Vine => Layer::Herb,
             _ => Layer::Tree,
         }
+    }
+
+    pub fn tree(&self) -> bool {
+        self.layer() == Layer::Tree
+    }
+
+    /// Years until it stops growing.
+    pub fn grown(&self) -> f32 {
+        (f32::from(self.years) * 0.3).clamp(1.0, 90.0)
+    }
+
+    /// Height in meters after some years. It grows fast at first.
+    pub fn height(&self, age: f32) -> f32 {
+        let left = 1.0 - (age / self.grown()).clamp(0.0, 1.0);
+        (left.mul_add(-left, 1.0) * self.high).max((self.high * 0.1).min(0.3))
+    }
+
+    /// Width of the trunk of a tree in meters after some years. It goes on long after the tree has
+    /// reached its height.
+    pub fn trunk(&self, age: f32) -> f32 {
+        let full = if self.girth > 0.0 {
+            self.girth
+        } else {
+            self.high * 0.025
+        };
+        let part = age / (f32::from(self.years) * 0.4).max(1.0);
+        full * part.clamp(0.0, 1.0).sqrt()
+    }
+
+    /// Whether its trunk needs two columns by two after some years.
+    pub fn broad(&self, age: f32) -> bool {
+        self.tree() && self.trunk(age) >= BROAD
+    }
+
+    /// Whether it is old enough to bear seeds.
+    pub fn ripe(&self, age: f32) -> bool {
+        age >= self.grown() * 0.3
+    }
+
+    /// Columns from the trunk of a tree of some height to the edge of its crown.
+    pub fn crown(&self, height: f32) -> f32 {
+        let share = match self.form {
+            Form::Umbrella => 0.15,
+            Form::Weeping => 0.11,
+            Form::Round | Form::Fronds => 0.1,
+            Form::Baobab => 0.09,
+            Form::Joshua | Form::Stilts | Form::Giant => 0.07,
+            Form::Birch | Form::Eucalypt | Form::Palm | Form::Cane => 0.06,
+            Form::Pine => 0.065,
+            Form::Cone => 0.055,
+            _ => 0.025,
+        };
+        (height * share).min(4.0)
     }
 
     /// How well the climate suits it, from almost 0 to its usual share.
@@ -243,13 +471,24 @@ impl Species {
 }
 
 /// The rain of a year for the water that would dry in it. It is 1 between a steppe and a forest.
-fn moisture(year: &Year) -> f32 {
+pub fn moisture(year: &Year) -> f32 {
     (year.rain() / year.warmth.mul_add(20.0, 200.0).max(140.0)).min(8.5)
+}
+
+/// What a place offers to the plants.
+#[derive(Clone, Copy, Debug)]
+pub struct Habitat<'a> {
+    pub year: Year,
+    pub homes: &'a [Home],
+    /// The parts of the world whose plants have reached it.
+    pub lands: u8,
+    /// The acidity of its soil (pH) before any plant has changed it.
+    pub acidity: f32,
 }
 
 /// A plant, by its place in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Plant(u8);
+pub struct Plant(u16);
 
 const FIRST: &Species = {
     let [first, ..] = &SPECIES;
@@ -258,7 +497,7 @@ const FIRST: &Species = {
 
 impl Plant {
     pub fn all() -> impl Iterator<Item = Self> {
-        (0..=u8::MAX)
+        (0..=u16::MAX)
             .take_while(|n| usize::from(*n) < SPECIES.len())
             .map(Self)
     }
@@ -268,7 +507,7 @@ impl Plant {
         Self::all().find(|p| p.name() == name)
     }
 
-    pub const fn number(self) -> u8 {
+    pub const fn number(self) -> u16 {
         self.0
     }
 
@@ -299,10 +538,24 @@ impl Plant {
     }
 
     /// The plants of a layer that suit a place, with their shares. There is always one.
-    pub fn suited(year: &Year, homes: &[Home], fits: impl Fn(Self) -> bool) -> Vec<(Self, f32)> {
+    pub fn suited(place: &Habitat, fits: impl Fn(Self) -> bool) -> Vec<(Self, f32)> {
         let mut found: Vec<_> = Self::all()
-            .filter(|p| fits(*p) && p.species().homes.iter().any(|h| homes.contains(h)))
-            .map(|p| (p, p.species().thrives(year)))
+            .filter(|p| fits(*p))
+            .filter(|p| p.species().homes.iter().any(|h| place.homes.contains(h)))
+            .map(|p| {
+                let species = p.species();
+                let native = if species.lands & place.lands == 0 {
+                    STRANGER
+                } else {
+                    1.0
+                };
+                // The plants change the soil a little, so those for which it may become right count.
+                let soil = [-0.7, 0.0, 0.4]
+                    .map(|change| species.suits(place.acidity + change))
+                    .into_iter()
+                    .fold(0.0, f32::max);
+                (p, species.thrives(&place.year) * native * soil)
+            })
             .collect();
         found.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
         // A plant far from its climate only grows where nothing else does.

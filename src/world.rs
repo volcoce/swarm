@@ -2,10 +2,12 @@
 
 pub use crate::region::Region;
 use crate::{
-    mapgen::{Anchor, Atlas, Place, Stream, hash},
+    growth::{BESIDE, Growth, Humus, Life, PACE, Site as Soil, Spot, TRUNK},
+    mapgen::{self, Anchor, Atlas, Place, Stream, hash},
     plants::Plant,
     region::{Salt, Zone},
-    sky::{Site, Sky},
+    sky::{self, Site, Sky},
+    tide::Ledger,
 };
 use std::{
     cmp::Reverse,
@@ -42,9 +44,13 @@ const CHUNKS: usize = 900;
 const CLOSED: f32 = 1.6;
 const WADE: f32 = 0.7;
 
-/// Travel costs of a straight and a diagonal step, in tenths of a tile.
-const STRAIGHT: u32 = 10;
-const DIAGONAL: u32 = 14;
+/// Travel costs of a straight and a diagonal step, in thousandths of a tile of firm ground.
+const STRAIGHT: u32 = 1_000;
+const DIAGONAL: u32 = 1_414;
+/// Times longer that a step takes in water up to the knees, in deep mud and up a ramp.
+const WATER: f32 = 1.7;
+const MUD: f32 = 1.6;
+const CLIMB: f32 = 1.3;
 
 pub type Direction = (i16, i16);
 
@@ -86,7 +92,7 @@ impl Ore {
 }
 
 /// How much a deposit holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Grade {
     Poor,
     Fair,
@@ -117,7 +123,7 @@ pub enum Province {
 }
 
 /// What solid ground is made of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rock {
     Earth,
     Sand,
@@ -145,6 +151,10 @@ pub enum Terrain {
     Stone,
     /// Trees block the way, and lower plants can be stepped over.
     Plant(Plant),
+    /// A tree that is still too small to block the way.
+    Sapling(Plant),
+    /// The rest of a trunk that is too thick for one column, and the way to its foot.
+    Trunk(Plant, Direction),
     Boulder,
     Clay,
     Water,
@@ -165,7 +175,7 @@ impl Terrain {
         match self {
             Self::Ground => "Open ground",
             Self::Stone => "Stone floor",
-            Self::Plant(plant) => plant.name(),
+            Self::Plant(plant) | Self::Sapling(plant) | Self::Trunk(plant, _) => plant.name(),
             Self::Boulder => "Boulder",
             Self::Clay => "Clay",
             Self::Water => "Water",
@@ -182,8 +192,20 @@ impl Terrain {
         !self.tree() && !matches!(self, Self::Boulder | Self::Water)
     }
 
+    /// Whether plants may grow on it.
+    pub const fn soil(self) -> bool {
+        matches!(
+            self,
+            Self::Ground | Self::Plant(_) | Self::Sapling(_) | Self::Trunk(..)
+        )
+    }
+
     pub fn tree(self) -> bool {
-        matches!(self, Self::Plant(plant) if plant.tree())
+        match self {
+            Self::Plant(plant) => plant.tree(),
+            Self::Trunk(..) => true,
+            _ => false,
+        }
     }
 }
 
@@ -286,6 +308,11 @@ pub struct Column {
     pub stream: Option<Stream>,
     /// Which height of its river changes it.
     pub turn: Option<Turn>,
+    /// The number of its kind of place for the plants, and the year when its plant came up.
+    pub site: u32,
+    pub born: i16,
+    /// What the plants have made of its soil.
+    pub humus: Humus,
 }
 
 /// How a column answers to the height of a river.
@@ -295,6 +322,13 @@ pub struct Turn {
     pub stage: f32,
     /// Cubic meters in a second for the whole river, which tell whose floods it follows.
     pub flow: f32,
+}
+
+impl Turn {
+    /// Whether the river is a great one, which has floods of its own.
+    pub const fn great(self) -> bool {
+        sky::great_one(self.flow)
+    }
 }
 
 const BARE: Column = Column {
@@ -307,6 +341,9 @@ const BARE: Column = Column {
     bank: 1.0,
     stream: None,
     turn: None,
+    site: 0,
+    born: 0,
+    humus: Humus::BARE,
 };
 
 /// A piece in its place, and how many levels its own level 0 lies above that of the world.
@@ -314,6 +351,8 @@ const BARE: Column = Column {
 struct Slot {
     chunk: Arc<Chunk>,
     lift: i16,
+    /// The kinds of places that its columns count.
+    sites: Arc<Vec<Soil>>,
 }
 
 /// A finished square of ground, that never changes whatever lies around it.
@@ -323,6 +362,7 @@ pub struct Plot {
     /// Levels from the sea to its own level 0.
     datum: i16,
     chunks: Vec<Arc<Chunk>>,
+    sites: Arc<Vec<Soil>>,
 }
 
 /// One square piece of the map.
@@ -447,6 +487,12 @@ pub struct World {
     pub start: Cell,
     /// The date and the weather.
     pub sky: Sky,
+    /// The years of the game that the plants have lived through.
+    pub years: i16,
+    /// The kinds of places for the plants, while the ground is being made.
+    pub sites: Arc<Vec<Soil>>,
+    /// The floods that the plants have grown up with, at the same time.
+    pub usual: Ledger,
     slots: Vec<Slot>,
 }
 
@@ -485,7 +531,7 @@ impl World {
     pub fn with(atlas: &Atlas, plots: impl Iterator<Item = Direction>) -> Self {
         let mut world = Self::empty(atlas.seed());
         world.place = atlas.place();
-        world.gather(atlas, (0, 0), &atlas.plots(plots));
+        world.gather(atlas, (0, 0), &atlas.plots(plots, &[]));
         let (x, y) = atlas.start();
         let level = world.top(x, y, TOP).map_or(0, |(cell, _)| cell.2);
         world.start = Cell(x, y, level);
@@ -498,6 +544,7 @@ impl World {
         let bare = Slot {
             chunk: Arc::new(Chunk::new()),
             lift: 0,
+            sites: Arc::default(),
         };
         Self {
             anchor: Anchor {
@@ -510,6 +557,9 @@ impl World {
             first: 0,
             start: Cell::default(),
             sky: Sky::over(Site::default(), 0),
+            years: 0,
+            sites: Arc::default(),
+            usual: Ledger::default(),
             slots: vec![bare; CHUNKS],
         }
     }
@@ -565,6 +615,7 @@ impl World {
                     Some(Slot {
                         chunk: Arc::clone(plot.chunks.get(chunk?)?),
                         lift: plot.datum.saturating_sub(datum),
+                        sites: Arc::clone(&plot.sites),
                     })
                 },
             );
@@ -577,6 +628,7 @@ impl World {
             first,
             start,
             sky,
+            years,
             ..
         } = old;
         self.middle = middle;
@@ -585,6 +637,7 @@ impl World {
         self.place = place;
         self.first = first;
         self.sky = sky;
+        self.years = years;
         self.sky.base = datum;
         let (x, y) = atlas.start();
         let home = |v: i16, plot: i16| v.saturating_sub(plot.saturating_mul(PLOT));
@@ -593,6 +646,12 @@ impl World {
             home(y, middle.1),
             start.2.saturating_add(down),
         );
+        // Two plots may not agree on a trunk that lies across their border.
+        let border = |v: i16| {
+            let inside = v.saturating_add(PLOT.div_euclid(2)).rem_euclid(PLOT);
+            inside == 0 || inside == PLOT.saturating_sub(1)
+        };
+        self.tidy(Self::columns().filter(|(x, y)| border(*x) || border(*y)));
         Cell(aside.0, aside.1, down)
     }
 
@@ -606,7 +665,214 @@ impl World {
             at,
             datum: self.datum,
             chunks,
+            sites: Arc::clone(&self.sites),
         }
+    }
+
+    /// The plant that stands on the ground of a column.
+    pub fn life(&self, x: i16, y: i16) -> Option<Life> {
+        let column = self.column(x, y)?;
+        let Block::Floor(Terrain::Plant(plant) | Terrain::Sapling(plant)) =
+            self.block(Cell(x, y, column.ground))?
+        else {
+            return None;
+        };
+        Some(Life {
+            plant,
+            born: column.born,
+        })
+    }
+
+    /// The foot of the broad tree that fills a cell, or the cell itself.
+    pub fn foot(&self, cell: Cell) -> Cell {
+        match self.block(cell) {
+            Some(Block::Floor(Terrain::Trunk(_, way))) => cell.offset(way, 0),
+            _ => cell,
+        }
+    }
+
+    /// Whether the trunk of the tree that stands on a cell fills two columns by two. Those beyond the
+    /// edge of the world count as filled.
+    pub fn broad(&self, foot: Cell) -> bool {
+        let Some(Block::Floor(Terrain::Plant(plant))) = self.block(foot) else {
+            return false;
+        };
+        BESIDE.iter().all(|(dx, dy)| {
+            let back = (dx.saturating_neg(), dy.saturating_neg());
+            let other = self.block(foot.offset((*dx, *dy), 0));
+            other.is_none_or(|block| block == Block::Floor(Terrain::Trunk(plant, back)))
+        })
+    }
+
+    /// Takes away what is left of the broad trunks that a cave, a ramp or a deposit has cut into.
+    pub fn tidy(&mut self, columns: impl Iterator<Item = (i16, i16)>) {
+        for (x, y) in columns {
+            let Some(column) = self.column(x, y) else {
+                continue;
+            };
+            let cell = Cell(x, y, column.ground);
+            let foot = self.foot(cell);
+            if foot != cell && self.block(foot).is_some() && !self.broad(foot) {
+                self.set(cell, Block::Floor(Terrain::Ground));
+            }
+        }
+    }
+
+    /// Notes what the plants have made of the soil of a column.
+    fn lay(&mut self, (x, y): (i16, i16), humus: Humus) {
+        if let Some((slot, place)) = locate(x, y) {
+            let chunk = self.slots.get_mut(slot);
+            let chunk = chunk.map(|slot| Arc::make_mut(&mut slot.chunk));
+            if let Some(column) = chunk.and_then(|c| c.columns.get_mut(place)) {
+                column.humus = humus;
+            }
+        }
+    }
+
+    /// Puts what has grown on a column there.
+    pub fn raise(&mut self, place: (i16, i16), grown: &Growth) {
+        let (x, y) = place;
+        self.lay(place, grown.humus(x, y));
+        let Some((plant, way)) = grown.trunk(x, y) else {
+            self.sow(place, grown.get(x, y), grown.now());
+            return;
+        };
+        if let Some(column) = self.column(x, y) {
+            let trunk = Terrain::Trunk(plant, way);
+            self.set(Cell(x, y, column.ground), Block::Floor(trunk));
+        }
+    }
+
+    /// Puts a plant on the ground of a column, or takes it away. A tree that is high enough at the
+    /// given year blocks the way. The rest of a broad trunk leaves with its foot.
+    pub fn sow(&mut self, (x, y): (i16, i16), life: Option<Life>, now: i16) {
+        if let Some(column) = self.column(x, y) {
+            let foot = Cell(x, y, column.ground);
+            let same = self.life(x, y).map(|l| l.plant) == life.map(|l| l.plant);
+            if !same && self.broad(foot) {
+                for way in BESIDE {
+                    self.set(foot.offset(way, 0), Block::Floor(Terrain::Ground));
+                }
+            }
+        }
+        let Some((slot, place)) = locate(x, y) else {
+            return;
+        };
+        let Some(Slot { chunk, .. }) = self.slots.get_mut(slot) else {
+            return;
+        };
+        let Some(column) = Arc::make_mut(chunk).columns.get_mut(place) else {
+            return;
+        };
+        let level = column.ground;
+        let terrain = life.map_or(Terrain::Ground, |life| {
+            column.born = life.born;
+            if life.plant.tree() && life.height(f32::from(now)) < TRUNK {
+                Terrain::Sapling(life.plant)
+            } else {
+                Terrain::Plant(life.plant)
+            }
+        });
+        if let Some(height) = height_of(level) {
+            Arc::make_mut(chunk).set(place, height, Block::Floor(terrain));
+        }
+    }
+
+    /// The year of the plants on the present day, in years since the start of the game. They live
+    /// faster than the days go by.
+    pub fn age(&self) -> f32 {
+        let part = (self.sky.years() - f32::from(self.years)).clamp(0.0, 1.0);
+        (part + f32::from(self.years)) * f32::from(PACE)
+    }
+
+    /// The plants of a square of ground, as they stand.
+    pub fn plants(&self, low: i16, wide: i16) -> Growth {
+        let now = self.years.saturating_mul(PACE);
+        let mut growth = Growth::new(low, wide, self.anchor, now);
+        for (x, y) in growth.columns() {
+            let Some((slot, column)) = self
+                .slot_at(x, y)
+                .and_then(|slot| Some((slot, slot.chunk.columns.get(locate(x, y)?.1)?)))
+            else {
+                continue;
+            };
+            let sites = if slot.sites.is_empty() {
+                &self.sites
+            } else {
+                &slot.sites
+            };
+            let level = column.ground.saturating_add(slot.lift);
+            let soft = match self.block(Cell(x, y, level)) {
+                Some(Block::Floor(terrain)) => terrain.soil(),
+                _ => false,
+            };
+            if soft {
+                let first = growth.list(sites);
+                let site = first.saturating_add(column.site);
+                let trail = self.trail(Cell(x, y, level));
+                let ground = Spot::Soil { site, trail, level };
+                growth.put((x, y), ground, self.life(x, y));
+                growth.lay((x, y), column.humus);
+                growth.bank((x, y), column.turn);
+                let block = self.block(Cell(x, y, level));
+                if let Some(Block::Floor(Terrain::Trunk(plant, way))) = block {
+                    growth.fill((x, y), plant, way);
+                }
+            }
+        }
+        growth
+    }
+
+    /// Whether a cell leads to a ramp or to a ford. No tree grows there, or it would close the way.
+    fn trail(&self, cell: Cell) -> bool {
+        SIDES.iter().any(|way| {
+            let other = cell.offset(*way, 0);
+            matches!(
+                self.block(other),
+                Some(Block::Ramp(_) | Block::Floor(Terrain::Ford))
+            ) || matches!(self.block(other.offset((0, 0), -1)), Some(Block::Ramp(_)))
+        })
+    }
+
+    /// Changes the plants to those of a later year.
+    pub fn plant(&mut self, grown: &Growth) {
+        self.years = grown.now().div_euclid(PACE);
+        for (x, y) in grown.columns() {
+            let (old, new) = (self.life(x, y), grown.get(x, y));
+            self.lay((x, y), grown.humus(x, y));
+            let ground = self.column(x, y).map_or(0, |c| c.ground);
+            let block = self.block(Cell(x, y, ground));
+            let young = old.is_some_and(|life| {
+                life.plant.tree() && block != Some(Block::Floor(Terrain::Plant(life.plant)))
+            });
+            let filled = match block {
+                Some(Block::Floor(Terrain::Trunk(plant, way))) => Some((plant, way)),
+                _ => None,
+            };
+            if old != new || young || filled != grown.trunk(x, y) {
+                self.raise((x, y), grown);
+            }
+        }
+    }
+
+    /// The years that the plants have lived through since the start of the game.
+    pub fn past(&self) -> Vec<Ledger> {
+        let year = |year| self.sky.ledger(year).cloned().unwrap_or_default();
+        (0..self.years).map(year).collect()
+    }
+
+    /// Lets the plants of a piece of ground that is being made live through some years.
+    pub fn grow(&mut self, past: &[Ledger]) {
+        if past.is_empty() {
+            return;
+        }
+        let side = mapgen::HIGH.saturating_sub(mapgen::LOW).saturating_add(1);
+        let mut growth = self.plants(mapgen::LOW, side);
+        for year in past {
+            growth.live(year);
+            growth.step(PACE);
+        }
+        self.plant(&growth);
     }
 
     fn slot_at(&self, x: i16, y: i16) -> Option<&Slot> {
@@ -665,7 +931,7 @@ impl World {
 
     pub fn column(&self, x: i16, y: i16) -> Option<Column> {
         let (slot, column) = locate(x, y)?;
-        let Slot { chunk, lift } = self.slots.get(slot)?;
+        let Slot { chunk, lift, .. } = self.slots.get(slot)?;
         let column = chunk.columns.get(column)?;
         Some(Column {
             ground: column.ground.saturating_add(*lift),
@@ -748,7 +1014,7 @@ impl World {
     /// The content of a cell, or nothing outside the map.
     pub fn block(&self, cell: Cell) -> Option<Block> {
         let (slot, column) = locate(cell.0, cell.1)?;
-        let Slot { chunk, lift } = self.slots.get(slot)?;
+        let Slot { chunk, lift, .. } = self.slots.get(slot)?;
         let level = cell.2.saturating_sub(*lift);
         match height_of(level) {
             _ if !(BOTTOM..=TOP).contains(&cell.2) => None,
@@ -803,6 +1069,83 @@ impl World {
             .is_some_and(|turn| turn.stage > 0.0 && self.sky.stage(turn.flow) >= turn.stage)
     }
 
+    /// How soft the ground of a cell is, from 0 to 1. A flood leaves mud for some days, and so do
+    /// heavy rain and melting snow. Roots and dead leaves hold the ground together.
+    pub fn mud(&self, cell: Cell) -> f32 {
+        let column = self.column(cell.0, cell.1);
+        let Some(column) = column.filter(|column| column.ground == cell.2) else {
+            return 0.0;
+        };
+        let band = self.sky.band(cell.2);
+        let (soft, silt) = match self.block(cell) {
+            Some(Block::Floor(Terrain::Ground)) => (1.0, 1.0),
+            Some(Block::Floor(Terrain::Plant(_) | Terrain::Sapling(_))) => (0.6, 0.9),
+            Some(Block::Ramp(_)) => (0.5, 0.5),
+            _ => return 0.0,
+        };
+        if band.mild < 0.0 || self.flooded(cell) {
+            return 0.0;
+        }
+        // Water runs through sand, and hardly any earth covers the bare rock.
+        let soft = match column.region {
+            Region::SandDesert | Region::Beach | Region::Badlands => soft * 0.15,
+            Region::Mountain | Region::Snow | Region::Glacier => soft * 0.3,
+            _ => soft,
+        };
+        let rain = band.mud() * soft * column.humus.leaves.mul_add(-0.6, 1.0);
+        let flood = column.turn.map_or(0.0, |turn| self.sky.silt(turn));
+        rain.max(flood * silt).clamp(0.0, 1.0)
+    }
+
+    /// How many times longer a step onto a cell takes than on firm and dry ground. The worst of the
+    /// water, the mud and the snow counts, and not all of them.
+    pub fn toll(&self, cell: Cell) -> f32 {
+        let block = self.block(cell);
+        let climb = if matches!(block, Some(Block::Ramp(_))) {
+            CLIMB
+        } else {
+            1.0
+        };
+        let Some(block) = block.filter(|_| self.under_sky(cell)) else {
+            return climb;
+        };
+        let wading = matches!(
+            self.today(cell, block),
+            Block::Floor(Terrain::Ford | Terrain::Flood)
+        );
+        let wet = if wading && !self.frozen(cell) {
+            WATER
+        } else {
+            self.mud(cell).mul_add(MUD - 1.0, 1.0)
+        };
+        wet.max(self.drift_toll(cell)) * climb
+    }
+
+    /// Whether rain and snow reach a cell, and not only the ground above its cave.
+    fn under_sky(&self, cell: Cell) -> bool {
+        self.column(cell.0, cell.1)
+            .is_some_and(|column| cell.2 >= column.ground)
+    }
+
+    /// How many times longer a step in the snow of a level takes. The effort grows with the depth, and
+    /// the pace falls with the root of that. A millimeter of water makes half a centimeter of settled
+    /// snow.
+    fn drift_toll(&self, cell: Cell) -> f32 {
+        let depth = self.sky.band(cell.2).snow * 0.5;
+        if depth < 5.0 {
+            1.0
+        } else {
+            depth.min(60.0).mul_add(0.08, 1.3).sqrt()
+        }
+    }
+
+    /// The same as a whole number, in hundredths.
+    fn price(&self, cell: Cell) -> u32 {
+        let toll = mapgen::column((self.toll(cell) * 100.0).ceil());
+        toll.and_then(|toll| u32::try_from(toll).ok())
+            .unwrap_or(100)
+    }
+
     /// How high the largest river close to a cell stands, if there is one in sight.
     pub fn river(&self, cell: Cell) -> Option<f32> {
         let near = (-32..=32_i16).step_by(4);
@@ -846,7 +1189,7 @@ impl World {
     /// The first thing met when looking straight down a column from a level.
     pub fn top(&self, x: i16, y: i16, level: i16) -> Option<(Cell, Block)> {
         let (chunk, column) = locate(x, y)?;
-        let Slot { chunk, lift } = self.slots.get(chunk)?;
+        let Slot { chunk, lift, .. } = self.slots.get(chunk)?;
         let mut own = level
             .saturating_sub(*lift)
             .min(chunk.crest.get(column).copied()?);
@@ -922,7 +1265,19 @@ impl World {
         true
     }
 
-    /// A shortest route (A*), crossing levels by ramps where needed.
+    /// Whether a route can still be walked from a cell to its end.
+    pub fn clear(&self, from: Cell, route: &VecDeque<Cell>) -> bool {
+        let steps = std::iter::once(&from).chain(route).zip(route);
+        steps.into_iter().all(|(from, to)| self.joins(*from, *to))
+    }
+
+    /// Whether one step still leads from a cell to the next one. Both sides of a diagonal count.
+    pub fn joins(&self, from: Cell, to: Cell) -> bool {
+        let way = (to.0.saturating_sub(from.0), to.1.saturating_sub(from.1));
+        self.step(from, way) == Some(to)
+    }
+
+    /// The quickest route (A*), crossing levels by ramps where needed.
     pub fn path(&self, start: Cell, goal: Cell) -> Option<VecDeque<Cell>> {
         if !self.open(goal) || !self.open(start) {
             return None;
@@ -930,7 +1285,14 @@ impl World {
         if self.shut_in(goal, start) {
             return None;
         }
-        let mut frontier = BinaryHeap::from([Reverse((estimate(start, goal), 0_u32, start))]);
+        // Where snow lies on both ends, hardly any way goes around it.
+        let snow = [start, goal].map(|cell| {
+            let snow = self.under_sky(cell).then(|| self.drift_toll(cell));
+            mapgen::column(snow.unwrap_or(1.0) * 100.0).map_or(100, i16::unsigned_abs)
+        });
+        let least = snow.into_iter().min().map_or(100, u32::from);
+        let left = |cell| estimate(cell, goal).saturating_mul(least).div_euclid(100);
+        let mut frontier = BinaryHeap::from([Reverse((left(start), 0_u32, start))]);
         let mut best = HashMap::from([(start, (0, start))]);
         while let Some(Reverse((_, cost, cell))) = frontier.pop() {
             if cell == goal {
@@ -946,10 +1308,16 @@ impl World {
                 continue;
             }
             for (other, price) in self.neighbors(cell) {
+                let known = best.get(&other).map_or(u32::MAX, |known| known.0);
+                // Firm ground is the least that it costs.
+                if cost.saturating_add(price) >= known {
+                    continue;
+                }
+                let price = price.saturating_mul(self.price(other)).div_euclid(100);
                 let total = cost.saturating_add(price);
-                if best.get(&other).is_none_or(|(known, _)| total < *known) {
+                if total < known {
                     best.insert(other, (total, cell));
-                    let rank = total.saturating_add(estimate(other, goal));
+                    let rank = total.saturating_add(left(other));
                     frontier.push(Reverse((rank, total, other)));
                 }
             }

@@ -1,14 +1,17 @@
 //! Draws the map from above at a slight tilt: one level up shifts a tile up the screen.
 
 use crate::{
-    foliage,
+    canopy::{Canopy, Frame, part_at},
+    foliage::{self, stature},
     ground::{SNOW, ground_color, mix, pick, shallow_color, water_color},
-    mapgen::{AREA, Stream, hash},
+    growth::Humus,
+    mapgen::{AREA, Stream, column, hash},
     overview::Overview,
     plants::{Look, Plant},
     player::Player,
     region::Salt,
     sky::{Fall, Storm, wind_name},
+    timber,
     world::{
         BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Province, Region, Rock, TOP,
         Terrain, World,
@@ -18,6 +21,8 @@ use macroquad::prelude::{
     Color, Vec2, clear_background, draw_circle, draw_hexagon, draw_line, draw_rectangle, draw_text,
     draw_triangle, screen_height, screen_width, vec2,
 };
+use std::cell::RefCell;
+
 pub const INK: Color = Color::from_hex(0x19_2d_31);
 pub const GOLD: Color = Color::from_hex(0xff_da_79);
 pub const WHITE: Color = Color::from_hex(0xff_fc_e5);
@@ -35,11 +40,15 @@ pub struct View {
     pub follow: bool,
     pub zoom: f32,
     pub blocked: f32,
+    /// What the player is told for that time.
+    pub notice: &'static str,
     pub level: i16,
     /// The whole map, while it is open.
     pub overview: Option<Overview>,
     /// The level chosen by hand, instead of the whole landscape.
     cut: Option<i16>,
+    /// The trees in sight, kept from one image to the next.
+    canopy: RefCell<Canopy>,
     /// Seconds since the game started, for the rain and the snow.
     time: f32,
     /// Column and row at the middle of the screen, the row being shifted by its height.
@@ -54,9 +63,11 @@ impl Default for View {
             follow: true,
             zoom: 1.0,
             blocked: 0.0,
+            notice: "",
             level: 0,
             overview: None,
             cut: None,
+            canopy: RefCell::default(),
             time: 0.0,
             center: (0.0, 0.0),
         }
@@ -94,16 +105,24 @@ pub fn veil(cell: Cell, block: Block, (x, y, height): (f32, f32, f32)) -> f32 {
     if row <= y || f32::from(roof(cell, block)) <= height {
         return 1.0;
     }
-    let tree = if matches!(block, Block::Floor(kind) if kind.tree()) {
-        1.1
-    } else {
-        0.0
-    };
-    let edge = f32::from(roof(cell, block)).mul_add(-LIFT, row) - 0.5 - tree;
+    let edge = f32::from(roof(cell, block)).mul_add(-LIFT, row) - 0.5;
     let feet = height.mul_add(-LIFT, y) + 0.35;
     let aside = (f32::from(cell.0) - x).abs() - 1.0;
     let below = (edge - feet) * 2.0;
     (1.0 - VEIL).mul_add(aside.max(below).clamp(0.0, 1.0), VEIL)
+}
+
+/// Opacity of a plant that is drawn some columns tall. It drops where its crown hides the player.
+pub fn sheer(cell: Cell, tall: f32, (x, y, height): (f32, f32, f32)) -> f32 {
+    let foot = f32::from(cell.2).mul_add(-LIFT, f32::from(cell.1));
+    let feet = height.mul_add(-LIFT, y);
+    let aside = (f32::from(cell.0) - x).abs();
+    let hides = f32::from(cell.1) > y && foot - tall < feet && foot > feet - 1.0;
+    if hides && aside < tall.mul_add(0.42, 0.4) {
+        VEIL
+    } else {
+        1.0
+    }
 }
 
 /// Height at which a block is seen from above. The cut through solid ground is a level higher.
@@ -436,10 +455,18 @@ impl View {
         }
     }
 
+    /// The place under the mouse on the tilted plane.
+    fn point(&self, mouse: (f32, f32)) -> (f32, f32) {
+        let scale = self.scale();
+        (
+            screen_width().mul_add(-0.5, mouse.0) / scale + self.center.0,
+            screen_height().mul_add(-0.5, mouse.1) / scale + self.center.1,
+        )
+    }
+
     /// The cell under the mouse, looking through the high ground that hides the player.
     pub fn pick(&self, world: &World, player: &Player, mouse: (f32, f32)) -> Option<(Cell, Block)> {
-        let x = screen_width().mul_add(-0.5, mouse.0) / self.scale() + self.center.0;
-        let y = screen_height().mul_add(-0.5, mouse.1) / self.scale() + self.center.1;
+        let (x, y) = self.point(mouse);
         let ceiling = self.ceiling(world, player);
         let position = player.position(world);
         cell_at(world, ceiling, (x, y), |cell, block| {
@@ -455,35 +482,28 @@ impl View {
             return;
         }
         let ceiling = self.ceiling(world, player);
-        clear_background(Color::from_hex(if self.landscape(world, player) {
+        let landscape = self.landscape(world, player);
+        clear_background(Color::from_hex(if landscape {
             0x31_8c_a0
         } else {
             0x1c_20_26
         }));
-        let scale = self.scale();
+        let canvas = self.canvas(ceiling, landscape);
+        let scale = canvas.scale;
         let (half_width, half_height) = (screen_width() * 0.5, screen_height() * 0.5);
-        let canvas = Canvas {
-            scale,
-            origin: (
-                self.center.0.mul_add(-scale, half_width),
-                self.center.1.mul_add(-scale, half_height),
-            ),
-            ceiling,
-            level: self.level,
-            alpha: 1.0,
-            bared: false,
-            // The open landscape stays bright from a summit. A cut needs stronger depth.
-            clarity: if self.landscape(world, player) {
-                0.988
-            } else {
-                0.93
-            },
-            grid: self.grid,
-        };
         let columns: Vec<_> = (LOW..=HIGH)
             .filter(|x| (f32::from(*x) - self.center.0).abs() < half_width / scale + 1.0)
             .collect();
         let position = player.position(world);
+        let frame = self.frame(
+            &columns,
+            half_height / scale,
+            (position, landscape),
+            &canvas,
+        );
+        let mut canopy = self.canopy.borrow_mut();
+        canopy.look(world, &frame);
+        let groves = canopy.seen(&frame);
         let next = player.path.front().map_or(player.cell.1, |c| c.1);
         let sees = |cell: Cell| {
             world
@@ -499,7 +519,9 @@ impl View {
                     // High ground reaches the screen from far away, and so does the foot of a cliff.
                     let at = |z: i16| f32::from(z).mul_add(-LIFT, f32::from(y)) - self.center.1;
                     let reach = half_height / scale + 2.5;
-                    at(roof(*cell, *block)) < reach && at(foot(world, *cell, ceiling)) > -reach
+                    // The tallest trees reach the screen from further below.
+                    at(roof(*cell, *block)) < reach + 4.0
+                        && at(foot(world, *cell, ceiling)) > -reach
                 })
                 .map(|(cell, block)| {
                     let bared = world
@@ -516,41 +538,149 @@ impl View {
                 .collect();
             for (canvas, cell, block) in &row {
                 canvas.ground(world, *cell, *block);
+                let corner = canvas.point(
+                    f32::from(cell.0) - 0.5,
+                    f32::from(y) - 0.5,
+                    f32::from(cell.2),
+                );
+                let spot = (cell.0, cell.1);
+                if let Block::Floor(kind) = block {
+                    canopy.floor(world, spot, (corner, scale), (canvas.alpha, kind.soil()));
+                }
             }
             for (canvas, cell, block) in &row {
-                let [shade, ..] = world.luck(cell.0, cell.1);
-                if let Block::Solid(Rock::Ore(ore, grade)) = block {
-                    let top = f32::from(roof(*cell, *block));
-                    let at = canvas.point(f32::from(cell.0), f32::from(cell.1), top);
-                    nuggets(ore_color(*ore), *grade, at, scale, |hex| {
-                        canvas.tone(hex, cell.2)
-                    });
-                }
-                if let Block::Floor(kind) = block {
-                    let at = canvas.middle(world, *cell);
-                    let dress = Dress::of(world, *cell, *kind, shade, self.time);
-                    decoration(*kind, dress, at, scale, |hex| canvas.tone(hex, cell.2));
-                }
+                let light = canopy.light((cell.0, cell.1));
+                self.stand(world, canvas, (*cell, *block, light), position);
             }
+            Canopy::row(
+                &groves,
+                y,
+                &frame,
+                &|x, y, height| canvas.point(x, y, height),
+                &|hex, z| canvas.tone(hex, z),
+            );
             if y == player.cell.1.max(next) && sees(player.cell) {
-                let (x, y, height) = position;
-                let at = canvas.point(x, y, height);
-                let hop = if player.path.is_empty() {
-                    0.0
-                } else {
-                    (player.progress * std::f32::consts::PI).sin() * scale * 0.07
-                };
-                explorer(at.x, at.y - hop, (scale / 32.0).max(0.82 * dpi()));
+                walker(player, &canvas, position);
             }
         }
         if self.landscape(world, player) {
             air(world, player.cell.2, self.time);
         }
-        self.marks(world, player, &canvas, self.pick(world, player, mouse));
+        let hover = self.pick(world, player, mouse);
+        let words = self.words(world, (&canopy, &frame), mouse);
+        let words = words.or_else(|| {
+            hover.map(|(cell, block)| {
+                let light = canopy.light((cell.0, cell.1));
+                describe(world, cell, block, light)
+            })
+        });
+        Self::marks(world, player, &canvas, hover);
+        self.hud(world, player, &words.unwrap_or_default());
+    }
+
+    /// Where the ground lies on the screen.
+    fn canvas(&self, ceiling: i16, landscape: bool) -> Canvas {
+        let scale = self.scale();
+        let (half_width, half_height) = (screen_width() * 0.5, screen_height() * 0.5);
+        Canvas {
+            scale,
+            origin: (
+                self.center.0.mul_add(-scale, half_width),
+                self.center.1.mul_add(-scale, half_height),
+            ),
+            ceiling,
+            level: self.level,
+            alpha: 1.0,
+            bared: false,
+            // The open landscape stays bright from a summit. A cut needs stronger depth.
+            clarity: if landscape { 0.988 } else { 0.93 },
+            grid: self.grid,
+        }
+    }
+
+    /// Draws what stands on a cell.
+    fn stand(
+        &self,
+        world: &World,
+        canvas: &Canvas,
+        (cell, block, light): (Cell, Block, f32),
+        position: (f32, f32, f32),
+    ) {
+        let scale = canvas.scale;
+        let [shade, ..] = world.luck(cell.0, cell.1);
+        if let Block::Solid(Rock::Ore(ore, grade)) = block {
+            let top = f32::from(roof(cell, block));
+            let at = canvas.point(f32::from(cell.0), f32::from(cell.1), top);
+            nuggets(ore_color(ore), grade, at, scale, |hex| {
+                canvas.tone(hex, cell.2)
+            });
+        }
+        if let Block::Floor(kind) = block {
+            let at = canvas.middle(world, cell);
+            let mut dress = Dress::of(world, cell, kind, shade, self.time);
+            if let Some((plant, height, _)) = &mut dress.look {
+                *height *= crate::growth::stunted(plant.species(), light);
+            }
+            let tall = dress.look.map_or(0.0, |(_, height, _)| stature(height));
+            let canvas = Canvas {
+                alpha: canvas.alpha.min(sheer(cell, tall, position)),
+                ..*canvas
+            };
+            decoration(kind, dress, at, scale, |hex| canvas.tone(hex, cell.2));
+        }
+    }
+
+    /// The words for the tree under the mouse.
+    fn words(
+        &self,
+        world: &World,
+        (canopy, frame): (&Canopy, &Frame),
+        mouse: (f32, f32),
+    ) -> Option<String> {
+        let point = self.point(mouse);
+        if self.cut.is_some() || frame.player.is_none() {
+            return self.part(world, point);
+        }
+        let foot = canopy.pick(frame, point)?;
+        Some(describe(world, foot, world.block(foot)?, 1.0))
+    }
+
+    /// The part of a tree under the mouse, on the level where the ground is cut.
+    fn part(&self, world: &World, (x, y): (f32, f32)) -> Option<String> {
+        let row = (f32::from(self.level) + 0.5).mul_add(LIFT, y);
+        let cell = Cell(column(x)?, column(row)?, self.level);
+        let (plant, height, wood) = part_at(world, cell)?;
+        Some(format!(
+            "{}, {}, {height:.0} m tree",
+            plant.name(),
+            wood.name()
+        ))
+    }
+
+    /// What the trees need to know about the screen.
+    fn frame(
+        &self,
+        columns: &[i16],
+        half: f32,
+        (player, landscape): ((f32, f32, f32), bool),
+        canvas: &Canvas,
+    ) -> Frame {
+        let (x, y, height) = player;
+        Frame {
+            columns: (
+                columns.first().copied().unwrap_or(0),
+                columns.last().copied().unwrap_or(0),
+            ),
+            rows: (self.center.1 - half, self.center.1 + half),
+            ceiling: canvas.ceiling,
+            player: landscape.then(|| (x, height.mul_add(-LIFT, y))),
+            scale: canvas.scale,
+            lift: LIFT,
+        }
     }
 
     /// The path, the player's tile and the tile under the mouse, then the panels.
-    fn marks(&self, world: &World, player: &Player, canvas: &Canvas, hover: Option<(Cell, Block)>) {
+    fn marks(world: &World, player: &Player, canvas: &Canvas, hover: Option<(Cell, Block)>) {
         let (scale, ceiling) = (canvas.scale, canvas.ceiling);
         let sees = |cell: Cell| {
             world
@@ -576,7 +706,6 @@ impl View {
         if let Some(block) = world.block(player.cell) {
             canvas.ring(player.cell, block, 2.0, marker(player.cell));
         }
-        self.hud(world, player, hover);
     }
 
     /// Every level from top to bottom, with the viewed one lit and the player's marked.
@@ -642,7 +771,7 @@ impl View {
         label(&text, 26.0, 84.0, WHITE);
     }
 
-    fn hud(&self, world: &World, player: &Player, hover: Option<(Cell, Block)>) {
+    fn hud(&self, world: &World, player: &Player, terrain: &str) {
         let d = dpi();
         let bottom = screen_height() / d - 14.0;
         draw_rectangle(14.0 * d, 14.0 * d, 290.0 * d, 43.0 * d, INK);
@@ -661,7 +790,6 @@ impl View {
         let Cell(col, row, level) = player.cell;
         let (east, south) = world.way(col, row);
         let meters = f32::from(level.saturating_add(world.datum)) * AREA;
-        let terrain = hover.map_or_else(String::new, |(cell, block)| describe(world, cell, block));
         let region = if world.outdoors(player.cell) {
             world.region(col, row).map_or("", Region::name)
         } else {
@@ -687,8 +815,10 @@ impl View {
         }
         self.ladder(world, player);
         if self.blocked > 0.0 {
-            draw_rectangle(14.0 * d, (bottom - 88.0) * d, 134.0 * d, 41.0 * d, INK);
-            label("Path blocked", 26.0, bottom - 61.0, GOLD);
+            let letters = f32::from(u8::try_from(self.notice.len()).unwrap_or(u8::MAX));
+            let width = letters.mul_add(9.0, 26.0);
+            draw_rectangle(14.0 * d, (bottom - 88.0) * d, width * d, 41.0 * d, INK);
+            label(self.notice, 26.0, bottom - 61.0, GOLD);
         }
         if self.help {
             let x = (screen_width() / d).mul_add(0.5, -174.0);
@@ -717,6 +847,19 @@ impl View {
     }
 }
 
+/// The player, who hops a little while walking.
+fn walker(player: &Player, canvas: &Canvas, position: (f32, f32, f32)) {
+    let scale = canvas.scale;
+    let (x, y, height) = position;
+    let at = canvas.point(x, y, height);
+    let hop = if player.path.is_empty() {
+        0.0
+    } else {
+        (player.progress * std::f32::consts::PI).sin() * scale * 0.07
+    };
+    explorer(at.x, at.y - hop, (scale / 32.0).max(0.82 * dpi()));
+}
+
 fn level_name(level: i16) -> String {
     if level > 0 {
         format!("+{level}")
@@ -725,13 +868,76 @@ fn level_name(level: i16) -> String {
     }
 }
 
-/// The words for the block under the mouse, on the present day.
-fn describe(world: &World, cell: Cell, block: Block) -> String {
-    let state = if let Block::Floor(Terrain::Plant(plant)) = block {
-        let [shade, ..] = world.luck(cell.0, cell.1);
-        look_of(world, cell, plant, shade).words()
+/// The height of a plant, and whether it is young or old.
+fn size_of(plant: Plant, age: f32, light: f32) -> String {
+    let species = plant.species();
+    let part = crate::growth::stunted(species, light);
+    let height = species.height(age) * part;
+    let stage = if !species.ripe(age) {
+        ", young"
+    } else if part < 1.0 {
+        ", small for lack of light"
+    } else if age > f32::from(species.years) * 0.6 {
+        ", old"
     } else {
         ""
+    };
+    if height < 1.0 {
+        format!(", {:.0} cm{stage}", (height * 100.0).max(1.0))
+    } else {
+        format!(", {height:.0} m{stage}")
+    }
+}
+
+/// What the rock and the plants have made of the soil of a cell.
+fn soil_of(world: &World, cell: Cell, block: Block) -> String {
+    let soil = matches!(block, Block::Floor(kind) if kind.soil());
+    let Some(column) = world.column(cell.0, cell.1).filter(|_| soil) else {
+        return String::new();
+    };
+    let Humus { acidity, leaves } = column.humus;
+    let name = match acidity {
+        v if v < 5.5 => "acid",
+        v if v < 6.5 => "slightly acid",
+        v if v < 7.4 => "neutral",
+        _ => "limy",
+    };
+    let litter = match leaves {
+        v if v > 0.55 => ", thick litter",
+        v if v > 0.3 => ", thin litter",
+        _ => "",
+    };
+    format!("  ·  {name} soil, pH {acidity:.1}{litter}")
+}
+
+/// What slows the player down on a cell.
+fn underfoot(world: &World, cell: Cell) -> &'static str {
+    let snow = world.sky.band(cell.2).snow;
+    if snow > 10.0 && world.outdoors(cell) {
+        return if snow > 50.0 { ", deep snow" } else { ", snow" };
+    }
+    match world.mud(cell) {
+        mud if mud > 0.6 => ", deep mud",
+        mud if mud > 0.25 => ", muddy",
+        _ => "",
+    }
+}
+
+/// The words for the block under the mouse, on the present day.
+fn describe(world: &World, cell: Cell, block: Block, light: f32) -> String {
+    let foot = world.foot(cell);
+    if foot != cell {
+        return world
+            .block(foot)
+            .map_or_else(String::new, |block| describe(world, foot, block, light));
+    }
+    let state = if let Block::Floor(Terrain::Plant(plant) | Terrain::Sapling(plant)) = block {
+        let [shade, ..] = world.luck(cell.0, cell.1);
+        let age = age_of(world, cell);
+        let words = look_of(world, cell, plant, shade).words();
+        format!("{}{words}", size_of(plant, age, light))
+    } else {
+        String::new()
     };
     let name = match block {
         Block::Floor(kind @ (Terrain::Water | Terrain::Ford)) => {
@@ -755,15 +961,19 @@ fn describe(world: &World, cell: Cell, block: Block) -> String {
     } else {
         ", in flood water"
     };
-    format!("{name}{state}{flood}")
+    format!(
+        "{name}{state}{flood}{}{}",
+        underfoot(world, cell),
+        soil_of(world, cell, block)
+    )
 }
 
 /// What the season does to a tile.
 #[derive(Clone, Copy)]
 struct Dress {
     shade: u8,
-    /// How the plant of the tile looks.
-    look: Option<(Plant, Look)>,
+    /// The plant of the tile, its height and how it looks.
+    look: Option<(Plant, f32, Look)>,
     /// Whether snow lies on it.
     white: bool,
     /// Whether the water is frozen.
@@ -779,7 +989,22 @@ struct Dress {
 pub fn look_of(world: &World, cell: Cell, plant: Plant, shade: u8) -> Look {
     let date = world.sky.date() + if world.sky.south() { 0.5 } else { 0.0 };
     let luck = f32::from(shade) / 256.0;
-    plant.look(&world.sky.band(cell.2), date, luck)
+    let look = plant.look(&world.sky.band(cell.2), date, luck);
+    if plant.species().ripe(age_of(world, cell)) {
+        return look;
+    }
+    // Young plants bear neither flowers nor fruit.
+    Look {
+        bloom: None,
+        fruit: None,
+        ..look
+    }
+}
+
+/// The years that the plant of a cell has lived.
+pub fn age_of(world: &World, cell: Cell) -> f32 {
+    let born = world.column(cell.0, cell.1).map_or(0, |c| c.born);
+    (world.age() - f32::from(born)).max(0.0)
 }
 
 impl Dress {
@@ -793,7 +1018,11 @@ impl Dress {
             stream: column.and_then(|c| c.stream),
             foam: water && falls(world, cell.offset((0, -1), 0), cell.2),
             look: match kind {
-                Terrain::Plant(plant) => Some((plant, look_of(world, cell, plant, shade))),
+                Terrain::Plant(plant) | Terrain::Sapling(plant) => {
+                    let age = age_of(world, cell);
+                    let height = plant.species().height(age);
+                    Some((plant, height, look_of(world, cell, plant, shade)))
+                }
                 _ => None,
             },
             white: world.sky.band(cell.2).snow > 6.0 && world.outdoors(cell),
@@ -987,6 +1216,8 @@ fn decoration(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32)
                 block(u, v, w, 0.18, 0xb4_b5_a4);
             }
         }
+        // The foot of the tree draws the whole trunk.
+        Terrain::Trunk(..) => {}
         Terrain::Ground | Terrain::Stone | Terrain::Ice if shade >= 44 => {}
         Terrain::Ice => {
             block(-0.3, -0.08, 0.34, 0.04, 0xa9_cc_dc);
@@ -1000,9 +1231,12 @@ fn decoration(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32)
             block(-0.21, 0.07, 0.06, 0.11, 0x70_80_4b);
             block(-0.11, 0.03, 0.06, 0.13, 0x70_80_4b);
         }
-        Terrain::Plant(_) => {
-            if let Some((plant, look)) = dress.look {
-                foliage::draw(plant, &look, (shade, dress.white), at, s, &color);
+        Terrain::Plant(_) | Terrain::Sapling(_) => {
+            // The trees that fill several cells are drawn apart.
+            let small =
+                |(plant, height, _): &(Plant, f32, Look)| !timber::tall(plant.species(), *height);
+            if let Some((plant, height, look)) = dress.look.filter(small) {
+                foliage::draw((plant, height), &look, (shade, dress.white), at, s, &color);
             }
         }
         Terrain::Clay => {
@@ -1096,7 +1330,10 @@ pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 
         }
         Block::Floor(_) if white() => pick([SNOW, 0xe6_ed_f3, 0xf5_f8_fa], shade),
         Block::Ramp(_) if white() => 0xd6_d9_d8,
-        _ => bare_color(world, cell, block, shade),
+        _ => {
+            let color = bare_color(world, cell, block, shade);
+            mix(color, 0x5c_49_30, world.mud(cell) * 0.5)
+        }
     }
 }
 
