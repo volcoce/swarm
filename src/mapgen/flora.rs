@@ -203,7 +203,9 @@ impl<'a> Flora<'a> {
             region,
             Region::Savanna(_) | Region::Shrubland(_) | Region::Grassland(_)
         );
-        Site::new(found, room(region, edge, damp, &year), burns && damp < 2.0)
+        let room = room(region, edge, damp, &year);
+        let rich = rich(region, edge, kind.soil);
+        Site::new(found, room, rich, burns && damp < 2.0)
     }
 
     /// Finds the kind of each column, and lets the plants settle there.
@@ -329,6 +331,25 @@ const fn soil(region: Region, rock: Rock) -> Soil {
         (_, Rock::Limestone) => Soil::Lime,
         (_, Rock::Granite | Rock::Gneiss) => Soil::Acid,
         _ => Soil::Plain,
+    }
+}
+
+/// How much food the soil holds, 1 for a good one.
+const fn rich(region: Region, edge: Edge, soil: Soil) -> f32 {
+    match (region, edge) {
+        // Rivers leave silt on their banks.
+        (_, Edge::Fresh) => 1.2,
+        (Region::SandDesert | Region::Beach | Region::Snow | Region::Mountain, _) => 0.45,
+        (Region::Wasteland | Region::Badlands | Region::Tundra, _) => 0.5,
+        // Grass builds a deep soil.
+        (Region::Grassland(_), _) => 1.15,
+        // The warm rain washes the food out of the ground.
+        (Region::MoistBroadleaf, _) => 0.8,
+        _ => match soil {
+            Soil::Plain => 1.0,
+            Soil::Lime => 0.9,
+            Soil::Acid => 0.65,
+        },
     }
 }
 

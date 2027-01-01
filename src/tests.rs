@@ -187,7 +187,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 9_843_516_859_866_119_361);
+    assert_eq!(print_of(&again), 2_830_352_846_113_096_930);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -2230,7 +2230,7 @@ fn field(low: i16, wide: i16, found: [&[&str]; 3], room: [f32; 3]) -> Growth {
         plants.map(|plant| (plant, 1.0)).collect()
     });
     let mut growth = Growth::new(low, wide, anchor, 0);
-    let kind = Kind::new(found, room, false);
+    let kind = Kind::new(found, room, 1.0, false);
     let site = growth.list(&Arc::new(vec![kind]));
     for at in growth.columns() {
         // One row in the middle is often walked.
@@ -2464,76 +2464,6 @@ fn plants_have_a_size_an_age_and_seeds() {
     }
 }
 
-/// Every kind of tree at some heights, with its cells.
-fn timbers() -> impl Iterator<Item = (Plant, f32, timber::Tree)> {
-    Plant::all().filter(|p| p.tree()).flat_map(|plant| {
-        [4.0_f32, 9.0, 20.0, 60.0].into_iter().map(move |height| {
-            let height = height.min(plant.species().height(900.0));
-            let tree = timber::tree(plant.species(), height, [7, 90, 31, 12]);
-            (plant, height, tree)
-        })
-    })
-}
-
-#[test]
-fn trees_fill_several_levels_and_hold_together() {
-    for (plant, height, tree) in timbers() {
-        let name = plant.name();
-        let levels = tree.keys().map(|(z, _, _)| *z).max().unwrap_or(0);
-        let top = f32::from(levels.saturating_add(1)) * 2.0;
-        assert!((top - height).abs() <= 1.01, "{name}: {top} {height}");
-        for ((z, y, x), bit) in &tree {
-            assert!(x.abs() <= SPREAD && y.abs() <= SPREAD && *z >= -DEPTH);
-            assert_eq!(*z < 0, bit.wood == Wood::Root, "{name}");
-            // Only the trunk stands on the ground: the player walks under the branches.
-            assert!(*z != 0 || (*x, *y) == (0, 0), "{name}, {height} m: {x} {y}");
-            match bit.wood {
-                Wood::Trunk if *z > 0 => {
-                    let below = tree.get(&(z.saturating_sub(1), *y, *x));
-                    assert!(below.is_some_and(|b| b.wood == Wood::Trunk), "{name}");
-                }
-                // A branch leaves the trunk or another branch.
-                Wood::Bough((u, v, w)) | Wood::Branch((u, v, w)) => {
-                    let from = tree.get(&(w, v, u)).map(|bit| bit.wood);
-                    assert!(from.is_some_and(|w| w != Wood::Twig), "{name}");
-                    let far = x.abs_diff(u).max(y.abs_diff(v)).max(z.abs_diff(w));
-                    assert_eq!(far, 1, "{name}");
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-#[test]
-fn each_kind_of_tree_has_its_own_shape() {
-    let of = |name: &str, height: f32| {
-        let plant = Plant::named(name).into_iter().next();
-        plant.map_or_else(timber::Tree::new, |plant| {
-            timber::tree(plant.species(), height, [1, 2, 3, 4])
-        })
-    };
-    let wide = |tree: &timber::Tree, level: i16| {
-        let found = tree
-            .iter()
-            .filter(|((z, _, _), bit)| *z == level && bit.leafy);
-        found.count()
-    };
-    // A fir is wide at its foot and ends in a point.
-    let fir = of("Norway spruce", 36.0);
-    assert!(wide(&fir, 3) > wide(&fir, 9) && wide(&fir, 9) > wide(&fir, 17));
-    // An oak carries its leaves above a bare trunk, and a palm only at its top.
-    let oak = of("Oak", 24.0);
-    assert!(wide(&oak, 1) == 0 && wide(&oak, 7) > 12);
-    let palm = of("Coconut palm", 20.0);
-    assert!(wide(&palm, 5) == 0 && wide(&palm, 9) > 6);
-    // A cactus has no leaves at all.
-    assert!(of("Saguaro", 10.0).values().all(|bit| !bit.leafy));
-    // The same tree keeps its trunk and grows over the years.
-    assert!(of("Oak", 12.0).len() < oak.len());
-    assert_eq!(oak, of("Oak", 24.0));
-}
-
 /// The plants that the player asked for. Some stand for a whole kind, such as the umbrella thorn for
 /// the acacias.
 const ASKED: &str = "Alfalfa, Barley, Bitter vetch, Blood amaranth, Buckwheat, Cotton, Elephant-head \
@@ -2608,4 +2538,235 @@ fn the_plants_that_feed_people_grow_wild_where_they_come_from() {
         };
         assert!(lives(own) && !lives(other), "{name}");
     }
+}
+
+/// Ground with a grown oak every few columns, and one young tree in each gap.
+fn nursery(name: &str, gap: i16, room: f32) -> Growth {
+    let mut growth = field(-40, 80, [&["Oak", name], &[], &[]], [room, 0.0, 0.0]);
+    let spot = Spot::Soil {
+        site: 0,
+        trail: false,
+    };
+    let place = |growth: &mut Growth, at, name: &str, born| {
+        let life = Plant::named(name).map(|plant| Life { plant, born });
+        growth.put(at, spot, life);
+    };
+    for (row, line) in (-36..36_i16)
+        .step_by(8)
+        .flat_map(|y| (-36..36_i16).step_by(8).map(move |x| (x, y)))
+    {
+        place(&mut growth, (row, line), name, 0);
+        let half = gap.div_euclid(2);
+        let back = half.saturating_neg();
+        if gap > 0 {
+            for (dx, dy) in [(half, 0), (back, 0), (0, half), (0, back)] {
+                let at = (row.saturating_add(dx), line.saturating_add(dy));
+                place(&mut growth, at, "Oak", -100);
+            }
+        }
+    }
+    growth
+}
+
+/// The mean height of the young trees that are left after some years, and how many they are.
+fn raised(name: &str, gap: i16, room: f32) -> (f32, usize) {
+    let mut growth = nursery(name, gap, room);
+    for _ in 0..3 {
+        growth.step(PACE);
+    }
+    let now = f32::from(growth.now());
+    let left: Vec<_> = (-36..36_i16)
+        .step_by(8)
+        .flat_map(|y| (-36..36_i16).step_by(8).map(move |x| (x, y)))
+        .filter_map(|(x, y)| growth.get(x, y))
+        .filter(|life| life.born <= 15 && life.plant.name() == name)
+        .map(|life| life.height(now))
+        .collect();
+    let count = f32::from(u16::try_from(left.len()).unwrap_or(1)).max(1.0);
+    (left.iter().sum::<f32>() / count, left.len())
+}
+
+#[test]
+fn crowns_hold_back_young_trees_that_need_light() {
+    let (open, shaded) = (raised("Birch", 0, 3.0), raised("Birch", 6, 3.0));
+    assert!(
+        shaded.0 < open.0 * 0.7 || shaded.1 * 2 < open.1,
+        "{open:?} {shaded:?}"
+    );
+    // A beech stands the same shade.
+    let (open, shaded) = (raised("Beech", 0, 3.0), raised("Beech", 6, 3.0));
+    assert!(
+        shaded.0 > open.0 * 0.8 && shaded.1 * 4 > open.1 * 3,
+        "{open:?} {shaded:?}"
+    );
+    // With less water, the roots of the oaks leave too little for it.
+    let dry = raised("Beech", 6, 0.4);
+    assert!(dry.0 < shaded.0 * 0.8, "{shaded:?} {dry:?}");
+}
+
+#[test]
+fn a_gap_in_a_wood_closes_by_itself() {
+    let found = [
+        ["Birch", "Beech"].as_slice(),
+        ["Raspberry"].as_slice(),
+        ["Wood fern", "Fireweed"].as_slice(),
+    ];
+    let mut growth = field(-64, 128, found, [1.2, 0.1, 0.4]);
+    for _ in 0..80 {
+        growth.step(PACE);
+    }
+    let spot = Spot::Soil {
+        site: 0,
+        trail: false,
+    };
+    let inside = || (-9..=9_i16).flat_map(|y| (-9..=9_i16).map(move |x| (x, y.saturating_sub(30))));
+    // Whatever takes the trees away, an axe or a storm, the ground is free again.
+    for (x, y) in inside() {
+        if growth.get(x, y).is_some_and(|life| life.plant.tree()) {
+            growth.put((x, y), spot, None);
+        }
+    }
+    let seen = |growth: &Growth| {
+        let now = f32::from(growth.now());
+        let lives: Vec<_> = inside().filter_map(|(x, y)| growth.get(x, y)).collect();
+        let named = |name: &str| lives.iter().filter(|l| l.plant.name() == name).count();
+        let tall = lives
+            .iter()
+            .filter(|l| l.plant.tree() && l.height(now) > 10.0)
+            .count();
+        (named("Fireweed"), named("Birch"), tall)
+    };
+    let cut = seen(&growth);
+    let mut later = Vec::new();
+    for turn in 1..=12_u8 {
+        growth.step(PACE);
+        if [2, 4, 12].contains(&turn) {
+            later.push(seen(&growth));
+        }
+    }
+    let [soon, young, grown] = *later.as_slice() else {
+        return;
+    };
+    // First the herbs that need light, then the birches, then a wood again.
+    assert!(cut.2 == 0 && soon.0 > cut.0, "{cut:?} {later:?}");
+    assert!(young.1 > 3, "{cut:?} {later:?}");
+    assert!(grown.2 > 6, "{cut:?} {later:?}");
+}
+
+#[test]
+fn plants_that_feed_the_soil_help_their_neighbors() {
+    // Rich soil, poor soil, and poor soil with alders.
+    let yields = |rich: f32, friend: &str| {
+        let anchor = Anchor {
+            east: 0,
+            south: 0,
+            seed: 42,
+        };
+        let found = [["Poplar", friend].as_slice(), &[], &[]].map(|names: &[&str]| {
+            let plants = names.iter().filter_map(|name| Plant::named(name));
+            plants.map(|plant| (plant, 1.0)).collect::<Vec<_>>()
+        });
+        let mut growth = Growth::new(-40, 80, anchor, 0);
+        let kind = Kind::new(found, [3.0, 0.0, 0.0], rich, false);
+        let site = growth.list(&Arc::new(vec![kind]));
+        let spot = Spot::Soil { site, trail: false };
+        for at in growth.columns() {
+            growth.put(at, spot, None);
+        }
+        let places = || {
+            (-36..36_i16)
+                .step_by(6)
+                .flat_map(|y| (-36..36_i16).step_by(6).map(move |x| (x, y)))
+        };
+        for (x, y) in places() {
+            let young = Plant::named("Poplar").map(|plant| Life { plant, born: 0 });
+            growth.put((x, y), spot, young);
+            let other = Plant::named(friend).map(|plant| Life { plant, born: -30 });
+            growth.put((x.saturating_add(3), y), spot, other);
+        }
+        growth.step(PACE);
+        growth.step(PACE);
+        let now = f32::from(growth.now());
+        places()
+            .filter_map(|(x, y)| growth.get(x, y))
+            .filter(|life| life.plant.name() == "Poplar")
+            .map(|life| life.height(now))
+            .sum::<f32>()
+    };
+    let (rich, poor, fed) = (
+        yields(1.0, "Beech"),
+        yields(0.3, "Beech"),
+        yields(0.3, "Alder"),
+    );
+    assert!(poor < rich * 0.8 && fed > poor * 1.2, "{rich} {poor} {fed}");
+}
+
+/// Every kind of tree at some heights, with its cells.
+fn timbers() -> impl Iterator<Item = (Plant, f32, timber::Tree)> {
+    Plant::all().filter(|p| p.tree()).flat_map(|plant| {
+        [4.0_f32, 9.0, 20.0, 60.0].into_iter().map(move |height| {
+            let height = height.min(plant.species().height(900.0));
+            let tree = timber::tree(plant.species(), height, [7, 90, 31, 12]);
+            (plant, height, tree)
+        })
+    })
+}
+
+#[test]
+fn trees_fill_several_levels_and_hold_together() {
+    for (plant, height, tree) in timbers() {
+        let name = plant.name();
+        let levels = tree.keys().map(|(z, _, _)| *z).max().unwrap_or(0);
+        let top = f32::from(levels.saturating_add(1)) * 2.0;
+        assert!((top - height).abs() <= 1.01, "{name}: {top} {height}");
+        for ((z, y, x), bit) in &tree {
+            assert!(x.abs() <= SPREAD && y.abs() <= SPREAD && *z >= -DEPTH);
+            assert_eq!(*z < 0, bit.wood == Wood::Root, "{name}");
+            // Only the trunk stands on the ground: the player walks under the branches.
+            assert!(*z != 0 || (*x, *y) == (0, 0), "{name}, {height} m: {x} {y}");
+            match bit.wood {
+                Wood::Trunk if *z > 0 => {
+                    let below = tree.get(&(z.saturating_sub(1), *y, *x));
+                    assert!(below.is_some_and(|b| b.wood == Wood::Trunk), "{name}");
+                }
+                // A branch leaves the trunk or another branch.
+                Wood::Bough((u, v, w)) | Wood::Branch((u, v, w)) => {
+                    let from = tree.get(&(w, v, u)).map(|bit| bit.wood);
+                    assert!(from.is_some_and(|w| w != Wood::Twig), "{name}");
+                    let far = x.abs_diff(u).max(y.abs_diff(v)).max(z.abs_diff(w));
+                    assert_eq!(far, 1, "{name}");
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn each_kind_of_tree_has_its_own_shape() {
+    let of = |name: &str, height: f32| {
+        let plant = Plant::named(name).into_iter().next();
+        plant.map_or_else(timber::Tree::new, |plant| {
+            timber::tree(plant.species(), height, [1, 2, 3, 4])
+        })
+    };
+    let wide = |tree: &timber::Tree, level: i16| {
+        let found = tree
+            .iter()
+            .filter(|((z, _, _), bit)| *z == level && bit.leafy);
+        found.count()
+    };
+    // A fir is wide at its foot and ends in a point.
+    let fir = of("Norway spruce", 36.0);
+    assert!(wide(&fir, 3) > wide(&fir, 9) && wide(&fir, 9) > wide(&fir, 17));
+    // An oak carries its leaves above a bare trunk, and a palm only at its top.
+    let oak = of("Oak", 24.0);
+    assert!(wide(&oak, 1) == 0 && wide(&oak, 7) > 12);
+    let palm = of("Coconut palm", 20.0);
+    assert!(wide(&palm, 5) == 0 && wide(&palm, 9) > 6);
+    // A cactus has no leaves at all.
+    assert!(of("Saguaro", 10.0).values().all(|bit| !bit.leafy));
+    // The same tree keeps its trunk and grows over the years.
+    assert!(of("Oak", 12.0).len() < oak.len());
+    assert_eq!(oak, of("Oak", 24.0));
 }

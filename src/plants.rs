@@ -191,6 +191,8 @@ pub struct Species {
     /// The color of the head of a reed.
     pub head: Option<u32>,
     food: bool,
+    /// Whether it leaves food in the soil, as beans and alders do with that of the air.
+    pub feeds: bool,
 }
 
 impl Species {
@@ -217,6 +219,7 @@ impl Species {
             out: None,
             head: None,
             food: false,
+            feeds: false,
         }
     }
 
@@ -296,6 +299,30 @@ impl Species {
 
     pub const fn food(self) -> Self {
         Self { food: true, ..self }
+    }
+
+    pub const fn feeds(self) -> Self {
+        Self {
+            feeds: true,
+            ..self
+        }
+    }
+
+    /// How much water it takes, around 1. Those of dry lands save it.
+    pub fn thirst(&self) -> f32 {
+        self.wet.0.clamp(0.15, 2.0).sqrt()
+    }
+
+    /// How much food it takes from the soil, around 1. Those that grow fast need more, and those of
+    /// sour soils make do with less.
+    pub fn hunger(&self) -> f32 {
+        let speed = match self.layer() {
+            Layer::Tree => (self.high / self.grown() * 1.2).sqrt().clamp(0.5, 1.4),
+            _ if self.years <= 2 => 1.2,
+            _ => 0.8,
+        };
+        let sour = self.soil == Soil::Acid;
+        speed * if sour { 0.75 } else { 1.0 }
     }
 
     pub const fn layer(&self) -> Layer {
