@@ -7,6 +7,7 @@ use super::{
     coarse::{CELLS, Coarse, around, cells},
     tables::between,
 };
+use crate::progress::{Progress, Step};
 
 /// Pressure at sea by the distance to the belt of rising air.
 const PRESSURE: [(f32, f32); 6] = [
@@ -239,7 +240,7 @@ impl Season<'_> {
     }
 
     /// The wind of the season, or of one of its days.
-    pub fn wind(&self, storms: bool) -> Wind {
+    pub fn wind(&self, storms: bool, progress: &Progress) -> Wind {
         let mut sky = Sky {
             rain: Coarse::new(0.0),
             damp: Coarse::from_fn(|x, y| between(&HOLD, self.open.get(x, y)) * 0.75),
@@ -254,8 +255,11 @@ impl Season<'_> {
                 rain: half(&sky.rain, &next.rain),
                 damp: half(&sky.damp, &next.damp),
             };
+            progress.tell(Step::Wind);
         }
-        self.blow(self.pressure(storms, &sky))
+        let wind = self.blow(self.pressure(storms, &sky));
+        progress.tell(Step::Wind);
+        wind
     }
 
     fn blow(&self, pressure: Coarse<f32>) -> Wind {

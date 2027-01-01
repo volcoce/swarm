@@ -16,6 +16,7 @@ use crate::{
     plans::{Key, Plan},
     plants::{Habitat, Home, Layer, Look, Plant, homes, lands},
     player::Player,
+    progress::{Progress, Step as Part},
     region::{Salt, Zone},
     scape::{Facing, Scape},
     sheets::{district_of, region_of, settle},
@@ -46,7 +47,7 @@ fn pairs() -> &'static [(Arc<Planet>, World)] {
             let mut jobs = Vec::new();
             for seed in SEEDS {
                 jobs.push(scope.spawn(move || {
-                    let planet = Arc::new(Planet::new(seed));
+                    let planet = Arc::new(Planet::new(seed, &Progress::default()));
                     let world = settled(&planet, planet.suggest());
                     (planet, world)
                 }));
@@ -58,12 +59,18 @@ fn pairs() -> &'static [(Arc<Planet>, World)] {
 
 /// The area suggested around a tile.
 fn settled(planet: &Arc<Planet>, tile: (i16, i16)) -> World {
-    World::new(&Atlas::found(Arc::clone(planet), tile, None, None))
+    World::new(&Atlas::found(
+        Arc::clone(planet),
+        tile,
+        None,
+        None,
+        Arc::default(),
+    ))
 }
 
 /// Only the plot where the player would start, which is enough to look at the ground.
 fn plot(planet: &Arc<Planet>, tile: (i16, i16)) -> World {
-    let atlas = Atlas::found(Arc::clone(planet), tile, None, None);
+    let atlas = Atlas::found(Arc::clone(planet), tile, None, None, Arc::default());
     World::with(&atlas, std::iter::once((0, 0)))
 }
 
@@ -193,7 +200,7 @@ fn walk(world: &World, player: &mut Player, way: (i16, i16), ticks: u8) {
 
 #[test]
 fn a_seed_always_gives_the_same_map() {
-    let planet = Arc::new(Planet::new(263));
+    let planet = Arc::new(Planet::new(263, &Progress::default()));
     let again = settled(&planet, planet.suggest());
     let known = worlds().find(|w| w.anchor.seed == 263);
     assert_eq!(known.map(print_of), Some(print_of(&again)));
@@ -209,7 +216,13 @@ fn a_seed_always_gives_the_same_map() {
 #[test]
 fn plots_go_on_where_the_others_end() {
     for planet in planets().take(2) {
-        let atlas = Atlas::found(Arc::clone(planet), planet.suggest(), None, None);
+        let atlas = Atlas::found(
+            Arc::clone(planet),
+            planet.suggest(),
+            None,
+            None,
+            Arc::default(),
+        );
         // The last one lies where the district of the start ends.
         let edge = 250_i16.saturating_sub(atlas.place().district.0);
         for at in [(0, 0), (13, -12), (edge.div_euclid(16), 1)] {
@@ -243,7 +256,13 @@ fn the_world_moves_along_and_comes_back() {
     let Some((planet, known)) = pairs().get(1) else {
         return;
     };
-    let atlas = Atlas::found(Arc::clone(planet), planet.suggest(), None, None);
+    let atlas = Atlas::found(
+        Arc::clone(planet),
+        planet.suggest(),
+        None,
+        None,
+        Arc::default(),
+    );
     let mut world = World::new(&atlas);
     assert_eq!(print_of(known), print_of(&world));
     let mut player = Player::at(world.start);
@@ -386,7 +405,13 @@ fn entrances(world: &World) -> usize {
 #[test]
 fn caves_seldom_open_to_the_sky() {
     for (planet, home) in pairs().iter().take(3) {
-        let atlas = Atlas::found(Arc::clone(planet), planet.suggest(), None, None);
+        let atlas = Atlas::found(
+            Arc::clone(planet),
+            planet.suggest(),
+            None,
+            None,
+            Arc::default(),
+        );
         let found = |at| entrances(&atlas.draw(at, Some((0, 0))));
         assert_eq!(entrances(home), 1, "{}", planet.seed);
         let others = [(3, 2), (-6, 5)].map(found);
@@ -454,7 +479,7 @@ fn the_essentials_are_close_to_the_start_of_many_maps() {
                 (0..5_u16)
                     .map(|n| n.wrapping_mul(13_000).wrapping_add(part.wrapping_mul(331)))
                     .flat_map(|seed| {
-                        let planet = Arc::new(Planet::new(seed));
+                        let planet = Arc::new(Planet::new(seed, &Progress::default()));
                         // On a few maps no cave lies close to water.
                         missing(&plot(&planet, planet.suggest()), 80)
                     })
@@ -898,7 +923,13 @@ fn closer_views_show_the_same_ground() {
 #[test]
 fn levels_follow_the_real_height_of_the_ground() {
     for (planet, world) in pairs() {
-        let atlas = Atlas::found(Arc::clone(planet), planet.suggest(), None, None);
+        let atlas = Atlas::found(
+            Arc::clone(planet),
+            planet.suggest(),
+            None,
+            None,
+            Arc::default(),
+        );
         let scene = atlas.scene((0, 0));
         assert_eq!(scene.place, world.place);
         let half = PLOT / 2;
@@ -976,7 +1007,7 @@ fn the_sea_lies_at_level_zero() {
                 let district = region.closer(planet, shore(&region)?);
                 let spot = shore(&district)?;
                 let planet = Arc::clone(planet);
-                let atlas = Atlas::new(planet, region, district, spot);
+                let atlas = Atlas::new(planet, region, district, spot, Arc::default());
                 Some(World::with(&atlas, std::iter::once((0, 0))))
             })
         else {
@@ -1107,7 +1138,8 @@ fn only_lakes_without_a_river_out_are_salty() {
 
 #[test]
 fn the_caspian_is_salty_and_the_great_lakes_are_fresh() {
-    let earth = Planet::earth().unwrap_or_else(|| Planet::new(0));
+    let earth =
+        Planet::earth(&Progress::default()).unwrap_or_else(|| Planet::new(0, &Progress::default()));
     let lakes = [
         ("Caspian", (45.0, 56.0), (36.0, 47.0), Salt::Salty),
         ("Great Lakes", (-93.0, -76.0), (41.0, 49.0), Salt::Fresh),
@@ -1532,7 +1564,8 @@ type Place = (
 /// The rules must give the real Earth its own climates, from its relief alone.
 #[test]
 fn the_real_earth_gets_its_own_climates() {
-    let earth = Planet::earth().unwrap_or_else(|| Planet::new(0));
+    let earth =
+        Planet::earth(&Progress::default()).unwrap_or_else(|| Planet::new(0, &Progress::default()));
     assert!(earth.real, "the picture of the Earth cannot be read");
     // Share of the climates that fit, between two longitudes and two latitudes.
     let share =
@@ -2121,7 +2154,8 @@ fn closer_maps_follow_the_wider_ones() {
 /// The island keeps its shape, its mountains and its size, and no lake of ours lies on it.
 #[test]
 fn sardinia_is_still_sardinia_from_close() {
-    let earth = Planet::earth().unwrap_or_else(|| Planet::new(0));
+    let earth =
+        Planet::earth(&Progress::default()).unwrap_or_else(|| Planet::new(0, &Progress::default()));
     let region = Scene::region(&earth, (12, -114));
     let land: Vec<_> = columns()
         .filter(|(x, y)| x.abs() < 130 && (-200..200).contains(y))
@@ -2150,7 +2184,8 @@ fn sardinia_is_still_sardinia_from_close() {
 
 #[test]
 fn the_relief_of_the_earth_is_the_measured_one() {
-    let earth = Planet::earth().unwrap_or_else(|| Planet::new(0));
+    let earth =
+        Planet::earth(&Progress::default()).unwrap_or_else(|| Planet::new(0, &Progress::default()));
     // Longitude, latitude, and the heights in meters between which the ground lies.
     let places = [
         ("Tibet", (88.0, 33.0), (4_300.0, 5_600.0)),
@@ -2202,7 +2237,7 @@ fn suggested(planet: &Planet) -> (f32, f32) {
 
 #[test]
 fn the_map_of_a_planet_shows_land_and_sea() {
-    let planet = Planet::new(7);
+    let planet = Planet::new(7, &Progress::default());
     for chart in [
         Chart::planet(&planet),
         Chart::around(&planet, suggested(&planet), 32.0),
@@ -2534,7 +2569,13 @@ fn the_plants_of_the_world_change_with_the_years_and_leave_the_ways_open() {
     let Some((planet, _)) = pairs().get(2) else {
         return;
     };
-    let atlas = Atlas::found(Arc::clone(planet), planet.suggest(), None, None);
+    let atlas = Atlas::found(
+        Arc::clone(planet),
+        planet.suggest(),
+        None,
+        None,
+        Arc::default(),
+    );
     let mut world = World::new(&atlas);
     let before = print_of(&world);
     let side = HIGH.saturating_sub(LOW).saturating_add(1);
@@ -2594,7 +2635,8 @@ fn origin(earth: &Planet, (longitude, latitude): (f32, f32)) -> u8 {
 
 #[test]
 fn each_continent_has_its_own_plants() {
-    let earth = Planet::earth().unwrap_or_else(|| Planet::new(0));
+    let earth =
+        Planet::earth(&Progress::default()).unwrap_or_else(|| Planet::new(0, &Progress::default()));
     for (name, place, part) in [
         ("Kansas", (-98.0, 38.0), lands::NORTH),
         ("Amazon", (-62.0, -5.0), lands::SOUTH),
@@ -3210,8 +3252,8 @@ fn each_kind_of_tree_has_its_own_shape() {
 /// The map stays under the mouse when it gets closer, on both kinds of planets.
 #[test]
 fn the_map_gets_closer_around_the_mouse() {
-    let earth = Planet::earth().into_iter();
-    for planet in earth.chain([Planet::new(7)]) {
+    let earth = Planet::earth(&Progress::default()).into_iter();
+    for planet in earth.chain([Planet::new(7, &Progress::default())]) {
         let screen = (1_280.0, 800.0);
         let mut camera = Camera::of(&planet, screen);
         assert!(camera.whole(&planet));
@@ -3251,7 +3293,7 @@ fn the_start_is_close_to_the_pin() {
             let tile = region_of(planet, place);
             let cell = district_of(planet, tile, place);
             assert!(cell.0.abs() <= INNER && cell.1.abs() <= INNER);
-            let atlas = settle(planet, place, around, None);
+            let atlas = settle(planet, place, around, None, Arc::default());
             let (u, v) = atlas.whereabouts(atlas.anchor((0, 0)).at(0, 0));
             let meters = length(u - place.0, v - place.1) * TILE;
             // Water under the pin sends the player elsewhere in the same district.
@@ -3264,7 +3306,7 @@ fn the_start_is_close_to_the_pin() {
 /// The maps of the biomes and of the heights cover the ground and say how to read them.
 #[test]
 fn the_maps_around_the_player_have_a_key() {
-    let planet = Arc::new(Planet::new(263));
+    let planet = Arc::new(Planet::new(263, &Progress::default()));
     let world = plot(&planet, planet.suggest());
     for plan in [Plan::Biomes, Plan::Heights] {
         let (bytes, key) = plan.paint(&world);
@@ -3750,6 +3792,30 @@ fn the_side_of_a_ramp_is_closed() {
         assert!(flank_shows(side, None));
         assert!(!flank_shows(side, Some(Block::Solid(Rock::Earth))));
     }
+}
+
+/// The bars of the start end full: each step of the work is told as often as it was counted.
+#[test]
+fn a_loading_bar_ends_full() {
+    let told = Progress::planet();
+    assert!(told.share() <= 0.0);
+    let planet = Arc::new(Planet::new(7, &told));
+    assert!((0.5..1.0).contains(&told.share()), "{}", told.share());
+    told.tell(Part::Map);
+    assert!(told.whole());
+
+    let told = Arc::new(Progress::ground());
+    let atlas = Atlas::found(
+        Arc::clone(&planet),
+        planet.suggest(),
+        None,
+        None,
+        Arc::clone(&told),
+    );
+    let first = told.share();
+    assert!((0.1..0.9).contains(&first), "{first}");
+    World::new(&atlas);
+    assert!(told.whole() && told.share() >= 1.0);
 }
 
 /// A wood of tall firs after a year with some gust over wet or dry ground.

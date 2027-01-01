@@ -9,6 +9,7 @@ use super::{
     scene::{AREA, DISTRICT, INNER, NEXT, PIECE, Part, Place, Scene},
 };
 use crate::{
+    progress::{Progress, Step},
     sky::{Site, Sky, cracks},
     tide::Ledger,
     world::{Direction, PLOT, Plot, World},
@@ -43,6 +44,7 @@ pub struct Atlas {
     start: Direction,
     /// The usual floods of the place, which its plants have grown up with.
     usual: Ledger,
+    progress: Arc<Progress>,
 }
 
 /// Gives a view, and draws it if nobody has. Those that lie far away are forgotten.
@@ -73,7 +75,9 @@ impl Atlas {
         region: impl Into<Arc<Scene>>,
         home: Scene,
         spot: Direction,
+        progress: Arc<Progress>,
     ) -> Self {
+        progress.tell_alone(Step::Country);
         let blank = World::empty(planet.seed).cut_out((0, 0));
         let mut atlas = Self {
             planet,
@@ -85,6 +89,7 @@ impl Atlas {
             first: Arc::new(blank),
             start: (0, 0),
             usual: Ledger::default(),
+            progress,
         };
         let Anchor { east, south, .. } = atlas.anchor((0, 0));
         let height = atlas.home.ground.get(spot.0, spot.1).unwrap_or(0.0);
@@ -103,6 +108,7 @@ impl Atlas {
         tile: Direction,
         region: Option<&Direction>,
         district: Option<&Direction>,
+        progress: Arc<Progress>,
     ) -> Self {
         let inside = |spot: &Direction| {
             let along = |v: i16| v.clamp(INNER.saturating_neg(), INNER);
@@ -112,7 +118,7 @@ impl Atlas {
         let spot = region.map_or_else(|| wide.suggest(&planet), inside);
         let close = wide.closer(&planet, spot);
         let spot = district.map_or_else(|| close.suggest(&planet), inside);
-        Self::new(planet, wide, close, spot)
+        Self::new(planet, wide, close, spot, progress)
     }
 
     pub fn seed(&self) -> u16 {
@@ -215,7 +221,7 @@ impl Atlas {
         let scene = self.scene(at);
         let mut world = World::empty(self.planet.seed);
         world.usual = self.usual.clone();
-        fill(&mut world, &self.planet, &scene, start);
+        fill(&mut world, &self.planet, &scene, start, &self.progress);
         world
     }
 

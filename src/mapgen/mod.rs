@@ -50,6 +50,7 @@ pub use survey::WIDE;
 
 use crate::{
     growth::Growth,
+    progress::{Progress, Step},
     region::Salt,
     world::{Block, Cell, Column, DEEP, PLOT, Province, Region, Rock, Terrain, World},
 };
@@ -75,16 +76,29 @@ fn kept(x: i16, y: i16, around: i16) -> bool {
 }
 
 /// Makes the ground seen in the closest view. Without a start, it looks for a good one.
-pub fn fill(world: &mut World, planet: &Planet, scene: &Scene, start: Option<(i16, i16)>) {
+pub fn fill(
+    world: &mut World,
+    planet: &Planet,
+    scene: &Scene,
+    start: Option<(i16, i16)>,
+    progress: &Progress,
+) {
+    // Only the first plot looks for a start, and the others wait for it.
+    let tell = |step| match start {
+        None => progress.tell_alone(step),
+        Some(_) => progress.tell(step),
+    };
     let relief = relief::shape(planet, scene);
+    tell(Step::Relief);
     world.anchor = scene.anchor;
     world.datum = relief.datum;
     let mut flora = Flora::of(planet, scene, relief.datum);
-    let growth = flora.cover(&relief, &world.usual);
+    let growth = flora.cover(&relief, &world.usual, || tell(Step::Plants));
     world.sites = Arc::clone(&flora.sites);
     raise(world, &relief, &flora, &growth);
     let floors = caves::floors(world);
     caves::hollow(world, &floors);
+    tell(Step::Blocks);
     // The plot has to be whole on its own, since the others are not there yet.
     let mut zones = Zones::of(world, |cell| kept(cell.0, cell.1, 0));
     caves::link(world, &mut zones, &floors);
@@ -105,6 +119,7 @@ pub fn fill(world: &mut World, planet: &Planet, scene: &Scene, start: Option<(i1
         deposits::first_ores(world);
     }
     world.tidy(World::columns());
+    tell(Step::Caves);
 }
 
 /// Levels of loose ground over the rock.

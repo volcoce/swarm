@@ -157,6 +157,8 @@ On Apple Silicon, run `bash build-mac.command` to create the app and reveal it i
 
 ### Choosing a place
 
+A bar fills while the planet is made, and another one while the ground at the chosen start is made. Both follow the real work (`src/progress.rs`), so a new step of the generator should be counted there.
+
 The planet is one map. Scroll to go closer, down to a few kilometers, and drag to move. A good place is already marked, so Enter starts at once. Click anywhere on land to start there instead. From far away, a good place is looked for around the click, up to about 120 km from it. From close by, the game starts at the pin itself, unless it stands in water. The finer maps are drawn in the background, and the map stays usable in the meantime.
 
 | Input | Action |
