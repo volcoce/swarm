@@ -3787,10 +3787,14 @@ fn the_side_of_a_ramp_is_closed() {
         for next in [(0, -1), (0, 1), (1, 0), (-1, 0)] {
             let (west, east) = ends(next);
             let hole = own.0 > west || own.1 > east;
-            assert_eq!(flank_shows(side, Some(Block::Ramp(next))), hole);
+            assert_eq!(flank_shows(side, Some(Block::Ramp(next)), false), hole);
+            assert!(flank_shows(side, Some(Block::Ramp(next)), true));
         }
-        assert!(flank_shows(side, None));
-        assert!(!flank_shows(side, Some(Block::Solid(Rock::Earth))));
+        assert!(flank_shows(side, None, false));
+        let ground = Some(Block::Solid(Rock::Earth));
+        assert!(!flank_shows(side, ground, false));
+        // High ground is transparent where it hides the player.
+        assert!(flank_shows(side, ground, true));
     }
 }
 
