@@ -3,7 +3,7 @@ use crate::{
     chart::{Chart, SIDE},
     direction,
     ground::{ground_color, region_color},
-    growth::{Growth, Life, PACE, Site as Kind, Spot, TRUNK},
+    growth::{BESIDE, Growth, Life, PACE, Site as Kind, Spot, TRUNK, stunted},
     mapgen::{
         AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Summer, TILE, Tile,
         WIDE, Year, column, columns, length,
@@ -162,6 +162,9 @@ fn print_of(world: &World) -> u64 {
             Block::Floor(Terrain::Deposit(..)) => 9,
             Block::Floor(Terrain::Ice) => 19,
             Block::Floor(Terrain::Plant(plant)) => u64::from(plant.number()).saturating_add(100),
+            Block::Floor(Terrain::Trunk(plant, _)) => {
+                u64::from(plant.number()).saturating_add(2_000)
+            }
             Block::Floor(Terrain::Sapling(plant)) => {
                 u64::from(plant.number()).saturating_add(1_000)
             }
@@ -2272,7 +2275,15 @@ fn field(low: i16, wide: i16, found: [&[&str]; 3], room: [f32; 3]) -> Growth {
     for at in growth.columns() {
         // One row in the middle is often walked.
         let trail = at.1 == 0;
-        growth.put(at, Spot::Soil { site, trail }, None);
+        growth.put(
+            at,
+            Spot::Soil {
+                site,
+                trail,
+                level: 0,
+            },
+            None,
+        );
     }
     growth
 }
@@ -2350,6 +2361,7 @@ fn seeds_fall_close_to_the_plants_they_come_from() {
     let spot = Spot::Soil {
         site: 0,
         trail: false,
+        level: 0,
     };
     for x in -6..=6_i16 {
         growth.put((x.saturating_mul(7), 20), spot, Some(parent));
@@ -2583,6 +2595,7 @@ fn nursery(name: &str, gap: i16, room: f32) -> Growth {
     let spot = Spot::Soil {
         site: 0,
         trail: false,
+        level: 0,
     };
     let place = |growth: &mut Growth, at, name: &str, born| {
         let life = Plant::named(name).map(|plant| Life { plant, born });
@@ -2655,6 +2668,7 @@ fn a_gap_in_a_wood_closes_by_itself() {
     let spot = Spot::Soil {
         site: 0,
         trail: false,
+        level: 0,
     };
     let inside = || (-9..=9_i16).flat_map(|y| (-9..=9_i16).map(move |x| (x, y.saturating_sub(30))));
     // Whatever takes the trees away, an axe or a storm, the ground is free again.
@@ -2706,7 +2720,11 @@ fn plants_that_feed_the_soil_help_their_neighbors() {
         let mut growth = Growth::new(-40, 80, anchor, 0);
         let kind = Kind::new(found, [3.0, 0.0, 0.0], rich, false);
         let site = growth.list(&Arc::new(vec![kind]));
-        let spot = Spot::Soil { site, trail: false };
+        let spot = Spot::Soil {
+            site,
+            trail: false,
+            level: 0,
+        };
         for at in growth.columns() {
             growth.put(at, spot, None);
         }
@@ -2738,6 +2756,129 @@ fn plants_that_feed_the_soil_help_their_neighbors() {
     assert!(poor < rich * 0.8 && fed > poor * 1.2, "{rich} {poor} {fed}");
 }
 
+/// The feet of the trees whose trunk fills four columns.
+fn broad(growth: &Growth) -> Vec<(i16, i16)> {
+    let feet = growth.columns().filter(|(x, y)| {
+        BESIDE.iter().all(|(dx, dy)| {
+            let found = growth.trunk(x.saturating_add(*dx), y.saturating_add(*dy));
+            found.is_some_and(|(_, way)| way == (dx.saturating_neg(), dy.saturating_neg()))
+        })
+    });
+    feet.collect()
+}
+
+#[test]
+fn old_giants_fill_four_columns() {
+    let mut growth = field(
+        -20,
+        40,
+        [&["Baobab"], &[], &["Red oat grass"]],
+        [0.3, 0.0, 0.6],
+    );
+    let tree = |born| Plant::named("Baobab").map(|plant| Life { plant, born });
+    for at in growth.columns() {
+        growth.put(at, growth_spot(0), None);
+    }
+    // An old one, a young one, one on a slope, and two that stand too close to each other.
+    growth.put((-10, -10), growth_spot(0), tree(-400));
+    growth.put((-10, 10), growth_spot(0), tree(-20));
+    growth.put((10, -10), growth_spot(0), tree(-400));
+    growth.put((11, -9), growth_spot(1), None);
+    growth.put((10, 10), growth_spot(0), tree(-300));
+    growth.put((11, 11), growth_spot(0), tree(-400));
+    growth.step(1);
+    let broad = broad(&growth);
+    assert!(
+        broad.contains(&(-10, -10)) && broad.contains(&(11, 11)),
+        "{broad:?}"
+    );
+    for at in [(-10, 10), (10, -10), (10, 10)] {
+        assert!(!broad.contains(&at), "{at:?}");
+    }
+    // Nothing else grows in the wood, and each of these columns belongs to one tree.
+    for _ in 0..6 {
+        growth.step(PACE);
+        for (x, y) in growth.columns() {
+            assert!(growth.trunk(x, y).is_none() || growth.get(x, y).is_none());
+        }
+    }
+    let oak = Plant::named("Oak").map(Plant::species);
+    assert!(oak.is_some_and(|oak| !oak.broad(500.0)));
+}
+
+const fn growth_spot(level: i16) -> Spot {
+    Spot::Soil {
+        site: 0,
+        trail: false,
+        level,
+    }
+}
+
+#[test]
+fn broad_trunks_block_the_way_and_leave_with_their_tree() {
+    let mut world = sample();
+    let level = |world: &World, x: i16, y: i16| {
+        let (cell, block) = world.top(x, y, TOP)?;
+        let free = matches!(block, Block::Floor(Terrain::Ground | Terrain::Plant(_)));
+        free.then_some(cell.2)
+    };
+    // Level ground without a way that is often walked.
+    let found = World::columns().find(|(x, y)| {
+        let own = level(&world, *x, *y);
+        let near = || (-2..=3_i16).flat_map(|v| (-2..=3_i16).map(move |u| (u, v)));
+        own.is_some()
+            && near().all(|(u, v)| level(&world, x.saturating_add(u), y.saturating_add(v)) == own)
+    });
+    let (x, y) = found.unwrap_or_default();
+    let foot = Cell(x, y, level(&world, x, y).unwrap_or(0));
+    let parts = BESIDE.map(|way| foot.offset(way, 0));
+    for (u, v) in (-2..=3_i16).flat_map(|v| (-2..=3_i16).map(move |u| (u, v))) {
+        world.sow((x.saturating_add(u), y.saturating_add(v)), None, 0);
+    }
+    let old = Plant::named("Baobab").map(|plant| Life { plant, born: -900 });
+    world.sow((x, y), old, 0);
+    assert!(!world.broad(foot) && parts.iter().all(|cell| world.open(*cell)));
+    let mut growth = world.plants(LOW, HIGH.saturating_sub(LOW).saturating_add(1));
+    growth.step(1);
+    world.plant(&growth);
+    // A tree of a far country may not last, but this one is there in its first year.
+    assert!(world.broad(foot));
+    for cell in parts {
+        assert!(!world.open(cell) && world.foot(cell) == foot);
+        assert!(
+            crate::canopy::part_at(&world, cell).is_some_and(|(_, _, wood)| wood == Wood::Trunk)
+        );
+    }
+    world.sow((x, y), None, 0);
+    assert!(parts.iter().all(|cell| world.open(*cell)));
+}
+
+#[test]
+fn every_piece_of_a_trunk_has_its_tree() {
+    for (_, world) in pairs() {
+        for (x, y) in World::columns() {
+            let Some(column) = world.column(x, y) else {
+                continue;
+            };
+            let cell = Cell(x, y, column.ground);
+            let foot = world.foot(cell);
+            assert!(
+                foot == cell || world.block(foot).is_none() || world.broad(foot),
+                "{cell:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn low_plants_stay_small_without_light() {
+    let low = |name: &str, light: f32| {
+        Plant::named(name).map_or(0.0, |plant| stunted(plant.species(), light))
+    };
+    assert!(low("Feather grass", 0.2) < 0.6 && low("Feather grass", 1.0) >= 1.0);
+    assert!(low("Wood fern", 0.2) > low("Feather grass", 0.2));
+}
+
 /// Every kind of tree at some heights, with its cells.
 fn timbers() -> impl Iterator<Item = (Plant, f32, timber::Tree)> {
     Plant::all().filter(|p| p.tree()).flat_map(|plant| {
@@ -2751,8 +2892,16 @@ fn timbers() -> impl Iterator<Item = (Plant, f32, timber::Tree)> {
 
 #[test]
 fn trees_fill_several_levels_and_hold_together() {
-    for (plant, height, tree) in timbers() {
+    let both = timbers().flat_map(|(plant, height, tree)| {
+        let wide = timber::widened(&tree);
+        [(plant, height, tree, 0_i16), (plant, height, wide, 1)]
+    });
+    for (plant, height, tree, side) in both {
         let name = plant.name();
+        let trunk = tree
+            .iter()
+            .filter(|((z, _, _), bit)| *z == 0 && bit.wood == Wood::Trunk);
+        assert_eq!(trunk.count(), if side == 0 { 1 } else { 4 }, "{name}");
         let levels = tree.keys().map(|(z, _, _)| *z).max().unwrap_or(0);
         let top = f32::from(levels.saturating_add(1)) * 2.0;
         assert!((top - height).abs() <= 1.01, "{name}: {top} {height}");
@@ -2760,7 +2909,8 @@ fn trees_fill_several_levels_and_hold_together() {
             assert!(x.abs() <= SPREAD && y.abs() <= SPREAD && *z >= -DEPTH);
             assert_eq!(*z < 0, bit.wood == Wood::Root, "{name}");
             // Only the trunk stands on the ground: the player walks under the branches.
-            assert!(*z != 0 || (*x, *y) == (0, 0), "{name}, {height} m: {x} {y}");
+            let foot = (0..=side).contains(x) && (0..=side).contains(y);
+            assert!(*z != 0 || foot, "{name}, {height} m: {x} {y}");
             match bit.wood {
                 Wood::Trunk if *z > 0 => {
                     let below = tree.get(&(z.saturating_sub(1), *y, *x));

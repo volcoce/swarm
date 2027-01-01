@@ -9,8 +9,9 @@
 use crate::{
     mapgen::{Anchor, column},
     plants::{Layer, Plant, Species},
+    world::Direction,
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Years that the plants live through in a year of the game. Nobody would see a tree grow otherwise.
 pub const PACE: i16 = 5;
@@ -21,7 +22,7 @@ const SQUARE_AREA: f32 = 64.0;
 const WILD: i16 = 40;
 /// The furthest that seeds fall and that crowns reach, in columns.
 const FAR: i16 = 6;
-const CROWN: i16 = 4;
+pub const CROWN: i16 = 4;
 /// The furthest that roots reach, in columns. They go a little beyond the crown.
 const ROOT: i16 = 5;
 /// Height in meters from which a tree blocks the way.
@@ -33,6 +34,9 @@ const BIRTHS: [f32; 3] = [0.03, 0.03, 0.25];
 const STAND: i16 = 12;
 /// Close columns that may send a seed.
 const DRAWS: u8 = 8;
+
+/// The other columns of a trunk that fills two columns by two, from its foot.
+pub const BESIDE: [Direction; 3] = [(1, 0), (0, 1), (1, 1)];
 
 /// A plant and the year when it came up. The game starts in year 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,8 +134,9 @@ impl Site {
 pub enum Spot {
     /// Water or bare rock.
     Barred,
-    /// Ground of a kind, by its number in the list. A way that is often walked stays free of trees.
-    Soil { site: u32, trail: bool },
+    /// Ground of a kind, by its number in the list, and its level. A way that is often walked stays
+    /// free of trees.
+    Soil { site: u32, trail: bool, level: i16 },
 }
 
 /// The plants of a square piece of ground.
@@ -144,6 +149,8 @@ pub struct Growth {
     now: i16,
     spots: Vec<Spot>,
     lives: Vec<Option<Life>>,
+    /// The columns that a broad trunk fills besides its foot, and the way to that foot.
+    trunks: BTreeMap<(i16, i16), (Plant, Direction)>,
     sites: Vec<Arc<Vec<Site>>>,
     /// Number of the first kind of place in each of these lists.
     firsts: Vec<u32>,
@@ -227,12 +234,24 @@ impl Luck {
 }
 
 /// Light that is left under crowns.
-fn light(dim: f32) -> f32 {
+pub fn light(dim: f32) -> f32 {
     1.0 / dim.mul_add(2.0, 1.0)
 }
 
+/// The share of its usual height that a low plant reaches with some light. The leaves of bushes and
+/// trees need years instead, and those lose some of them.
+pub fn stunted(species: &Species, light: f32) -> f32 {
+    if species.layer() == Layer::Herb {
+        (light / species.light.max(0.01))
+            .clamp(0.0, 1.0)
+            .mul_add(0.7, 0.3)
+    } else {
+        1.0
+    }
+}
+
 /// How much light a crown takes at a distance from its trunk.
-fn taken(far: f32, crown: f32) -> f32 {
+pub fn taken(far: f32, crown: f32) -> f32 {
     let share = far / (crown + 0.7);
     share.mul_add(-share, 1.0).max(0.0) * 0.8
 }
@@ -263,6 +282,7 @@ impl Growth {
             now,
             spots: vec![Spot::Barred; area],
             lives: vec![None; area],
+            trunks: BTreeMap::new(),
             sites: Vec::new(),
             firsts: Vec::new(),
         }
@@ -320,6 +340,70 @@ impl Growth {
         if let Some(own) = self.lives.get_mut(place) {
             *own = life;
         }
+    }
+
+    /// The broad tree that fills a column besides its foot, and the way to that foot.
+    pub fn trunk(&self, x: i16, y: i16) -> Option<(Plant, Direction)> {
+        self.trunks.get(&(x, y)).copied()
+    }
+
+    /// Notes a column that a broad trunk already fills.
+    pub fn fill(&mut self, place: (i16, i16), plant: Plant, foot: Direction) {
+        self.trunks.insert(place, (plant, foot));
+    }
+
+    /// The tree of a column, if it is thick enough for four columns and finds them free and level.
+    fn stout(&self, x: i16, y: i16) -> Option<Life> {
+        let life = self.get(x, y)?;
+        let wide = life.plant.species().broad(life.age(f32::from(self.now)));
+        let level = |(dx, dy): Direction| {
+            let slot = self.slot(x.saturating_add(dx), y.saturating_add(dy))?;
+            match self.spots.get(slot) {
+                Some(Spot::Soil {
+                    trail: false,
+                    level,
+                    ..
+                }) => Some(*level),
+                _ => None,
+            }
+        };
+        let own = Some(level((0, 0))?).filter(|_| wide)?;
+        BESIDE
+            .iter()
+            .all(|way| level(*way) == Some(own))
+            .then_some(life)
+    }
+
+    /// Gives the broad trunks their columns. Whatever grew there makes way. Where two of them want
+    /// the same column, the older one has it.
+    fn widen(&mut self) {
+        let mut trunks = BTreeMap::new();
+        for (x, y) in self.columns() {
+            let Some(life) = self.stout(x, y) else {
+                continue;
+            };
+            let older = crate::mapgen::disk(0, 0, 2)
+                .filter(|(dx, dy, _)| dx.abs() <= 1 && dy.abs() <= 1 && (*dx, *dy) != (0, 0))
+                .any(|(dx, dy, _)| {
+                    self.stout(x.saturating_add(dx), y.saturating_add(dy))
+                        .is_some_and(|other| (other.born, dy, dx) < (life.born, 0, 0))
+                });
+            if older {
+                continue;
+            }
+            for (dx, dy) in BESIDE {
+                let place = (x.saturating_add(dx), y.saturating_add(dy));
+                let foot = (dx.saturating_neg(), dy.saturating_neg());
+                trunks.insert(place, (life.plant, foot));
+            }
+        }
+        for (x, y) in trunks.keys() {
+            let slot = self.slot(*x, *y);
+            if let Some(own) = slot.and_then(|slot| self.lives.get_mut(slot)) {
+                *own = None;
+            }
+        }
+        self.trunks = trunks;
     }
 
     fn site(&self, number: u32) -> Option<&Site> {
@@ -385,6 +469,7 @@ impl Growth {
                 *own = life;
             }
         }
+        self.widen();
     }
 
     fn shade(&self, now: f32, around: &[(i16, i16, f32)]) -> Shade {
@@ -487,7 +572,7 @@ impl Growth {
         let blows = self.blows(anchor, years);
         let mut next = self.lives.clone();
         for (slot, (x, y)) in self.columns().enumerate() {
-            let Some(Spot::Soil { site, trail }) = self.spots.get(slot).copied() else {
+            let Some(Spot::Soil { site, trail, .. }) = self.spots.get(slot).copied() else {
                 continue;
             };
             let Some(site) = self.site(site) else {
@@ -540,6 +625,7 @@ impl Growth {
             }
         }
         self.lives = next;
+        self.widen();
     }
 
     /// Whether a storm or a fire takes a plant that it strikes.
