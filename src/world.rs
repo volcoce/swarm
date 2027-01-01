@@ -3,6 +3,7 @@
 pub use crate::region::Region;
 use crate::{
     mapgen::{Place, Planet, Scene},
+    plants::Plant,
     region::Zone,
     sky::{Site, Sky},
 };
@@ -129,18 +130,9 @@ pub enum Terrain {
     Ground,
     /// The floor of a cave.
     Stone,
-    Oak,
-    Pine,
-    Palm,
-    Acacia,
-    Cactus,
-    /// Stands on its roots in salt water.
-    Mangrove,
-    /// A low bush, easy to step over.
-    Shrub,
+    /// Trees block the way, and lower plants can be stepped over.
+    Plant(Plant),
     Boulder,
-    Berries,
-    Reeds,
     Clay,
     Water,
     /// Shallow water that can be crossed on foot.
@@ -155,16 +147,8 @@ impl Terrain {
         match self {
             Self::Ground => "Open ground",
             Self::Stone => "Stone floor",
-            Self::Oak => "Oak",
-            Self::Pine => "Pine",
-            Self::Palm => "Palm",
-            Self::Acacia => "Acacia",
-            Self::Cactus => "Cactus",
-            Self::Mangrove => "Mangrove",
-            Self::Shrub => "Shrub",
+            Self::Plant(plant) => plant.name(),
             Self::Boulder => "Boulder",
-            Self::Berries => "Berry bush",
-            Self::Reeds => "Reeds",
             Self::Clay => "Clay",
             Self::Water => "Water",
             Self::Ford => "Ford",
@@ -174,15 +158,12 @@ impl Terrain {
         .to_owned()
     }
 
-    pub const fn open(self) -> bool {
+    pub fn open(self) -> bool {
         !self.tree() && !matches!(self, Self::Boulder | Self::Water)
     }
 
-    pub const fn tree(self) -> bool {
-        matches!(
-            self,
-            Self::Oak | Self::Pine | Self::Mangrove | Self::Palm | Self::Acacia | Self::Cactus
-        )
+    pub fn tree(self) -> bool {
+        matches!(self, Self::Plant(plant) if plant.tree())
     }
 }
 
@@ -218,7 +199,7 @@ impl Block {
         matches!(self, Self::Solid(_))
     }
 
-    pub const fn open(self) -> bool {
+    pub fn open(self) -> bool {
         match self {
             Self::Air | Self::Solid(_) => false,
             Self::Floor(terrain) => terrain.open(),
