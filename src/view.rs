@@ -4,6 +4,7 @@ use crate::{
     canopy::{Canopy, Frame, part_at},
     foliage::{self, stature},
     ground::{SNOW, ground_color, mix, pick, shallow_color, water_color},
+    growth::Humus,
     hud::{Hud, Sight},
     mapgen::{Stream, column, hash},
     overview::Overview,
@@ -741,6 +742,28 @@ fn size_of(plant: Plant, age: f32, light: f32) -> String {
     } else {
         format!(", {height:.0} m{stage}")
     }
+}
+
+/// What the rock and the plants have made of the soil of a cell.
+pub fn soil_of(world: &World, cell: Cell) -> String {
+    let cell = world.foot(cell);
+    let soil = matches!(world.block(cell), Some(Block::Floor(kind)) if kind.soil());
+    let Some(column) = world.column(cell.0, cell.1).filter(|_| soil) else {
+        return String::new();
+    };
+    let Humus { acidity, leaves } = column.humus;
+    let name = match acidity {
+        v if v < 5.5 => "acid",
+        v if v < 6.5 => "slightly acid",
+        v if v < 7.4 => "neutral",
+        _ => "limy",
+    };
+    let litter = match leaves {
+        v if v > 0.55 => ", thick litter",
+        v if v > 0.3 => ", thin litter",
+        _ => "",
+    };
+    format!("{name}, pH {acidity:.1}{litter}")
 }
 
 /// The words for the block under the mouse, on the present day.

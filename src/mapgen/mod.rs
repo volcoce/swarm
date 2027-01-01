@@ -154,6 +154,7 @@ fn raise_column(
             turn: relief.turn.get(x, y).flatten(),
             site: flora.site.get(x, y).unwrap_or(0),
             born: BEFORE,
+            humus: growth.humus(x, y),
         },
     );
     let (soil, ground) = soil(region);

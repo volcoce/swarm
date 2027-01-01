@@ -38,6 +38,27 @@ const DRAWS: u8 = 8;
 /// The other columns of a trunk that fills two columns by two, from its foot.
 pub const BESIDE: [Direction; 3] = [(1, 0), (0, 1), (1, 1)];
 
+/// What the plants have made of the soil of a column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Humus {
+    /// As a pH: 4 is sour, 7 is neutral and 8 is limy.
+    pub acidity: f32,
+    /// How thick the dead leaves lie, from 0 to 1.
+    pub leaves: f32,
+}
+
+impl Humus {
+    pub const BARE: Self = Self {
+        acidity: 6.0,
+        leaves: 0.0,
+    };
+}
+
+/// Years in which the soil goes most of the way to what its plants make of it, and in which a layer
+/// of dead leaves comes or goes.
+const TURN: f32 = 60.0;
+const ROT: f32 = 12.0;
+
 /// A plant and the year when it came up. The game starts in year 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Life {
@@ -66,6 +87,8 @@ pub struct Site {
     room: [f32; 3],
     /// How rich the soil is, 1 for a good one.
     rich: f32,
+    /// Its acidity without plants, and how hard it is to change.
+    earth: (f32, f32),
     /// Whether it burns in the dry season.
     burns: bool,
 }
@@ -82,7 +105,13 @@ const fn rank(layer: Layer) -> usize {
 
 impl Site {
     /// The plants of the three layers that suit a place, with their shares.
-    pub fn new(found: [Vec<(Plant, f32)>; 3], room: [f32; 3], rich: f32, burns: bool) -> Self {
+    pub fn new(
+        found: [Vec<(Plant, f32)>; 3],
+        room: [f32; 3],
+        rich: f32,
+        earth: (f32, f32),
+        burns: bool,
+    ) -> Self {
         let mut fit = vec![0; Plant::all().count()];
         for list in &found {
             let best = list.iter().map(|f| f.1).fold(0.0, f32::max).max(1e-6);
@@ -108,6 +137,7 @@ impl Site {
             seeds,
             room,
             rich,
+            earth,
             burns,
         }
     }
@@ -149,6 +179,7 @@ pub struct Growth {
     now: i16,
     spots: Vec<Spot>,
     lives: Vec<Option<Life>>,
+    humus: Vec<Humus>,
     /// The columns that a broad trunk fills besides its foot, and the way to that foot.
     trunks: BTreeMap<(i16, i16), (Plant, Direction)>,
     sites: Vec<Arc<Vec<Site>>>,
@@ -181,11 +212,18 @@ pub struct Needs {
     pub light: f32,
     pub water: f32,
     pub food: f32,
+    /// How well the acidity of the soil suits it.
+    pub soil: f32,
 }
 
 impl Needs {
     /// What a plant finds where others stand around.
-    fn of(species: &Species, site: &Site, light: f32, (drunk, eaten): (f32, f32)) -> Self {
+    fn of(
+        species: &Species,
+        (site, humus): (&Site, Humus),
+        light: f32,
+        (drunk, eaten): (f32, f32),
+    ) -> Self {
         let share = |left: f32, need: f32| (left / need.max(0.01)).clamp(0.0, 1.0);
         let (thirst, hunger) = (species.thirst(), species.hunger());
         // The water that carries the trees of a place. Low plants drink the rain before it sinks.
@@ -199,20 +237,32 @@ impl Needs {
         Self {
             light: share(light, species.light),
             water: share(water, thirst * 0.3),
-            food: share(site.rich.mul_add(2.0, -eaten), hunger * 0.5),
+            food: share(
+                (site.rich * given(humus.acidity)).mul_add(2.0, -eaten),
+                hunger * 0.5,
+            ),
+            soil: species.suits(humus.acidity),
         }
     }
 
-    /// The scarcer of what the roots find.
-    const fn soil(self) -> f32 {
-        self.water.min(self.food)
+    /// The scarcest of what the roots find.
+    const fn roots(self) -> f32 {
+        self.water.min(self.food).min(self.soil)
     }
 
     /// How fast a plant grows, from 0 to 1. Light that only keeps it alive does not make it tall.
     fn speed(self) -> f32 {
         let bright = self.light.mul_add(1.25, -0.25).max(0.0);
-        bright.min(self.soil())
+        bright.min(self.roots())
     }
+}
+
+/// The share of its food that a soil of some acidity gives to the roots. Lime binds some of it, and
+/// a sour soil more.
+fn given(acidity: f32) -> f32 {
+    let sour = (5.8 - acidity).max(0.0) * 0.25;
+    let limy = (acidity - 7.3).max(0.0) * 0.15;
+    (1.0 - sour - limy).max(0.5)
 }
 
 /// Random numbers that belong to a column in a year.
@@ -282,6 +332,7 @@ impl Growth {
             now,
             spots: vec![Spot::Barred; area],
             lives: vec![None; area],
+            humus: vec![Humus::BARE; area],
             trunks: BTreeMap::new(),
             sites: Vec::new(),
             firsts: Vec::new(),
@@ -345,6 +396,75 @@ impl Growth {
     /// The broad tree that fills a column besides its foot, and the way to that foot.
     pub fn trunk(&self, x: i16, y: i16) -> Option<(Plant, Direction)> {
         self.trunks.get(&(x, y)).copied()
+    }
+
+    pub fn humus(&self, x: i16, y: i16) -> Humus {
+        let slot = self.slot(x, y).and_then(|slot| self.humus.get(slot));
+        slot.copied().unwrap_or(Humus::BARE)
+    }
+
+    /// Tells what the soil of a column has become so far.
+    pub fn lay(&mut self, (x, y): (i16, i16), humus: Humus) {
+        let slot = self.slot(x, y);
+        if let Some(own) = slot.and_then(|slot| self.humus.get_mut(slot)) {
+            *own = humus;
+        }
+    }
+
+    /// Lets the plants change the soil where their leaves fall. Each kind pulls it toward an acidity
+    /// of its own, against the rock below.
+    fn rot(&mut self, now: f32, years: f32, crowns: &[(i16, i16, f32)]) {
+        // How much falls on each column, and what it brings, weighed by that.
+        let mut fallen = vec![(0.0_f32, 0.0, 0.0); self.lives.len()];
+        for ((x, y), life) in self.columns().zip(&self.lives) {
+            let Some(life) = life else {
+                continue;
+            };
+            let species = life.plant.species();
+            let (acidity, thick) = species.litter;
+            let height = life.height(now);
+            let crown = match species.layer() {
+                Layer::Tree => species.crown(height),
+                _ => 0.0,
+            };
+            let own = match species.layer() {
+                Layer::Tree => (height * 0.2).min(1.0),
+                Layer::Bush => 0.7,
+                Layer::Herb => 0.35,
+            };
+            let around = crowns.iter().filter(|c| c.2 < crown + 0.7 && crown > 0.0);
+            let around = around.map(|(dx, dy, far)| (*dx, *dy, taken(*far, crown)));
+            for (dx, dy, part) in std::iter::once((0, 0, own)).chain(around) {
+                let slot = self.slot(x.saturating_add(dx), y.saturating_add(dy));
+                if let Some(sum) = slot.and_then(|slot| fallen.get_mut(slot)) {
+                    sum.0 += part;
+                    sum.1 += part * acidity;
+                    sum.2 += part * thick;
+                }
+            }
+        }
+        let gone = |long: f32| 1.0 - (-years / long).exp();
+        for (slot, (all, acidity, thick)) in fallen.into_iter().enumerate() {
+            let Some(Spot::Soil { site, .. }) = self.spots.get(slot) else {
+                continue;
+            };
+            let Some((earth, hold)) = self.site(*site).map(|site| site.earth) else {
+                continue;
+            };
+            let Some(own) = self.humus.get_mut(slot) else {
+                continue;
+            };
+            // Crowns above each other do not count twice.
+            let most = all.max(1.0);
+            let end = earth.mul_add(hold, acidity / most) / (hold + all / most);
+            // Worms leave a sour soil, and the leaves stay.
+            let slow = (6.0 - own.acidity).mul_add(0.25, 1.0).clamp(0.6, 1.4);
+            let leaves = (thick / most * slow).min(1.0);
+            *own = Humus {
+                acidity: (end - own.acidity).mul_add(gone(TURN), own.acidity),
+                leaves: (leaves - own.leaves).mul_add(gone(ROT), own.leaves),
+            };
+        }
     }
 
     /// Notes a column that a broad trunk already fills.
@@ -470,6 +590,8 @@ impl Growth {
             }
         }
         self.widen();
+        // The same kinds of plants have stood there for a long time.
+        self.rot(f32::from(self.now), 300.0, &around(CROWN));
     }
 
     fn shade(&self, now: f32, around: &[(i16, i16, f32)]) -> Shade {
@@ -582,6 +704,7 @@ impl Growth {
             let life = self.lives.get(slot).copied().flatten();
             let dim = shade.dim.get(slot).copied().unwrap_or(0.0);
             let roots = shade.roots.get(slot).copied().unwrap_or_default();
+            let humus = self.humus.get(slot).copied().unwrap_or(Humus::BARE);
             let full = shade.squares.get(self.square(x, y));
             let full = full.copied().unwrap_or_default();
             let struck = blows.iter().any(|blow| {
@@ -595,7 +718,7 @@ impl Growth {
                 } else {
                     dim
                 };
-                let needs = Needs::of(species, site, light(dim), roots);
+                let needs = Needs::of(species, (site, humus), light(dim), roots);
                 let falls = struck && Self::falls(life, luck, site, now);
                 let closed = trail && species.tree();
                 if falls || closed || self.dies(life, luck, needs, (now, years)) {
@@ -614,6 +737,7 @@ impl Growth {
             });
             let place = Place {
                 site,
+                humus,
                 light: light(dim),
                 roots,
                 full,
@@ -624,6 +748,7 @@ impl Growth {
                 *own = sown.or(life);
             }
         }
+        self.rot(now, years, &crowns);
         self.lives = next;
         self.widen();
     }
@@ -648,7 +773,7 @@ impl Growth {
         }
         let tree = life.plant.tree();
         let dark = (1.0 - needs.light) * if tree { 0.08 } else { 0.2 };
-        let poor = (1.0 - needs.soil()) * 0.04;
+        let poor = (1.0 - needs.roots()) * 0.04;
         // Each year, a stand of short-lived plants has to start again from its seeds.
         let weak = if life.plant.species().years < STAND {
             0.05
@@ -717,13 +842,15 @@ impl Growth {
         // Where there is enough light, the plants that need more of it grow faster.
         let worth = |plant: Plant| {
             let species = plant.species();
-            let needs = Needs::of(species, place.site, place.light, place.roots);
+            let needs = Needs::of(species, (place.site, place.humus), place.light, place.roots);
+            // A seed dries out in a thick layer of dead leaves before it finds the soil.
+            let bed = place.humus.leaves.mul_add(-species.smothered(), 1.0);
             let lit = if needs.light >= 1.0 {
                 species.light + 0.15
             } else {
                 0.004
             };
-            place.site.fit(plant) * lit * 2.0 * needs.soil().mul_add(0.9, 0.1)
+            place.site.fit(plant) * lit * 2.0 * needs.roots().mul_add(0.9, 0.1) * bed
         };
         let mut found = [(None, 0.0_f32); 10];
         let mut slots = found.iter_mut();
@@ -779,6 +906,7 @@ impl Growth {
 /// What a column offers to the seeds that fall there.
 struct Place<'a> {
     site: &'a Site,
+    humus: Humus,
     light: f32,
     /// The water and the food that the roots of the others take.
     roots: (f32, f32),

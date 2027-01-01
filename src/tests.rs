@@ -9,7 +9,7 @@ use crate::{
         WIDE, Year, column, columns, length,
     },
     plans::{Key, Plan},
-    plants::{Habitat, Home, Layer, Look, Plant, Soil, homes, lands},
+    plants::{Habitat, Home, Layer, Look, Plant, homes, lands},
     player::Player,
     region::{Salt, Zone},
     sheets::{district_of, region_of, settle},
@@ -193,7 +193,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 2_830_352_846_113_096_930);
+    assert_eq!(print_of(&again), 5_230_799_005_078_325_625);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -1710,7 +1710,7 @@ fn suited(year: &Year, homes: &[Home], layer: Layer) -> Vec<(Plant, f32)> {
         year: *year,
         homes,
         lands: lands::ALL,
-        soil: Soil::Plain,
+        acidity: 6.0,
     };
     Plant::suited(&place, |p| p.species().layer() == layer)
 }
@@ -2247,7 +2247,7 @@ fn field(low: i16, wide: i16, found: [&[&str]; 3], room: [f32; 3]) -> Growth {
         plants.map(|plant| (plant, 1.0)).collect()
     });
     let mut growth = Growth::new(low, wide, anchor, 0);
-    let kind = Kind::new(found, room, 1.0, false);
+    let kind = Kind::new(found, room, 1.0, (6.3, 1.0), false);
     let site = growth.list(&Arc::new(vec![kind]));
     for at in growth.columns() {
         // One row in the middle is often walked.
@@ -2287,9 +2287,9 @@ fn bare_ground_turns_into_a_wood_step_by_step() {
     ];
     let mut growth = field(-64, 128, found, [1.2, 0.07, 0.4]);
     let mut seen = Vec::new();
-    for turn in 1..=120_u8 {
+    for turn in 1..=150_u8 {
         growth.step(PACE);
-        if [2, 16, 60, 120].contains(&turn) {
+        if [2, 16, 60, 150].contains(&turn) {
             let now = f32::from(growth.now());
             let tall = alive(&growth)
                 .filter(|(_, life)| life.plant.tree() && life.height(now) >= TRUNK)
@@ -2307,7 +2307,8 @@ fn bare_ground_turns_into_a_wood_step_by_step() {
     };
     // The herbs come first, then the trees.
     assert!(start.0 < young.0 && start.3 > 1_000, "{seen:?}");
-    // Birches grow fast in the light. Beeches stand their shade, and replace them.
+    // Birches grow fast in the light. Beeches stand their shade, and replace them over centuries, as
+    // the old leaves hold back some of their seeds too.
     assert!(young.1 > young.2.saturating_mul(10), "{seen:?}");
     assert!(grown.1 > old.1 && old.2 > old.1, "{seen:?}");
     // The wood never closes: there is light and water for so many trees only.
@@ -2451,7 +2452,7 @@ fn each_continent_has_its_own_plants() {
             year: year(13.0, 33.0, 12.0, 10.0),
             homes: homes(Region::SandDesert),
             lands,
-            soil: Soil::Plain,
+            acidity: 6.0,
         };
         Plant::suited(&place, |p| p.species().layer() == Layer::Tree)
             .into_iter()
@@ -2556,7 +2557,7 @@ fn the_plants_that_feed_people_grow_wild_where_they_come_from() {
                 year,
                 homes: homes(region),
                 lands,
-                soil: Soil::Plain,
+                acidity: 6.0,
             };
             Plant::suited(&place, |_| true)
                 .iter()
@@ -2695,7 +2696,7 @@ fn plants_that_feed_the_soil_help_their_neighbors() {
             plants.map(|plant| (plant, 1.0)).collect::<Vec<_>>()
         });
         let mut growth = Growth::new(-40, 80, anchor, 0);
-        let kind = Kind::new(found, [3.0, 0.0, 0.0], rich, false);
+        let kind = Kind::new(found, [3.0, 0.0, 0.0], rich, (6.3, 1.0), false);
         let site = growth.list(&Arc::new(vec![kind]));
         let spot = Spot::Soil {
             site,
@@ -2854,6 +2855,115 @@ fn low_plants_stay_small_without_light() {
     };
     assert!(low("Feather grass", 0.2) < 0.6 && low("Feather grass", 1.0) >= 1.0);
     assert!(low("Wood fern", 0.2) > low("Feather grass", 0.2));
+}
+
+/// Ground of one rock with a grown wood of one kind in its middle, after a century.
+fn old_wood(name: &str, earth: (f32, f32)) -> Growth {
+    let anchor = Anchor {
+        east: 0,
+        south: 0,
+        seed: 42,
+    };
+    let plant = Plant::named(name);
+    let found = plant.map(|plant| (plant, 1.0)).into_iter().collect();
+    let mut growth = Growth::new(-20, 40, anchor, 0);
+    let kind = Kind::new(
+        [found, Vec::new(), Vec::new()],
+        [1.5, 0.0, 0.0],
+        1.0,
+        earth,
+        false,
+    );
+    growth.list(&Arc::new(vec![kind]));
+    for (x, y) in growth.columns() {
+        let life = plant.map(|plant| Life { plant, born: -60 });
+        let wood = x.rem_euclid(4) == 0 && y.rem_euclid(4) == 0 && x < 0;
+        growth.put((x, y), growth_spot(0), life.filter(|_| wood));
+    }
+    for _ in 0..20 {
+        growth.step(PACE);
+    }
+    growth
+}
+
+/// The mean acidity and litter under a wood.
+fn under(growth: &Growth) -> (f32, f32) {
+    let inside = (-16..-4_i16).flat_map(|y| (-16..-4_i16).map(move |x| (x, y)));
+    let (acidity, leaves) = inside
+        .map(|(x, y)| growth.humus(x, y))
+        .fold((0.0, 0.0), |sum, h| (sum.0 + h.acidity, sum.1 + h.leaves));
+    (acidity / 144.0, leaves / 144.0)
+}
+
+#[test]
+fn each_tree_makes_a_soil_of_its_own() {
+    let loam = (6.0, 1.0);
+    let of = |name: &str, earth| under(&old_wood(name, earth));
+    let (spruce, beech, linden) = (
+        of("Norway spruce", loam),
+        of("Beech", loam),
+        of("Linden", loam),
+    );
+    // In old woods side by side, spruces leave the soil about 0.35 pH more acid than beeches.
+    let gap = beech.0 - spruce.0;
+    assert!((0.15..0.7).contains(&gap), "{spruce:?} {beech:?}");
+    assert!(linden.0 > beech.0 && linden.1 < beech.1 && beech.1 < spruce.1);
+    // Limestone holds against the needles, and granite gives way.
+    let lime = 7.5 - of("Norway spruce", (7.5, 3.0)).0;
+    let granite = 7.5 - of("Norway spruce", (7.5, 0.8)).0;
+    assert!(lime * 1.5 < granite, "{lime} {granite}");
+    // A wood can also make a very acid soil milder.
+    assert!(of("Linden", (4.2, 1.0)).0 > 4.4);
+}
+
+#[test]
+fn the_soil_recovers_once_the_trees_are_gone() {
+    let mut growth = old_wood("Norway spruce", (6.5, 1.0));
+    let before = under(&growth);
+    for at in growth.columns() {
+        growth.put(at, growth_spot(0), None);
+    }
+    let kind = Kind::new(Default::default(), [0.0; 3], 1.0, (6.5, 1.0), false);
+    let site = growth.list(&Arc::new(vec![kind]));
+    for at in growth.columns() {
+        let spot = Spot::Soil {
+            site,
+            trail: false,
+            level: 0,
+        };
+        growth.put(at, spot, None);
+    }
+    for _ in 0..8 {
+        growth.step(PACE);
+    }
+    // The needles rot within some decades, and the acidity takes longer to go.
+    let after = under(&growth);
+    assert!(after.1 < before.1 * 0.2, "{before:?} {after:?}");
+    assert!(
+        after.0 > before.0 + 0.1 && after.0 < 6.45,
+        "{before:?} {after:?}"
+    );
+}
+
+#[test]
+fn every_plant_has_a_soil_that_suits_it() {
+    for plant in Plant::all() {
+        let (species, name) = (plant.species(), plant.name());
+        let best = (30..=90_u8).map(|v| species.suits(f32::from(v) / 10.0));
+        assert!(best.fold(0.0, f32::max) >= 1.0, "{name}");
+        let (acidity, leaves) = species.litter;
+        assert!(
+            (3.5..=8.6).contains(&acidity) && (0.0..=1.0).contains(&leaves),
+            "{name}"
+        );
+        // None makes a soil where it cannot live itself.
+        assert!(species.suits(acidity) > 0.1, "{name}: {acidity}");
+    }
+    let suits = |name: &str, acidity: f32| {
+        Plant::named(name).map_or(0.0, |plant| plant.species().suits(acidity))
+    };
+    assert!(suits("Blueberry", 4.5) > 0.9 && suits("Blueberry", 7.5) < 0.2);
+    assert!(suits("Ash", 7.0) > 0.9 && suits("Ash", 4.2) < 0.2);
 }
 
 /// Every kind of tree at some heights, with its cells.
