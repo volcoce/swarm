@@ -184,9 +184,11 @@ fn lit(color: u32, block: Block) -> u32 {
 }
 
 /// Whether the side of a ramp that rises to the east or to the west shows above the next block to the
-/// south. A ramp that rises away from it, or toward its other end, leaves a part of it in sight.
-pub const fn flank_shows(side: i16, south: Option<Block>) -> bool {
+/// south. A ramp that rises away from it, or toward its other end, leaves a part of it in sight. So
+/// does any ground that is transparent because it hides the player.
+pub const fn flank_shows(side: i16, south: Option<Block>, bared: bool) -> bool {
     match south {
+        _ if bared => true,
         Some(Block::Solid(_) | Block::Ramp((0, -1))) => false,
         Some(Block::Ramp((way, _))) => way != side,
         _ => true,
@@ -307,7 +309,9 @@ impl Canvas {
                 f32::from(cell.1) - 0.5,
                 f32::from(cell.2),
             );
-            canopy.floor(world, spot, (corner, self.scale), (self.alpha, kind.soil()));
+            // Dead leaves and ash lie around the boulders too.
+            let soil = kind.soil() || kind == Terrain::Boulder;
+            canopy.floor(world, spot, (corner, self.scale), (self.alpha, soil));
         } else if matches!(block, Block::Ramp(_)) && world.outdoors(cell) {
             let part = (self.alpha, !sunken(world, cell));
             canopy.slope(world, spot, self.outline(cell, block), part);
@@ -362,7 +366,7 @@ impl Canvas {
             }
         }
         if let Block::Ramp((side, 0)) = block {
-            if flank_shows(side, world.block(cell.offset((0, 1), 0))) {
+            if flank_shows(side, world.block(cell.offset((0, 1), 0)), self.bared) {
                 let base = f32::from(cell.2);
                 let edge = f32::from(side).mul_add(0.5, x);
                 draw_triangle(
