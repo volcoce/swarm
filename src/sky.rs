@@ -7,6 +7,8 @@ use crate::{
     mapgen::{
         AREA, Climate, Dry, LAPSE, LEVEL, Planet, Year, chance, column, cooled, gale, length,
     },
+    tide::{Ledger, Tide},
+    world::Turn,
 };
 use std::f32::consts::TAU;
 
@@ -57,6 +59,12 @@ const FIRM: f32 = 8.0;
 const DEEP: f32 = 25.0;
 /// Rain of a month at which half of the days are wet.
 const WET: f32 = 140.0;
+/// Millimeters of water that the top of the ground holds against its own weight, and the most that it
+/// takes before the rest runs off.
+const HOLD: f32 = 30.0;
+const FULL: f32 = 50.0;
+/// Years over which the usual water of the ground is measured.
+const LONG: f32 = 10.0;
 /// Degrees that the day adds and the night takes, and how far a spell of weather goes.
 const DAILY: f32 = 4.0;
 const SPELL: f32 = 5.0;
@@ -125,6 +133,12 @@ struct Brew {
 
 /// Cubic meters of water in a second from which a river is a great one.
 const GREAT: f32 = 300.0;
+
+/// Whether a river has the floods of a great one.
+pub const fn great_one(flow: f32) -> bool {
+    flow >= GREAT
+}
+
 /// Hours of the afternoon in which thunder is heard.
 const THUNDER: std::ops::Range<u32> = 14..20;
 
@@ -135,6 +149,8 @@ pub struct Band {
     pub snow: f32,
     /// Centimeters of ice on fresh water.
     pub ice: f32,
+    /// Millimeters of water in the top of the ground.
+    damp: f32,
     /// Mean temperature of the last days.
     pub mild: f32,
     /// How green the grass is, from 0 to 1.
@@ -238,6 +254,14 @@ pub struct Sky {
     pack: f32,
     /// What feeds the streams of the place, and its great river.
     basins: [Basin; 2],
+    /// What the floods of these rivers leave on their banks.
+    tides: [Tide; 2],
+    /// The water in the ground while the plants grow: its sum over the hours of this year, and the
+    /// mean of the years so far.
+    store: (f32, f32),
+    mean: (f32, f32),
+    /// Each year of the game that is over.
+    past: Vec<Ledger>,
 }
 
 impl Sky {
@@ -252,17 +276,7 @@ impl Sky {
     /// The first day of the spring of a place, counted from the first of January. Where there is no
     /// spring, the year starts again with the rains, or with the warm season.
     fn spring(site: Site) -> u32 {
-        let mut sky = Self {
-            site,
-            base: 0,
-            hours: 0,
-            first: 0,
-            part: 0.0,
-            speed: 0,
-            bands: Vec::new(),
-            pack: 0.0,
-            basins: [Basin::default(); 2],
-        };
+        let mut sky = Self::idle(site);
         let mut starts = |day: u32| {
             sky.hours = DAYS
                 .saturating_mul(12)
@@ -285,23 +299,68 @@ impl Sky {
         let start = YEAR
             .saturating_add(HOURS.saturating_mul(day))
             .saturating_add(9);
+        let first = start.saturating_sub(YEAR);
         let mut sky = Self {
-            site,
-            base: 0,
-            hours: start.saturating_sub(YEAR),
-            first: start.saturating_sub(YEAR),
-            part: 0.0,
-            speed: 0,
+            hours: first,
+            first,
             bands: vec![Band::default(); BANDS],
-            pack: 0.0,
-            basins: [Basin::default(); 2],
+            ..Self::idle(site)
         };
+        sky.fill(start);
+        sky.past.clear();
         while sky.hours < start {
             sky.pass();
         }
         // The first year was only for the snow and the ice.
         sky.hours = sky.hours.saturating_sub(YEAR);
+        sky.past.clear();
         sky
+    }
+
+    /// Runs the rivers through a year, and goes back to its start. They start out empty.
+    fn fill(&mut self, end: u32) {
+        while self.hours < end {
+            self.hours = self.hours.saturating_add(1);
+            self.run(self.shower());
+        }
+        self.hours = end.saturating_sub(YEAR);
+    }
+
+    /// The floods and the droughts that are usual in a place, some levels above the sea.
+    pub fn usual(site: Site, base: i16) -> Ledger {
+        let mut sky = Self {
+            base,
+            bands: Vec::new(),
+            ..Self::idle(site)
+        };
+        let start = YEAR
+            .saturating_add(HOURS.saturating_mul(Self::spring(site)))
+            .saturating_add(9);
+        for _ in 0..2 {
+            sky.hours = start.saturating_sub(YEAR);
+            sky.first = sky.hours;
+            sky.fill(start);
+        }
+        sky.past.pop().unwrap_or_default()
+    }
+
+    /// A sky without any past.
+    fn idle(site: Site) -> Self {
+        Self {
+            site,
+            base: 0,
+            hours: 0,
+            first: 0,
+            part: 0.0,
+            speed: 0,
+            bands: Vec::new(),
+            pack: 0.0,
+            basins: [Basin::default(); 2],
+            tides: [Tide::default(); 2],
+            store: (0.0, 0.0),
+            mean: (0.0, 0.0),
+            past: Vec::new(),
+        }
     }
 
     /// Follows the player to another climate. The snow and the leaves stay, and then change with
@@ -340,6 +399,11 @@ impl Sky {
         self.site.south
     }
 
+    /// Hours since the first day.
+    pub const fn hour(&self) -> u32 {
+        self.hours
+    }
+
     /// Days since the first one.
     pub const fn day(&self) -> u32 {
         self.hours.div_euclid(HOURS)
@@ -347,7 +411,9 @@ impl Sky {
 
     /// Years since the start of the game.
     pub fn years(&self) -> f32 {
-        real(self.hours.saturating_sub(self.first)) / real(YEAR)
+        let hours = self.hours.saturating_sub(self.first);
+        // Apart, or the hours of a long game would no longer be exact.
+        real(hours.div_euclid(YEAR)) + real(hours.rem_euclid(YEAR)) / real(YEAR)
     }
 
     /// The part of the year that has passed, from 0 to 1.
@@ -368,7 +434,12 @@ impl Sky {
 
     /// A number from 0 to 1 that stays the same for some hours.
     fn luck(&self, hours: u32, purpose: u8) -> f32 {
-        let turn = self.hours.div_euclid(hours.max(1));
+        self.chance_at(self.hours, hours, purpose)
+    }
+
+    /// The same at another time.
+    fn chance_at(&self, now: u32, hours: u32, purpose: u8) -> f32 {
+        let turn = now.div_euclid(hours.max(1));
         let whole = |n: u32| i16::try_from(n.rem_euclid(30_000)).unwrap_or(0);
         chance(
             whole(turn),
@@ -385,14 +456,7 @@ impl Sky {
         let long = HOURS.saturating_mul(2);
         let next = self.hours.saturating_add(long);
         let share = real(self.hours.rem_euclid(long)) / real(long);
-        let spell = |hours: u32| {
-            Self {
-                hours,
-                bands: Vec::new(),
-                ..*self
-            }
-            .luck(long, 70)
-        };
+        let spell = |hours: u32| self.chance_at(hours, long, 70);
         let (now, then) = (spell(self.hours), spell(next));
         let spell = (then - now).mul_add(share, now).mul_add(2.0, -1.0) * SPELL;
         let lapse = f32::from(level) * AREA / LEVEL * LAPSE;
@@ -568,6 +632,12 @@ impl Sky {
         self.bands = bands;
         // Salt water freezes later, and the deep gives its heat back for a long time.
         self.pack = freeze(self.pack, self.mean(0) + 6.0, days);
+        self.run(water);
+    }
+
+    /// One hour of the rivers.
+    fn run(&mut self, water: f32) {
+        let days = STRETCH / real(HOURS);
         // The streams answer to the weather of the place, and a great river to that of a whole
         // country, where rain falls somewhere every day.
         let own = self.mean(self.base.saturating_add(BAND));
@@ -585,13 +655,48 @@ impl Sky {
         // A month of rain falls in the days of a short month.
         near.pass(own, water, days);
         great.pass(wave.mul_add(season, warmth), far * days / 30.4, days);
+        let stages = [near.stage(), great.stage()];
+        for (tide, stage) in self.tides.iter_mut().zip(stages) {
+            tide.pass(stage, own, days);
+        }
+        if own > 5.0 {
+            self.store.0 += near.store();
+            self.store.1 += 1.0;
+        }
+        let since = self.hours.saturating_sub(self.first);
+        if since > 0 && since.rem_euclid(YEAR) == 0 {
+            self.close();
+        }
+    }
+
+    /// Writes down the year that has passed.
+    fn close(&mut self) {
+        let (sum, hours) = std::mem::take(&mut self.store);
+        let own = sum / hours.max(1.0);
+        let (mean, years) = self.mean;
+        let years = (years + 1.0).min(LONG);
+        let mean = (own - mean).mul_add(1.0 / years, mean);
+        self.mean = (mean, years);
+        let water = if mean > 0.0 { own / mean } else { 1.0 };
+        self.past.push(Ledger::of(&mut self.tides, water));
+    }
+
+    /// What the plants remember of a year of the game, once it is over.
+    pub fn ledger(&self, year: i16) -> Option<&Ledger> {
+        self.past.get(usize::try_from(year).ok()?)
+    }
+
+    /// How much water of its last flood a bank still holds, from 0 to 1.
+    pub fn silt(&self, turn: Turn) -> f32 {
+        let [near, great] = &self.tides;
+        if turn.great() { great } else { near }.wet(turn.stage)
     }
 
     /// How high the water of a river stands: 0 as usual, and each step twice or half as much water.
     /// Great rivers have their own floods.
     pub fn stage(&self, flow: f32) -> f32 {
         let [near, great] = &self.basins;
-        if flow < GREAT { near } else { great }.stage()
+        if great_one(flow) { great } else { near }.stage()
     }
 
     /// The state of the ground at a level.
@@ -731,7 +836,16 @@ impl Band {
         if warmth < 1.0 {
             self.snow += water;
         }
-        self.snow = (warmth.max(0.0) * 4.0).mul_add(-days, self.snow).max(0.0);
+        let melt = (warmth.max(0.0) * 4.0 * days).min(self.snow);
+        self.snow -= melt;
+        // What the ground cannot hold sinks within a day or so. The sun and the roots take the rest.
+        let rain = if warmth < 1.0 { 0.0 } else { water };
+        let damp = self.damp + rain + melt;
+        // Deeper down the ground is still frozen when the snow melts, and nothing sinks through.
+        let way = (self.mild / 6.0).clamp(0.15, 1.0);
+        let sinks = (damp - HOLD).max(0.0) * (days * 0.7 * way).min(1.0);
+        let thirst = warmth.max(0.0).mul_add(0.16, 0.1) * (damp / HOLD).min(1.0) * days;
+        self.damp = (damp - sinks - thirst).clamp(0.0, FULL);
         self.ice = freeze(self.ice, warmth, days);
         let follow =
             |from: f32, to: f32, time: f32| (to - from).mul_add((days / time).min(1.0), from);
@@ -771,6 +885,11 @@ impl Band {
         ((7.0 - self.mild) / 8.0).clamp(0.0, 1.0)
     }
 
+    /// How soft the rain and the melting snow have made the ground, from 0 to 1.
+    pub fn mud(&self) -> f32 {
+        ((self.damp - HOLD) / (FULL - HOLD) * 1.6).clamp(0.0, 1.0)
+    }
+
     /// Whether the low plants have dried out.
     pub fn withered(&self) -> bool {
         self.green < self.peak * 0.45
@@ -794,7 +913,8 @@ fn freeze(ice: f32, warmth: f32, days: f32) -> f32 {
 }
 
 fn real(n: u32) -> f32 {
-    u16::try_from(n).map_or(f32::MAX, f32::from)
+    let part = |n: u32| u16::try_from(n).map_or(0.0, f32::from);
+    part(n >> 16).mul_add(65_536.0, part(n & 0xffff))
 }
 
 /// The name of the wind, from where it blows, and how strong it is.

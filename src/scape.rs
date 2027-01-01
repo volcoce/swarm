@@ -234,6 +234,10 @@ impl<'a> Scape<'a> {
         self.world.flooded(self.facing.cell_back(cell))
     }
 
+    pub fn mud(&self, cell: Cell) -> f32 {
+        self.world.mud(self.facing.cell_back(cell))
+    }
+
     pub fn frozen(&self, cell: Cell) -> bool {
         self.world.frozen(self.facing.cell_back(cell))
     }

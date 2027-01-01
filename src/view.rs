@@ -811,6 +811,19 @@ pub fn soil_of(world: &World, cell: Cell) -> String {
     format!("{name}, pH {acidity:.1}{litter}")
 }
 
+/// What slows the player down on a cell.
+fn underfoot(world: &Scape, cell: Cell) -> &'static str {
+    let snow = world.sky.band(cell.2).snow;
+    if snow > 10.0 && world.outdoors(cell) {
+        return if snow > 50.0 { ", deep snow" } else { ", snow" };
+    }
+    match world.mud(cell) {
+        mud if mud > 0.6 => ", deep mud",
+        mud if mud > 0.25 => ", muddy",
+        _ => "",
+    }
+}
+
 /// The words for the block under the mouse, on the present day.
 fn describe(world: &Scape, cell: Cell, block: Block, light: f32) -> String {
     let foot = world.foot(cell);
@@ -849,7 +862,7 @@ fn describe(world: &Scape, cell: Cell, block: Block, light: f32) -> String {
     } else {
         ", in flood water"
     };
-    format!("{name}{state}{flood}")
+    format!("{name}{state}{flood}{}", underfoot(world, cell))
 }
 
 /// What the season does to a tile.
@@ -1213,7 +1226,10 @@ pub fn surface_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 
             mix(color, 0x8a_86_5c, ((high - 0.5) * 0.4).clamp(0.0, 0.5))
         }
         Block::Ramp(_) | Block::Floor(_) if white() => pick([SNOW, 0xe6_ed_f3, 0xf5_f8_fa], shade),
-        _ => bare_color(world, cell, block, shade),
+        _ => {
+            let color = bare_color(world, cell, block, shade);
+            mix(color, 0x5c_49_30, world.mud(cell) * 0.5)
+        }
     }
 }
 

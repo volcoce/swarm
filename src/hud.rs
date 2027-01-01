@@ -26,6 +26,8 @@ const ENTER: f32 = 1.5;
 const BANNER: f32 = 4.0;
 /// Seconds that the way to the controls shows when a game starts.
 const WELCOME: f32 = 12.0;
+/// Seconds that the reason of a stop shows.
+pub const TOLD: f32 = 4.0;
 /// Half the width of the compass.
 const ROSE: f32 = 33.0;
 const DIM: Color = Color::from_hex(0x9d_b4_b2);
@@ -56,6 +58,8 @@ pub struct Hud {
     pub busy: &'static str,
     /// Seconds since a way was found to be blocked.
     pub blocked: f32,
+    /// Why the player has stopped, and for how many more seconds it shows.
+    pub notice: Option<(&'static str, f32)>,
     /// The biome that was shown last, the one where the player is, and for how long.
     known: Option<Region>,
     here: Option<Region>,
@@ -86,6 +90,10 @@ impl Hud {
     pub fn tick(&mut self, world: &World, player: &Player, mouse: (f32, f32), dt: f32) {
         self.clock += dt;
         self.blocked = (self.blocked - dt).max(0.0);
+        self.notice = self
+            .notice
+            .map(|(why, left)| (why, left - dt))
+            .filter(|(_, left)| *left > 0.0);
         self.banner = (self.banner - dt).max(0.0);
         self.still += dt;
         if mouse != self.mouse {
@@ -121,6 +129,9 @@ impl Hud {
             let d = dpi();
             draw_rectangle(x * d, 52.0 * d, size * d, 30.0 * d, back);
             label(name, x + 11.0, 72.0, Color { a: fade, ..GOLD });
+        }
+        if let Some((why, _)) = self.notice {
+            plate(why, (wide - letters(why)) * 0.5, high - 84.0, GOLD);
         }
         let pointed = (REST..STAY).contains(&self.still) && !sight.words.is_empty();
         let text = if self.blocked > 0.0 {
@@ -158,15 +169,7 @@ impl Hud {
         );
         let under = sight.cell.and_then(|Cell(x, y, _)| world.column(x, y));
         let rows = [
-            (
-                "Frames",
-                format!(
-                    "{} FPS, {:.0} ms, zoom {:.0} %",
-                    get_fps(),
-                    get_frame_time() * 1_000.0,
-                    sight.zoom * 100.0
-                ),
-            ),
+            ("Frames", frames(sight.zoom)),
             ("Making", self.busy.to_owned()),
             ("Seed", world.anchor.seed.to_string()),
             ("Start", place),
@@ -207,6 +210,12 @@ impl Hud {
                 sight
                     .cell
                     .map_or_else(String::new, |cell| soil_of(world, cell)),
+            ),
+            (
+                "Step",
+                sight
+                    .cell
+                    .map_or_else(String::new, |cell| pace(world, cell)),
             ),
             (
                 "Biome",
@@ -270,6 +279,18 @@ fn compass(facing: Facing) {
         Color::from_hex(0xf4_81_62),
     );
     draw_triangle(at(-14.0, 0.0), at(0.0, 4.5), at(0.0, -4.5), WHITE);
+}
+
+/// How fast the images follow each other, and how close the view is.
+fn frames(zoom: f32) -> String {
+    let (count, time) = (get_fps(), get_frame_time() * 1_000.0);
+    format!("{count} FPS, {time:.0} ms, zoom {:.0} %", zoom * 100.0)
+}
+
+/// How much longer a step onto a cell takes, and how soft the ground is.
+fn pace(world: &World, cell: Cell) -> String {
+    let (toll, mud) = (world.toll(cell), world.mud(cell) * 100.0);
+    format!("x{toll:.1} the time, mud {mud:.0} %")
 }
 
 /// The season, the temperature and what falls from the sky, in a few words.
