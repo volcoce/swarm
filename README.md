@@ -125,7 +125,7 @@ Below the equator the seasons are the other way around. The length of the year a
 
 Each plot has 400 levels of 2 m: 64 below its lowest ground and 335 above it. This holds the steepest square kilometers of the Himalayas, which climb by 600 m. Level 0 is close to the lowest ground of the first plot, and the world moves up and down with the player, so that a walk can lead from a beach to a summit. `DEEP` and `PEAK` in `src/world.rs` set these limits. A plot takes about 2.5 s of one processor core to make.
 
-Every cell of every level holds air, solid rock, a floor or a ramp, so a cave can lie under walkable ground. Ramps are the only way to change level. Their arrows point uphill.
+Every cell of every level holds air, solid rock, a floor or a ramp, so a cave can lie under walkable ground. Ramps are the only way to change level. They have the color of the ground, grass or earth, and only their light tells them apart: bright where they face north or west, dark where they face south or east.
 
 The map is seen from above at a slight tilt. Outdoors the whole landscape shows, hills included, and high ground turns transparent where it hides the player. Under a roof the ground is cut at the player's level, so that the cave is visible.
 
@@ -159,7 +159,7 @@ Only the season, the temperature and the weather stay on the screen. The name of
 
 | Input | Action |
 | --- | --- |
-| Arrow keys | Tap for one step or hold to walk. Combine horizontal and vertical keys for diagonals. Walk toward a ramp's arrows to climb. |
+| Arrow keys | Tap for one step or hold to walk. Combine horizontal and vertical keys for diagonals. Walk up a ramp to climb. |
 | Left click | Walk to a tile along a shortest accessible path, on any level. An arrow takes over after the current step. |
 | R / F, or Page Up / Page Down | Cut the view one level up / down. Walking or Space returns to the player's view. |
 | Right drag | Pan |

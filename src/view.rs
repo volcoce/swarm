@@ -13,8 +13,7 @@ use crate::{
     sky::{Fall, Storm},
     timber,
     world::{
-        BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Province, Region, Rock, TOP,
-        Terrain, World,
+        BOTTOM, Block, Cell, Grade, HIGH, LOW, Ore, Province, Region, Rock, TOP, Terrain, World,
     },
 };
 use macroquad::prelude::{
@@ -159,6 +158,17 @@ pub fn cell_at(
     })
 }
 
+/// The color of a slope in the light, which comes from the north-west.
+fn lit(color: u32, block: Block) -> u32 {
+    match block {
+        Block::Ramp((0, 1)) => mix(color, 0xff_ff_ff, 0.2),
+        Block::Ramp((1, _)) => mix(color, 0xff_ff_ff, 0.13),
+        Block::Ramp((0, _)) => mix(color, 0x10_18_20, 0.16),
+        Block::Ramp(_) => mix(color, 0x10_18_20, 0.22),
+        _ => color,
+    }
+}
+
 /// Height at which the south face of a column meets the next one.
 fn foot(world: &World, cell: Cell, level: i16) -> i16 {
     let own = world.block(cell).map_or(0, |block| roof(cell, block));
@@ -228,7 +238,7 @@ impl Canvas {
 
     fn ground(&self, world: &World, cell: Cell, block: Block) {
         let [shade, ..] = world.luck(cell.0, cell.1);
-        let color = surface_color(world, cell, block, shade);
+        let color = lit(surface_color(world, cell, block, shade), block);
         let color = self.tone(color, cell.2);
         // Seams between see-through tiles would show, so only solid ones overlap.
         let overlap = if self.alpha < 1.0 { 0.0 } else { 0.35 };
@@ -258,9 +268,7 @@ impl Canvas {
             draw_line(nw.x, nw.y, ne.x, ne.y, dpi(), line);
             draw_line(nw.x, nw.y, sw.x, sw.y, dpi(), line);
         }
-        if let Block::Ramp(way) = block {
-            self.chevrons(cell, way);
-        } else {
+        if !matches!(block, Block::Ramp(_)) {
             self.ledges(world, cell, block, [nw, ne, se, sw]);
         }
     }
@@ -289,7 +297,7 @@ impl Canvas {
                 Some(Block::Ramp(_)) if !world.outdoors(Cell(cell.0, cell.1, z)) => {
                     (true, 0x5d_5a_5b)
                 }
-                Some(Block::Ramp(_)) => (true, 0x8d_78_5c),
+                Some(Block::Ramp(_)) => (true, face_color(Rock::Earth)),
                 _ => (false, 0x14_18_1c),
             };
             let at = self.point(x - 0.5, y, f32::from(z) + 1.0);
@@ -321,7 +329,7 @@ impl Canvas {
                     self.point(x - 0.5, y, base),
                     self.point(x + 0.5, y, base),
                     self.point(edge, y, base + 1.0),
-                    self.tone(0x8d_78_5c, cell.2),
+                    self.tone(face_color(Rock::Earth), cell.2),
                 );
             }
         }
@@ -347,34 +355,6 @@ impl Canvas {
             } else if way == (-1, 0) && roof(other, kind) > own {
                 let shadow = self.shade(0.18);
                 draw_rectangle(a.x, a.y, self.scale * 0.18, b.y - a.y, shadow);
-            }
-        }
-    }
-
-    /// Two arrows pointing up the slope.
-    fn chevrons(&self, cell: Cell, (dx, dy): Direction) {
-        let (x, y) = (f32::from(cell.0), f32::from(cell.1));
-        let (dx, dy) = (f32::from(dx), f32::from(dy));
-        let place = |along: f32, across: f32| {
-            self.point(
-                dy.mul_add(-across, dx.mul_add(along, x)),
-                dx.mul_add(across, dy.mul_add(along, y)),
-                f32::from(cell.2) + 0.5 + along,
-            )
-        };
-        for start in [-0.3, 0.02] {
-            let tip = place(start + 0.24, 0.0);
-            for side in [-0.27, 0.27] {
-                let end = place(start, side);
-                let width = (self.scale * 0.08).max(dpi());
-                draw_line(
-                    tip.x,
-                    tip.y,
-                    end.x,
-                    end.y,
-                    width,
-                    self.tone(0x6b_55_38, cell.2),
-                );
             }
         }
     }
@@ -1134,8 +1114,7 @@ pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 
             // A river that swells carries the earth of its banks.
             mix(color, 0x8a_86_5c, ((high - 0.5) * 0.4).clamp(0.0, 0.5))
         }
-        Block::Floor(_) if white() => pick([SNOW, 0xe6_ed_f3, 0xf5_f8_fa], shade),
-        Block::Ramp(_) if white() => 0xd6_d9_d8,
+        Block::Ramp(_) | Block::Floor(_) if white() => pick([SNOW, 0xe6_ed_f3, 0xf5_f8_fa], shade),
         _ => bare_color(world, cell, block, shade),
     }
 }
@@ -1155,11 +1134,22 @@ fn bare_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
         Block::Solid(Rock::Granite) => 0x4a_35_33,
         // Lighter than the rock around, so that coal shows too.
         Block::Solid(Rock::Ore(..)) => 0x75_71_6c,
-        Block::Ramp(_) | Block::Floor(_) if cell.2 < 0 && !world.outdoors(cell) => {
+        Block::Ramp(_) | Block::Floor(_) if !world.outdoors(cell) => {
             pick([0x86_80_78, 0x80_7a_73, 0x83_7d_75])
         }
-        Block::Ramp(_) if cell.2 < 0 => 0xa0_96_86,
-        Block::Ramp(_) => 0xc6_b1_74,
+        // A ramp cut into the ground shows the earth, and the others are covered like the land.
+        Block::Ramp(_)
+            if world
+                .column(cell.0, cell.1)
+                .is_some_and(|c| cell.2 < c.ground) =>
+        {
+            pick([0x8d_6e_4c, 0x87_69_48, 0x93_74_51])
+        }
+        Block::Ramp(_) => {
+            let region = world.region(cell.0, cell.1).unwrap_or(Region::Mountain);
+            let province = world.province(cell.0, cell.1).unwrap_or(Province::Basin);
+            ground_color(region, province, shade, &world.sky.band(cell.2))
+        }
         Block::Floor(Terrain::Clay) => 0xb8_7a_5e,
         Block::Floor(Terrain::Bed) => pick([0xb5_ab_92, 0xad_a3_8b, 0xbc_b3_9b]),
         Block::Floor(kind) => {
