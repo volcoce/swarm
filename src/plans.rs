@@ -12,7 +12,7 @@ use crate::{
 use macroquad::prelude::{Color, draw_rectangle, screen_width};
 
 /// From the lowest ground to the highest.
-const HEIGHTS: Scale = [0x3f_7d_4e, 0xa9_bf_6a, 0xe6_d3_8c, 0xb0_7a_4c, 0xf4_f0_ea];
+pub const HEIGHTS: Scale = [0x3f_7d_4e, 0xa9_bf_6a, 0xe6_d3_8c, 0xb0_7a_4c, 0xf4_f0_ea];
 /// Meters between two lines of the same height, from which one is chosen.
 const STEPS: [f32; 6] = [4.0, 10.0, 20.0, 50.0, 100.0, 200.0];
 /// Lines on a map, at most.

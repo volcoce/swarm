@@ -30,9 +30,12 @@ use std::{
 const SIDE: u16 = 512;
 /// Tiles between two arrows of the plates.
 const ARROWS: i16 = 30;
-/// Width of the card about the pin, and of the panel for debugging.
+/// Width of the card about the pin, of the panel for debugging and of the list of maps.
 const CARD: f32 = 292.0;
-const PANEL: f32 = 380.0;
+const PANEL: f32 = 350.0;
+const FILTERS: f32 = 300.0;
+/// Height of a line of that list.
+const ROW: f32 = 25.0;
 const MARGIN: f32 = 14.0;
 /// Points on the screen that a click may miss by, and that the mouse moves before it drags.
 const MISS: f32 = 14.0;
@@ -49,6 +52,7 @@ const FREE: f32 = 120_000.0;
 const AROUND: f32 = 40.0;
 /// The pause between two images while the ground is being made.
 const REST: Duration = Duration::from_millis(25);
+const BLANK: Color = Color::new(0.0, 0.0, 0.0, 0.0);
 const EDGE: Color = Color::from_hex(0x2c_46_4b);
 
 /// What the player asked for.
@@ -58,6 +62,8 @@ pub enum Wish {
     Random,
     Planet,
     Earth,
+    /// Another map of the planet.
+    Show(Layer),
     Debug,
     Back,
 }
@@ -95,8 +101,9 @@ pub struct Picker {
     climates: Vec<Climate>,
     /// Left, top, width and height of the buttons, on the last frame.
     buttons: Vec<(Wish, [f32; 4])>,
-    /// Height of the card about the pin.
+    /// Height of the card about the pin, and of the list of maps.
     card: f32,
+    filters: f32,
     /// Where the mouse was pressed, and whether it has moved the map since.
     pressed: Option<(Point, bool)>,
     mouse: Point,
@@ -126,6 +133,7 @@ impl Picker {
             climates: Vec::new(),
             buttons: Vec::new(),
             card: 0.0,
+            filters: 0.0,
             pressed: None,
             mouse: (-1.0, -1.0),
             since: TWICE,
@@ -330,7 +338,6 @@ impl Picker {
         planet: &Arc<Planet>,
         held: Option<Direction>,
         (notches, mouse): (f32, Point),
-        debug: bool,
         dt: f32,
     ) -> Option<Wish> {
         let moved = (mouse.0 - self.mouse.0, mouse.1 - self.mouse.1);
@@ -346,7 +353,12 @@ impl Picker {
             (KeyCode::P, Wish::Back),
         ]
         .into_iter()
-        .filter(|(key, _)| *key != KeyCode::P || self.home.is_some())
+        // N and E would lose the game that waits, and E lies next to the keys that move the map.
+        .filter(|(key, _)| match key {
+            KeyCode::P => self.home.is_some(),
+            KeyCode::N | KeyCode::E => self.home.is_none(),
+            _ => true,
+        })
         .find_map(|(key, wish)| is_key_pressed(key).then_some(wish));
         if is_mouse_button_pressed(MouseButton::Left) {
             if let Some(button) = self.button(mouse) {
@@ -365,12 +377,9 @@ impl Picker {
                 self.camera.drag(planet, way);
             }
             self.grab(planet, mouse, moved);
-            if debug && is_key_pressed(KeyCode::V) {
+            if is_key_pressed(KeyCode::V) {
                 self.turn(planet, self.layer.next());
             }
-        }
-        if !debug && self.layer != Layer::Regions {
-            self.turn(planet, Layer::Regions);
         }
         self.camera.tick(planet, screen(), dt);
         // The ground needs all the cores while it is being made.
@@ -387,6 +396,7 @@ impl Picker {
             Wish::Start if self.starting.is_none() => self.start(planet),
             Wish::Random if self.starting.is_none() => self.wander(planet),
             Wish::Back if self.back(planet) => {}
+            Wish::Show(layer) => self.turn(planet, layer),
             Wish::Start | Wish::Random => {}
             wish => return Some(wish),
         }
@@ -434,10 +444,12 @@ impl Picker {
             .map(|(wish, _)| *wish)
     }
 
-    /// Whether the card about the pin hides the map there.
+    /// Whether the card about the pin or the list of maps hides the map there.
     fn covered(&self, (x, y): Point) -> bool {
+        let right = x > (MARGIN + FILTERS).mul_add(-dpi(), screen_width());
+        let listed = right && y / dpi() < MARGIN + self.filters;
         let (x, y) = (x / dpi() - MARGIN, y / dpi() - MARGIN);
-        x < CARD && y < self.card
+        listed || (x < CARD && y < self.card)
     }
 
     pub fn draw(&mut self, planet: &Planet, debug: bool) {
@@ -464,6 +476,11 @@ impl Picker {
         self.card(planet);
         self.keys(planet, debug);
         self.ruler();
+        self.filters = 0.0;
+        // The ground that is being made needs the attention, and the cores.
+        if self.starting.is_none() {
+            self.filters();
+        }
         if debug {
             self.causes();
         }
@@ -479,7 +496,15 @@ impl Picker {
         }
         let place = self.camera.place(planet, self.mouse);
         if within(place) {
-            let Ground { name, .. } = self.ground(planet, place);
+            let tile = (column(place.0).unwrap_or(0), column(place.1).unwrap_or(0));
+            let dry = planet.tile(tile.0, tile.1).filter(|t| !t.region.ocean());
+            let climate = dry.and_then(|_| planet.climate(tile.0, tile.1));
+            let name = climate
+                .filter(|_| self.layer == Layer::Climate)
+                .map_or_else(
+                    || self.ground(planet, place).name,
+                    |climate| climate.card().1,
+                );
             let (x, y) = (self.mouse.0 / dpi(), self.mouse.1 / dpi());
             let wide = letters(name);
             let x = (x + 16.0).min(screen_width() / dpi() - wide - MARGIN);
@@ -530,6 +555,9 @@ impl Picker {
             (Wish::Start, _) if self.starting.is_some() => (EDGE, WHITE),
             (Wish::Start, false) => (GOLD, INK),
             (Wish::Start, true) => (WHITE, INK),
+            (Wish::Show(layer), false) if layer == self.layer => (BLANK, GOLD),
+            (Wish::Show(_), false) => (BLANK, WHITE),
+            (Wish::Show(layer), true) if layer == self.layer => (EDGE, GOLD),
             (_, true) => (EDGE, WHITE),
             (_, false) => (Color::new(INK.r, INK.g, INK.b, 0.8), WHITE),
         };
@@ -541,12 +569,16 @@ impl Picker {
     fn keys(&mut self, planet: &Planet, debug: bool) {
         let y = screen_height() / dpi() - MARGIN - 32.0;
         let mut x = MARGIN;
+        let waits = self.home.is_some();
         let mut keys = vec![
             (Wish::Random, "R  Random place"),
-            (Wish::Planet, "N  New planet"),
+            (
+                Wish::Planet,
+                if waits { "New planet" } else { "N  New planet" },
+            ),
         ];
         if !planet.real {
-            keys.push((Wish::Earth, "E  Earth"));
+            keys.push((Wish::Earth, if waits { "Earth" } else { "E  Earth" }));
         }
         if self.starting.is_some() {
             keys = vec![(Wish::Back, "Esc  Cancel")];
@@ -597,13 +629,13 @@ impl Picker {
         draw_rectangle((x + 10.0) * d, (y + 28.0) * d, wide * d, 3.0 * d, WHITE);
     }
 
-    /// The layers and all the facts about the pin.
+    /// All the facts about the pin.
     fn causes(&self) {
-        let x = screen_width() / dpi() - MARGIN - PANEL;
+        let x = screen_width() / dpi() - 2.0f32.mul_add(MARGIN, FILTERS) - PANEL;
         let lines = f32::from(u8::try_from(self.facts.len()).unwrap_or(0));
-        panel(x, MARGIN, PANEL, lines.mul_add(23.0, 200.0));
+        panel(x, MARGIN, PANEL, lines.mul_add(23.0, 62.0));
         let x = x + 14.0;
-        let mut line = self.legend(x, MARGIN + 26.0);
+        let mut line = MARGIN + 26.0;
         let (wide, high) = self.camera.span();
         let (u, v) = self.camera.middle;
         for text in [
@@ -648,51 +680,66 @@ impl Picker {
         }
     }
 
-    /// The name of the layer and how to read it. Gives the next line.
-    fn legend(&self, panel: f32, line: f32) -> f32 {
+    /// The maps to choose from, and how to read the one that shows.
+    fn filters(&mut self) {
         let d = dpi();
-        label(
-            &format!("V    Map: {}", self.layer.name()),
-            panel,
-            line,
-            GOLD,
-        );
-        let next = line + 25.0;
+        let x = screen_width() / d - MARGIN - FILTERS;
+        let note = match self.layer.legend() {
+            Legend::Note(_) => 30.0,
+            Legend::Scale(..) | Legend::Kinds(_) => 54.0,
+            Legend::Climates => {
+                let lines = u8::try_from(self.climates.len()).unwrap_or(0);
+                f32::from(lines).mul_add(22.0, 30.0)
+            }
+        };
+        let rows = f32::from(u8::try_from(Layer::ALL.len()).unwrap_or(0));
+        self.filters = rows.mul_add(ROW, 20.0) + note;
+        panel(x, MARGIN, FILTERS, self.filters);
+        let mut y = MARGIN + 6.0;
+        for layer in Layer::ALL {
+            let key = if layer == self.layer.next() { "V" } else { " " };
+            let text = format!("{key}  {}", layer.name());
+            self.press(Wish::Show(layer), &text, [x + 2.0, y, FILTERS - 4.0, ROW]);
+            y += ROW;
+        }
+        let (x, wide) = (x + 14.0, FILTERS - 28.0);
+        y += 24.0;
+        let square = |x: f32, y: f32, color| {
+            let color = Color::from_hex(color);
+            draw_rectangle(x * d, (y - 11.0) * d, 11.0 * d, 11.0 * d, color);
+        };
         match self.layer.legend() {
-            Legend::Note(text) => label(text, panel, next, WHITE),
+            Legend::Note(text) => label(text, x, y, WHITE),
             Legend::Scale(scale, low, high) => {
-                label(low, panel, next, WHITE);
-                label(high, panel + 260.0, next, WHITE);
-                for step in 0..40_u8 {
-                    let place = f32::from(step);
-                    let x = place.mul_add(4.0, panel + 80.0) * d;
-                    let color = along(scale, place / 39.0);
-                    draw_rectangle(x, (next - 13.0) * d, 4.5 * d, 15.0 * d, color);
+                let step = wide / 40.0;
+                for part in 0..40_u8 {
+                    let part = f32::from(part);
+                    let x = part.mul_add(step, x) * d;
+                    let color = along(scale, part / 39.0);
+                    draw_rectangle(x, (y - 12.0) * d, (step + 0.5) * d, 14.0 * d, color);
                 }
+                label(low, x, y + 22.0, WHITE);
+                let end = x + wide + 22.0 - letters(high);
+                label(high, end, y + 22.0, WHITE);
             }
             Legend::Climates => {
-                let mut line = next;
+                label("Point at the land for a name", x, y, WHITE);
                 for climate in &self.climates {
-                    let (letters, name, color) = climate.card();
-                    let color = Color::from_hex(color);
-                    draw_rectangle(panel * d, (line - 11.0) * d, 11.0 * d, 11.0 * d, color);
-                    label(&format!("{letters}  {name}"), panel + 20.0, line, WHITE);
-                    line += 22.0;
+                    y += 22.0;
+                    let (_, name, color) = climate.card();
+                    square(x, y, color);
+                    label(name, x + 18.0, y, WHITE);
                 }
-                return line + 14.0;
             }
             Legend::Kinds(kinds) => {
-                let mut x = panel;
-                for (_, color, name) in kinds {
-                    let color = Color::from_hex(color);
-                    draw_rectangle(x * d, (next - 11.0) * d, 11.0 * d, 11.0 * d, color);
-                    label(name, x + 15.0, next, WHITE);
-                    let letters = u8::try_from(name.len()).unwrap_or(0);
-                    x += f32::from(letters).mul_add(9.0, 28.0);
+                let places = [(0.0, 0.0), (0.5, 0.0), (0.0, 22.0), (0.5, 22.0)];
+                for ((_, color, name), (right, down)) in kinds.into_iter().zip(places) {
+                    let x = wide.mul_add(right, x);
+                    square(x, y + down, color);
+                    label(name, x + 18.0, y + down, WHITE);
                 }
             }
         }
-        next + 34.0
     }
 }
 
@@ -756,8 +803,8 @@ fn close_facts(planet: &Planet, view: &Scene, (x, y): (i16, i16)) -> Vec<String>
         degrees(year.coldest()),
         degrees(year.warmest())
     ));
-    let (letters, name, _) = year.climate().card();
-    lines.push(format!("Climate    {letters}, {name}"));
+    let (letters, ..) = year.climate().card();
+    lines.push(format!("Climate    {letters}"));
     lines.push(String::new());
     lines.push(if river <= 0.0 {
         "No river".to_owned()
@@ -771,7 +818,7 @@ fn close_facts(planet: &Planet, view: &Scene, (x, y): (i16, i16)) -> Vec<String>
         lines.push("The sea".to_owned());
     }
     let (_, rock) = rock_below(view.province.get(x, y).unwrap_or(Province::Basin));
-    lines.push(format!("Rock    {rock}"));
+    lines.push(format!("Rock  {rock}"));
     lines
 }
 
@@ -846,8 +893,8 @@ fn facts(planet: &Planet, spot: (i16, i16), climates: &[Climate]) -> Vec<String>
     ));
     let tens = (rain / 10.0).round() * 10.0;
     lines.push(format!("Rain    {tens} mm a year"));
-    if let Some((letters, name, _)) = climates.first().map(|c| c.card()) {
-        lines.push(format!("Climate    {letters}, {name}"));
+    if let Some((letters, ..)) = climates.first().map(|c| c.card()) {
+        lines.push(format!("Climate    {letters}"));
     }
     let river = count(&|t| t.river && !t.region.ocean()) >= 1;
     let lake = count(&|t| t.lake && !t.region.salty()) >= 1;
@@ -857,7 +904,7 @@ fn facts(planet: &Planet, spot: (i16, i16), climates: &[Climate]) -> Vec<String>
         (false, true) => "lakes",
         (false, false) => "streams at most",
     };
-    lines.push(format!("Fresh water    {water}"));
+    lines.push(format!("Water    {water}"));
     lines.push(String::new());
     lines.push("Rock below".to_owned());
     for (province, name) in [

@@ -25,9 +25,9 @@ mod world;
 
 use growth::{Growth, PACE};
 use macroquad::prelude::{
-    Conf, KeyCode, MouseButton, clear_background, draw_text, get_frame_time, is_key_down,
-    is_key_pressed, is_mouse_button_down, is_mouse_button_pressed, mouse_position, mouse_wheel,
-    next_frame, screen_height, screen_width,
+    Conf, KeyCode, MouseButton, clear_background, draw_text, get_char_pressed, get_frame_time,
+    is_key_down, is_key_pressed, is_mouse_button_down, is_mouse_button_pressed, mouse_position,
+    mouse_wheel, next_frame, screen_height, screen_width,
 };
 use mapgen::{Atlas, Planet};
 use menu::{Choice, Menu};
@@ -59,10 +59,26 @@ fn window() -> Conf {
     }
 }
 
+/// The way asked for with the arrows or the letters. A Mac names a key after its place on a QWERTY
+/// keyboard, so that W, A, S and D are Z, Q, S and D on an AZERTY one.
 fn direction(active: impl Fn(KeyCode) -> bool) -> Option<Direction> {
-    let x = i16::from(active(KeyCode::Right)).saturating_sub(i16::from(active(KeyCode::Left)));
-    let y = i16::from(active(KeyCode::Down)).saturating_sub(i16::from(active(KeyCode::Up)));
+    let either = |arrow, letter| i16::from(active(arrow) || active(letter));
+    let x = either(KeyCode::Right, KeyCode::D).saturating_sub(either(KeyCode::Left, KeyCode::A));
+    let y = either(KeyCode::Down, KeyCode::S).saturating_sub(either(KeyCode::Up, KeyCode::W));
     (x != 0 || y != 0).then_some((x, y))
+}
+
+/// The zoom asked for with + and −. These signs have another place on each keyboard, so what is
+/// typed counts, and not the key.
+fn typed_zoom() -> f32 {
+    std::iter::from_fn(get_char_pressed)
+        .map(|sign| match sign {
+            '+' | '=' => 1.0,
+            '-' => -1.0,
+            _ => 0.0,
+        })
+        .sum::<f32>()
+        .clamp(-2.0, 2.0)
 }
 
 /// How far the wheel has turned, in notches. A Mac counts in points, ten for each notch.
@@ -238,7 +254,7 @@ impl Game {
         self.view.overview.take().is_some() || help
     }
 
-    fn frame(&mut self, dt: f32, last_mouse: (f32, f32)) {
+    fn frame(&mut self, dt: f32, typed: f32, last_mouse: (f32, f32)) {
         self.explore();
         self.grow();
         self.view.hud.busy = match (&self.ahead, &self.spring) {
@@ -281,9 +297,7 @@ impl Game {
         let mouse = mouse_position();
         if !view.hud.help && view.overview.is_none() {
             let wheel = notches();
-            let scale = f32::from(u8::from(is_key_pressed(KeyCode::Equal)))
-                - f32::from(u8::from(is_key_pressed(KeyCode::Minus)));
-            view.zoom = (view.zoom * 1.2_f32.powf(wheel + scale)).clamp(0.3, 3.6);
+            view.zoom = (view.zoom * 1.2_f32.powf(wheel + typed)).clamp(0.3, 3.6);
             if is_key_pressed(KeyCode::Key0) {
                 view.zoom = 1.0;
             }
@@ -354,6 +368,7 @@ async fn main() {
     loop {
         let dt = get_frame_time().min(0.1);
         let mouse = mouse_position();
+        let typed = typed_zoom();
         if is_key_pressed(KeyCode::I) || is_key_pressed(KeyCode::F3) {
             debug = !debug;
         }
@@ -377,10 +392,8 @@ async fn main() {
             }
         } else if let Some(choice) = &mut picker {
             let held = direction(is_key_down);
-            let keys = f32::from(u8::from(is_key_pressed(KeyCode::Equal)))
-                - f32::from(u8::from(is_key_pressed(KeyCode::Minus)));
-            let wheel = (notches() + keys, mouse);
-            let wish = choice.steer(&planet, held, wheel, debug, dt);
+            let wheel = (notches() + typed, mouse);
+            let wish = choice.steer(&planet, held, wheel, dt);
             if smoke {
                 choice.hurry(&planet);
             }
@@ -409,7 +422,7 @@ async fn main() {
             if is_key_pressed(KeyCode::Escape) && !played.close() {
                 menu.open(true);
             }
-            played.frame(dt, last_mouse);
+            played.frame(dt, typed, last_mouse);
             if is_key_pressed(KeyCode::P) {
                 picker = Some(Picker::of(&planet, Some(played.place())));
             }

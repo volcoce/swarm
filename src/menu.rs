@@ -95,10 +95,10 @@ impl Menu {
             self.picked = under.unwrap_or(self.picked);
         }
         let last = self.rows.len().saturating_sub(1);
-        if is_key_pressed(KeyCode::Down) {
+        if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
             self.picked = self.picked.saturating_add(1).min(last);
         }
-        if is_key_pressed(KeyCode::Up) {
+        if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
             self.picked = self.picked.saturating_sub(1);
         }
         if is_key_pressed(KeyCode::Escape) {
