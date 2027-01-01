@@ -288,6 +288,7 @@ fn ladder(world: &World, player: &Player, level: i16) {
 fn controls(wide: f32, high: f32) {
     let rows = [
         ("Arrows", "Walk, two at once for a diagonal"),
+        ("WASD/ZQSD", "The same as the arrows"),
         ("Click", "Walk there"),
         ("Scroll", "Zoom"),
         ("Right drag", "Look around"),

@@ -1297,6 +1297,11 @@ fn keys_support_chords_and_opposing_directions() {
         direction(|k| matches!(k, KeyCode::Left | KeyCode::Right)),
         None
     );
+    assert_eq!(
+        direction(|k| matches!(k, KeyCode::D | KeyCode::Down)),
+        Some((1, 1))
+    );
+    assert_eq!(direction(|k| matches!(k, KeyCode::A | KeyCode::D)), None);
 }
 
 #[test]

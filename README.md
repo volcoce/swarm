@@ -146,11 +146,12 @@ The planet is one map. Scroll to go closer, down to a few kilometers, and drag t
 | Input | Action |
 | --- | --- |
 | Scroll, or + / − | Zoom around the mouse |
-| Drag, or arrow keys | Move the map |
+| Drag, arrow keys, or WASD / ZQSD | Move the map |
 | Click / double click | Put the pin down / go closer |
 | Enter, or **Start here** | Start at the pin |
 | R | Show a random place where one can live |
-| N / E | Create another planet / open the real Earth |
+| V, or the list at the top right | Show another map: biomes, heights, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates |
+| N / E | Create another planet / open the real Earth. While a game waits, only the buttons do this, because it ends that game |
 | Esc | Cancel, whole planet, back to the game, or the menu |
 
 ### In the game
@@ -159,7 +160,7 @@ Only the season, the temperature and the weather stay on the screen. The name of
 
 | Input | Action |
 | --- | --- |
-| Arrow keys | Tap for one step or hold to walk. Combine horizontal and vertical keys for diagonals. Walk up a ramp to climb. |
+| Arrow keys, or WASD on a QWERTY keyboard and ZQSD on an AZERTY one | Tap for one step or hold to walk. Combine horizontal and vertical keys for diagonals. Walk up a ramp to climb. |
 | Left click | Walk to a tile along a shortest accessible path, on any level. An arrow takes over after the current step. |
 | R / F, or Page Up / Page Down | Cut the view one level up / down. Walking or Space returns to the player's view. |
 | Right drag | Pan |
@@ -175,7 +176,7 @@ Only the season, the temperature and the weather stay on the screen. The name of
 
 ### Debugging
 
-`I` opens the debug panel, in the game and on the planet. In the game it lists the frame rate, the seed, the address of the start, the position, the height, the climate, the date, the wind, the rain, the snow, the river, and all about the tile under the mouse. On the planet it gives everything about the pin, and `V` changes the map: biomes, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates.
+`I` opens the debug panel, in the game and on the planet. In the game it lists the frame rate, the seed, the address of the start, the position, the height, the climate, the date, the wind, the rain, the snow, the river, and all about the tile under the mouse. On the planet it gives everything about the pin.
 
 ## Checks
 
