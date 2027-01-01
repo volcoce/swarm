@@ -158,6 +158,13 @@ pub fn cell_at(
     })
 }
 
+/// Whether a ramp is cut into the ground.
+fn sunken(world: &World, cell: Cell) -> bool {
+    world
+        .column(cell.0, cell.1)
+        .is_some_and(|column| cell.2 < column.ground)
+}
+
 /// The color of a slope in the light, which comes from the north-west.
 fn lit(color: u32, block: Block) -> u32 {
     match block {
@@ -522,6 +529,9 @@ impl View {
                 let spot = (cell.0, cell.1);
                 if let Block::Floor(kind) = block {
                     canopy.floor(world, spot, (corner, scale), (canvas.alpha, kind.soil()));
+                } else if matches!(block, Block::Ramp(_)) && world.outdoors(*cell) {
+                    let part = (canvas.alpha, !sunken(world, *cell));
+                    canopy.slope(world, spot, canvas.outline(*cell, *block), part);
                 }
             }
             for (canvas, cell, block) in &row {
@@ -1158,13 +1168,7 @@ fn bare_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
             pick([0x86_80_78, 0x80_7a_73, 0x83_7d_75])
         }
         // A ramp cut into the ground shows the earth, and the others are covered like the land.
-        Block::Ramp(_)
-            if world
-                .column(cell.0, cell.1)
-                .is_some_and(|c| cell.2 < c.ground) =>
-        {
-            pick([0x8d_6e_4c, 0x87_69_48, 0x93_74_51])
-        }
+        Block::Ramp(_) if sunken(world, cell) => pick([0x8d_6e_4c, 0x87_69_48, 0x93_74_51]),
         Block::Ramp(_) => {
             let region = world.region(cell.0, cell.1).unwrap_or(Region::Mountain);
             let province = world.province(cell.0, cell.1).unwrap_or(Province::Basin);

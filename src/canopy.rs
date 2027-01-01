@@ -429,8 +429,47 @@ impl Canopy {
         under
     }
 
-    /// The shade and the fallen leaves on a tile, whose corner is given. On soil, the grass gives
-    /// way to old leaves where the crowns let little light through.
+    /// The colors laid over a tile: old leaves in the place of the grass, where the crowns let little
+    /// light through to the soil, then the shade.
+    fn cover(
+        under: &Under,
+        world: &World,
+        (x, y): (i16, i16),
+        (alpha, soil): (f32, bool),
+    ) -> [Option<Color>; 2] {
+        let mould = under.mould.filter(|_| soil).map(|hex| {
+            let bare = ((0.62 - light(under.dim)) / 0.38).clamp(0.0, 1.0);
+            let [luck, ..] = world.luck(x, y);
+            Color {
+                // No two tiles hold as much.
+                a: bare * f32::from(luck).mul_add(0.001, 0.62) * alpha,
+                ..Color::from_hex(hex)
+            }
+        });
+        let shade = under
+            .shade
+            .then(|| Color::new(0.02, 0.08, 0.08, 0.16 * alpha));
+        [mould, shade]
+    }
+
+    /// The same colors as on the floors around, on a ramp whose corners are given.
+    pub fn slope(
+        &self,
+        world: &World,
+        spot: (i16, i16),
+        [nw, ne, se, sw]: [Vec2; 4],
+        part: (f32, bool),
+    ) {
+        for color in Self::cover(&self.under(spot), world, spot, part)
+            .into_iter()
+            .flatten()
+        {
+            draw_triangle(nw, ne, se, color);
+            draw_triangle(nw, se, sw, color);
+        }
+    }
+
+    /// The shade and the fallen leaves on a tile, whose corner is given.
     pub fn floor(
         &self,
         world: &World,
@@ -439,19 +478,11 @@ impl Canopy {
         (alpha, soil): (f32, bool),
     ) {
         let under = self.under((x, y));
-        if let Some(hex) = under.mould.filter(|_| soil) {
-            let bare = ((0.62 - light(under.dim)) / 0.38).clamp(0.0, 1.0);
-            let [luck, ..] = world.luck(x, y);
-            // No two tiles hold as much.
-            let part = bare * f32::from(luck).mul_add(0.001, 0.62) * alpha;
-            let color = Color {
-                a: part,
-                ..Color::from_hex(hex)
-            };
+        for color in Self::cover(&under, world, (x, y), (alpha, soil))
+            .into_iter()
+            .flatten()
+        {
             draw_rectangle(at.x, at.y, s, s, color);
-        }
-        if under.shade {
-            draw_rectangle(at.x, at.y, s, s, Color::new(0.02, 0.08, 0.08, 0.16 * alpha));
         }
         if let Some(hex) = under.litter {
             let luck = world.luck(x, y).map(|v| f32::from(v) / 256.0);
