@@ -7,6 +7,7 @@
 //! domain), and plates are those of PB2002 (Bird, 2003).
 
 use super::{
+    globe::Globe,
     noise::Grid,
     planet::Shape,
     plates::Plates,
@@ -124,5 +125,6 @@ pub fn shape() -> Option<Shape> {
         plates,
         sea,
         height,
+        globe: Some(Globe::new()),
     })
 }

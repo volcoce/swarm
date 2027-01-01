@@ -3,7 +3,6 @@
 use crate::{
     flow::Field,
     mapgen::{Climate, Grid, Planet, Sheet, Wind, cooled, hash},
-    overview::tile_color,
     view::INK,
     world::Province,
 };
@@ -128,8 +127,8 @@ impl Layer {
 
     /// The color of one tile.
     pub fn color(self, planet: &Planet, x: i16, y: i16) -> Color {
-        let Some(tile) = planet.tile(x, y).filter(|_| self != Self::Regions) else {
-            return tile_color(planet, x, y);
+        let Some(tile) = planet.tile(x, y) else {
+            return INK;
         };
         let salt = tile.region.ocean();
         let number = |grid: Option<f32>| grid.unwrap_or(0.0);

@@ -23,33 +23,38 @@ Simplified: there are two seasons and no months in between, the pressure of the 
 
 ## Earth
 
-`E` on the planet, or `cargo run --release --locked -- --earth`, opens the real Earth. Only its relief, its sea bed and its plates are given. Winds, currents, temperature, rain, climates, rivers and biomes come from the same rules as everywhere else, with no special case. The constants of these rules were adjusted on it, so the results below show how well the rules can fit. To test the rules on ground that they had not seen, the constants were also adjusted from a random start on Europe, Africa, Asia and Oceania alone. They reached 80 % there, and then 72 % on the two Americas (61 % before). That is the better guess for another planet. With two seasons only, the real temperature and rain would themselves give 92 %.
+`E` on the planet, or `cargo run --release --locked -- --earth`, opens the real Earth. Only its relief, its sea bed, its lakes and its plates are given. Winds, currents, temperature, rain, climates, rivers and biomes come from the same rules as everywhere else, with no special case. The constants of these rules were adjusted on it, so the results below show how well the rules can fit. To test the rules on ground that they had not seen, the constants were also adjusted from a random start on Europe, Africa, Asia and Oceania alone. They reached 80 % there, and then 72 % on the two Americas (61 % before). That is the better guess for another planet. With two seasons only, the real temperature and rain would themselves give 92 %.
 
 | Compared with measurements | Result |
 | --- | --- |
 | Main group of Köppen, without Antarctica | right on 77 % of the land |
 | Exact climate among 30, without Antarctica | right on 47 % of the land |
-| Temperature of the year | 2.3 °C off on average |
-| Rain of the year | 855 mm on average for 795 mm measured, 427 mm off in a given place |
+| Temperature of the year | 2.4 °C off on average |
+| Rain of the year | 857 mm on average for 795 mm measured, 432 mm off in a given place |
 | Wind over the sea, where it blows over 3 m/s | within 45 degrees on 83 % of the sea in July and in January |
 | Strong currents away from the equator | within 45 degrees on 74 % of their surface |
-| Family of biomes | right on 49 % of the land |
+| Family of biomes | right on 48 % of the land |
 
-Known faults: Somalia, northern China and Patagonia are too wet, the summer rain of India stops too far south, summers are too wet and winters too dry in eastern North America and southern China, the Mediterranean lacks its dry summer, and the sea off Peru, California and Namibia is not cold enough. Great rivers often take another way than the real ones, because one tile is up to 78 km wide. Rock is guessed from the relief. The movement of plates cannot be tested from the Earth of today. Instead, four planets of our own were compared with it: they have about the same share of land and of high ground, but no plateau as high as Tibet.
+Known faults: Somalia, northern China and Patagonia are too wet, the summer rain of India stops too far south, summers are too wet and winters too dry in eastern North America and southern China, the Mediterranean lacks its dry summer, and the sea off Peru, California and Namibia is not cold enough. On the map of the planet, great rivers often take another way than the real ones, because one tile is up to 78 km wide. Closer maps find them again from the true relief, with the amount of water that our rain gives. Marshes are too rare on the maps of whole planets. Rock is guessed from the relief. The movement of plates cannot be tested from the Earth of today. Instead, four planets of our own were compared with it: they have about the same share of land and of high ground, but no plateau as high as Tibet.
 
-The relief in `src/mapgen/earth.png` is a mean of ETOPO1 (NOAA, public domain), and its plates come from PB2002 (Bird, 2003). The measurements are not in the repository: temperature and rain from CRU CL 2.0 (New et al., 2002), climates from Beck et al. (2023, CC BY 4.0), winds from QuikSCAT, sea temperature from ERSST v5, currents from OSCAR, rivers from Natural Earth, and biomes from Ecoregions 2017 (Resolve, CC BY 4.0).
+Closer maps use a finer relief, with one measure every 3.7 km, and the real lakes. Coasts, islands, ranges and valleys are therefore the true ones down to the region, and a district keeps its large shapes. What is smaller than 3.7 km is ours. Maps of the Earth keep true proportions, except near the poles.
+
+The relief in `src/mapgen/earth.png` is a mean of ETOPO1 (NOAA, public domain), and its plates come from PB2002 (Bird, 2003). The finer relief in `src/mapgen/relief.bin` (6.3 MB) is ETOPO 2022 (NOAA, public domain) at 2 minutes of arc, with the lakes of Natural Earth (public domain). The measurements are not in the repository: temperature and rain from CRU CL 2.0 (New et al., 2002), climates from Beck et al. (2023, CC BY 4.0), winds from QuikSCAT, sea temperature from ERSST v5, currents from OSCAR, rivers from Natural Earth, and biomes from Ecoregions 2017 (Resolve, CC BY 4.0).
 
 ## From the planet to the ground
 
-The player goes closer in three steps, and each map is drawn from the one before, with what was too small to show there:
+The player goes closer in four steps. Every map of a world, on the Earth or not, reads the same ground: a coast, a range, a lake or a river stays where the map above shows it. A closer map only adds what was too small to show there, and never moves the mean height of the ground.
 
 | Map | Width | One cell | What it adds |
 | --- | --- | --- | --- |
+| Country | 2600 km | 5 km | the shape of coasts and ranges, to choose a region |
 | Region | 330 km | 640 m | ranges, valleys, coasts, rivers |
 | District | 20 km | 40 m | hills, streams, small lakes |
 | Area | 1 km | 2 m | slopes, banks, beaches, pools |
 
 - **Relief and water:** the height of the ground is counted in meters all the way down. Rivers keep their course and their water from one map to the next, and their width follows their water: a river that carries a hundred times more is ten times as wide. Rivers wind, most of all on flat ground, and small ones join large ones in a curve. The sea climbs into their mouths: the water is salty, then brackish, then fresh, and a large river keeps the salt further out. Water never climbs. Steep ground breaks into ridges, and flat ground stays flat.
+- **Lakes:** they come from the map of the planet. Small ones are only added where the ice of the last cold age dug the ground, as in Finland or Canada. Elsewhere, streams have had the time to cut a way out of the hollows.
+- **Drainage:** it is never drawn from noise. It follows from the rock (lava and limestone are full of cracks, granite turns to clay), the slope, the water close by, the climate (a desert, frozen ground or too much rain) and the roots of plants. Hollows stay wet and tops dry.
 - **Climate:** temperature falls with the height of each cell. Biomes change along the slopes, and the ground close to fresh water is greener. Marshes only form on flat ground next to water.
 - **Start:** a place is suggested on every map, with water, slopes, woods and open land close together. Any land can be chosen. An area is only 1 km wide, so most of them show a single landscape and not a sample of everything.
 - **Underground:** the plates decide the rock, in four kinds of large province on a base of granite: sandstone and limestone under quiet lowlands, slate and gneiss under the young ranges, basalt over sandstone around the volcanoes and the sunken valleys, and bare granite under the old worn ranges. The layers are 15 to 40 levels thick, and valleys cut into the lower ones.
@@ -111,7 +116,7 @@ On Apple Silicon, run `bash build-mac.command` to create the app and reveal it i
 
 ## Controls
 
-On the planet, click or use the arrow keys to move the frame, then press Enter or click **Look closer**. Do the same on the region and on the district, where the button becomes **Play here**. Esc goes back to the wider map. `V` changes the map: biomes, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates.
+On the planet, click or use the arrow keys to move the frame, then press Enter or click **Look closer**. Do the same on the country, the region and the district, where the button becomes **Play here**. Esc goes back to the wider map. `V` changes the map: biomes, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates.
 
 | Input | Action |
 | --- | --- |

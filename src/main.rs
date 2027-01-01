@@ -1,3 +1,4 @@
+mod chart;
 mod flora;
 mod flow;
 mod foliage;

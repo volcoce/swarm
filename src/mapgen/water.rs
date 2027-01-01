@@ -1,6 +1,7 @@
 //! How water spreads and runs. The planet and an area of it follow the same rules.
 
 use super::noise::{Grid, columns};
+use crate::world::{HIGH, LOW};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 /// Height, in levels, from which the land counts as mountain. Rivers rise above it.
@@ -125,6 +126,18 @@ pub fn drain(height: &Grid<f32>, rain: &Grid<f32>, still: &Grid<bool>) -> Drain 
 }
 
 impl Drain {
+    /// The bed of every river, which cuts through what closes its valley instead of filling it.
+    pub fn breach(&self, height: &Grid<f32>) -> Grid<f32> {
+        let mut bed = height.clone();
+        for (x, y) in self.order.iter().rev().copied() {
+            if let (Some(own), Some((u, v))) = (bed.get(x, y), self.outlet.get(x, y)) {
+                let below = bed.get(u, v).unwrap_or(own);
+                bed.set(u, v, below.min(own));
+            }
+        }
+        bed
+    }
+
     /// Gives flat water a slope toward its outlet.
     pub fn tilted(mut self, step: f32) -> Self {
         for (x, y) in self.order.iter().copied() {
@@ -174,6 +187,30 @@ pub fn erode(mut height: Grid<f32>, rain: &Grid<f32>, still: &Grid<bool>) -> Gri
         });
     }
     height
+}
+
+/// No ground stands higher than the given climb above the cell next to it.
+pub fn slide(height: &mut Grid<f32>, climb: f32) {
+    let mut look = |x: i16, y: i16, sides: [(i16, i16); 4]| {
+        let Some(own) = height.get(x, y) else {
+            return;
+        };
+        let most = sides.iter().filter_map(|(dx, dy)| {
+            let far = if *dx != 0 && *dy != 0 { 1.414 } else { 1.0 };
+            let next = height.get(x.saturating_add(*dx), y.saturating_add(*dy))?;
+            Some(climb.mul_add(far, next.max(0.0)))
+        });
+        let most = most.fold(own, f32::min);
+        height.set(x, y, most);
+    };
+    for (x, y) in columns() {
+        look(x, y, [(-1, 0), (-1, -1), (0, -1), (1, -1)]);
+    }
+    for y in (LOW..=HIGH).rev() {
+        for x in (LOW..=HIGH).rev() {
+            look(x, y, [(1, 0), (1, 1), (0, 1), (-1, 1)]);
+        }
+    }
 }
 
 /// The great rivers of a planet. Each one gathers enough water, and rises on high ground, even if

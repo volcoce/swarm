@@ -1,8 +1,10 @@
 use crate::{
+    chart::{Chart, SIDE},
     direction,
     ground::{ground_color, region_color},
     mapgen::{
-        AREA, Climate, Dry, INNER, LIMIT, Planet, Scene, Summer, Tile, Year, columns, length,
+        AREA, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Summer, Tile, WIDE, Year, column,
+        columns, length,
     },
     plants::{Home, Layer, Look, Plant, homes},
     player::Player,
@@ -174,7 +176,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 6_046_871_246_290_935_951);
+    assert_eq!(print_of(&again), 8_407_968_855_194_722_638);
 }
 
 #[test]
@@ -1030,6 +1032,7 @@ fn rivers_are_salty_at_their_mouth_and_fresh_above() {
 /// A river is deeper and faster in its middle, and flows somewhere.
 #[test]
 fn rivers_have_banks_and_a_current() {
+    let mut banks = false;
     for world in worlds() {
         let streams: Vec<_> = columns()
             .filter_map(|(x, y)| world.column(x, y)?.stream)
@@ -1038,8 +1041,10 @@ fn rivers_have_banks_and_a_current() {
         let moving = streams.iter().filter(|s| length(s.way.0, s.way.1) > 0.5);
         assert!(share(moving.count(), streams.len()) > 0.95);
         assert!(streams.iter().any(|s| s.middle > 0.5));
-        assert!(streams.iter().any(|s| s.middle < 0.5));
+        // A narrow stream has no room for banks.
+        banks |= streams.iter().any(|s| s.middle < 0.5);
     }
+    assert!(banks);
 }
 
 #[test]
@@ -1788,4 +1793,165 @@ fn each_climate_names_its_own_seasons() {
         ["Autumn", "Long winter", "Short summer", "Thaw"]
     );
     assert_eq!(names(24.0, 8.0, (3.0, 3.0)), ["Cool season", "Hot season"]);
+}
+
+/// A closer map shows the coasts and the heights of the wider one.
+#[test]
+fn closer_maps_follow_the_wider_ones() {
+    for planet in planets() {
+        let tile = planet.suggest();
+        // 32 tiles of the planet across, in cells of 5 km.
+        let frame = planet.frame(tile, WIDE);
+        let wide = planet.survey(frame, 1.0 / WIDE);
+        let mut shares: HashMap<(i16, i16), (usize, usize)> = HashMap::new();
+        for (x, y) in columns() {
+            let (u, v) = frame.place(f32::from(x), f32::from(y));
+            let (Some(u), Some(v), Some(spot)) = (column(u), column(v), wide.get(x, y)) else {
+                continue;
+            };
+            let count = shares.entry((u, v)).or_default();
+            count.0 = count.0.saturating_add(usize::from(spot.sea));
+            count.1 = count.1.saturating_add(1);
+        }
+        let known = shares
+            .iter()
+            .filter(|(at, _)| planet.sea.get(at.0, at.1).is_some());
+        let right = known.clone().filter(|(at, count)| {
+            planet.sea.get(at.0, at.1) == Some(share(count.0, count.1) > 0.5)
+        });
+        let part = share(right.count(), known.count());
+        assert!(part > 0.9, "{}: coast {part}", planet.seed);
+
+        let mut scene = Scene::region(planet, tile);
+        for zoom in [16_i16, 20] {
+            let spot = scene.suggest(planet);
+            let closer = scene.closer(planet, spot);
+            let mut cells: HashMap<(i16, i16), (f32, f32, usize)> = HashMap::new();
+            for (x, y) in columns() {
+                let half = zoom.div_euclid(2);
+                let to = |v: i16, middle: i16| {
+                    v.saturating_add(half)
+                        .div_euclid(zoom)
+                        .saturating_add(middle)
+                };
+                let cell = cells.entry((to(x, spot.0), to(y, spot.1))).or_default();
+                cell.0 += closer.ground.get(x, y).unwrap_or(0.0).max(0.0);
+                cell.1 += 1.0;
+                cell.2 = cell
+                    .2
+                    .saturating_add(usize::from(closer.sea.get(x, y) == Some(true)));
+            }
+            let (mut off, mut coast) = (0.0_f32, 0_usize);
+            for ((x, y), (sum, count, sea)) in &cells {
+                let own = scene.ground.get(*x, *y).unwrap_or(0.0).max(0.0);
+                off += (sum / count - own).abs();
+                let wet = f32::from(u16::try_from(*sea).unwrap_or(0)) / count > 0.5;
+                coast = coast.saturating_add(usize::from(scene.sea.get(*x, *y) != Some(wet)));
+            }
+            let off = off / f32::from(u16::try_from(cells.len()).unwrap_or(1));
+            let (low, high) = scene.range(spot, scene.reach());
+            assert!(
+                off < (high - low).mul_add(0.12, 2.0),
+                "{}: {off} m off between {low} and {high}",
+                planet.seed
+            );
+            assert!(share(coast, cells.len()) < 0.05, "{}: {coast}", planet.seed);
+            scene = closer;
+        }
+    }
+}
+
+/// The island keeps its shape, its mountains and its size, and no lake of ours lies on it.
+#[test]
+fn sardinia_is_still_sardinia_from_close() {
+    let earth = Planet::earth().unwrap_or_else(|| Planet::new(0));
+    let region = Scene::region(&earth, (12, -114));
+    let land: Vec<_> = columns()
+        .filter(|(x, y)| x.abs() < 130 && (-200..200).contains(y))
+        .filter(|(x, y)| region.sea.get(*x, *y) == Some(false))
+        .collect();
+    let area = f32::from(u16::try_from(land.len()).unwrap_or(0)) * 0.64 * 0.64;
+    assert!((21_000.0..27_000.0).contains(&area), "{area} km2");
+    let high = land.iter().filter_map(|(x, y)| region.ground.get(*x, *y));
+    let high = high.fold(0.0, f32::max);
+    assert!((1_200.0..2_000.0).contains(&high), "{high} m");
+    let lakes = land
+        .iter()
+        .filter(|(x, y)| region.lake.get(*x, *y) == Some(true))
+        .count();
+    assert_eq!(lakes, 0);
+    let long = |axis: fn(&(i16, i16)) -> i16| {
+        let values = || land.iter().map(axis);
+        values()
+            .max()
+            .unwrap_or(0)
+            .saturating_sub(values().min().unwrap_or(0))
+    };
+    let (wide, tall) = (long(|c| c.0), long(|c| c.1));
+    assert!(tall > wide.saturating_mul(3).div_euclid(2), "{wide} {tall}");
+}
+
+#[test]
+fn the_relief_of_the_earth_is_the_measured_one() {
+    let earth = Planet::earth().unwrap_or_else(|| Planet::new(0));
+    // Longitude, latitude, and the heights in meters between which the ground lies.
+    let places = [
+        ("Tibet", (88.0, 33.0), (4_300.0, 5_600.0)),
+        ("Paris", (2.35, 48.85), (10.0, 150.0)),
+        ("Mont Blanc", (6.86, 45.83), (2_500.0, 4_900.0)),
+        ("Amazon", (-60.0, -3.5), (1.0, 120.0)),
+        ("Denver", (-105.0, 39.7), (1_400.0, 1_900.0)),
+        ("Atlantic", (-55.0, 30.0), (-6_500.0, -2_000.0)),
+    ];
+    for (name, (across, up), (low, high)) in places {
+        let (x, y) = (across / 0.703_125 - 0.5, up / -0.351_562_5 - 0.5);
+        let height = earth.land.at(x, y, 0.01).height;
+        assert!((low..high).contains(&height), "{name}: {height} m");
+    }
+}
+
+/// Drainage follows from the place: nothing else may change it.
+#[test]
+fn drainage_follows_the_slope_the_water_and_the_climate() {
+    let ground = |slope, river, year| Ground {
+        rock: Province::Basin,
+        slope,
+        river,
+        shore: false,
+        year,
+    };
+    let (mild, desert, cold) = (
+        year(4.0, 20.0, 80.0, 80.0),
+        year(14.0, 34.0, 3.0, 3.0),
+        year(-30.0, 2.0, 30.0, 20.0),
+    );
+    let plain = ground(0.1, 0.0, mild).drainage();
+    assert!(ground(0.9, 0.0, mild).drainage() > plain + 10.0);
+    assert!(ground(0.1, 1.0, mild).drainage() < plain - 8.0);
+    assert!(ground(0.1, 0.0, desert).drainage() < plain - 10.0);
+    assert!(ground(0.1, 0.0, cold).drainage() < plain - 10.0);
+    let granite = Ground {
+        rock: Province::Shield,
+        ..ground(0.1, 0.0, mild)
+    };
+    assert!(granite.drainage() < plain);
+}
+
+#[test]
+fn the_map_of_a_planet_shows_land_and_sea() {
+    let planet = Planet::new(7);
+    for chart in [
+        Chart::planet(&planet),
+        Chart::country(&planet, planet.suggest()),
+    ] {
+        let bytes = chart.bytes();
+        let pixels = usize::from(SIDE).saturating_mul(usize::from(SIDE));
+        assert_eq!(bytes.len(), pixels.saturating_mul(4));
+        let blue = bytes
+            .chunks_exact(4)
+            .filter(|p| matches!(p, [r, _, b, _] if b > r && b.saturating_sub(*r) > 40))
+            .count();
+        let part = share(blue, pixels);
+        assert!((0.02..0.9).contains(&part), "{part}");
+    }
 }

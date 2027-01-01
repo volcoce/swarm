@@ -9,7 +9,9 @@ mod deposits;
 mod earth;
 mod flora;
 mod geology;
+mod globe;
 mod koppen;
+mod land;
 mod links;
 mod noise;
 mod ocean;
@@ -18,6 +20,8 @@ mod plates;
 mod relief;
 mod scene;
 mod sheet;
+mod soil;
+mod survey;
 mod tables;
 mod water;
 
@@ -27,10 +31,14 @@ pub use koppen::Dry;
 #[cfg(test)]
 pub use koppen::Summer;
 pub use koppen::{Climate, Year};
-pub use noise::{Grid, chance, columns, hash, length};
+pub use land::{Course, Spot, soft};
+pub use noise::{Grid, chance, column, columns, hash, length};
 pub use planet::{HALF, LIMIT, Planet, Tile};
-pub use scene::{AREA, INNER, LEVEL, Place, Scene, Stream};
+pub use scene::{AREA, INNER, LEVEL, Place, Scene, Stream, TILE};
 pub use sheet::Sheet;
+#[cfg(test)]
+pub use soil::Ground;
+pub use survey::{Frame, WIDE};
 
 use crate::{
     region::Salt,

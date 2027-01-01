@@ -1,0 +1,483 @@
+//! The ground of a whole planet at any place, however close it is seen. All maps draw the same
+//! ground, so a closer one shows more of it and never moves a coast, a range, a lake or a river.
+//!
+//! Places are counted in tiles from the middle of the planet, and heights in meters.
+
+use super::{
+    globe::Globe,
+    noise::{Grid, chance, column, columns, disk, length, rough, smooth},
+    scene::{TILE, WATER, meters},
+    water::AROUND,
+};
+use crate::world::{HIGH, LOW};
+
+/// How far a coast may leave the line between a tile of land and one of sea.
+const COAST: f32 = 0.5;
+/// Width of a valley, in tiles.
+const VALLEY: f32 = 0.11;
+/// Layers of the finest relief, half as wide each time.
+const LAYERS: u8 = 7;
+
+/// What the ground is made from: the tiles of a planet.
+pub struct Tiles<'a> {
+    pub seed: u16,
+    pub sea: &'a Grid<bool>,
+    pub lake: &'a Grid<bool>,
+    pub river: &'a Grid<bool>,
+    pub outlet: &'a Grid<(i16, i16)>,
+    pub flow: &'a Grid<f32>,
+    /// Height of the ground once its hollows are full, in levels.
+    pub surface: &'a Grid<f32>,
+    /// Depth of the sea, in meters below zero.
+    pub bed: &'a Grid<f32>,
+    pub sharp: &'a Grid<f32>,
+    /// The true relief, on the Earth.
+    pub globe: Option<Globe>,
+}
+
+/// A place and the height of the water there.
+pub type Point = (f32, f32, f32);
+
+/// The ground at one place.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Spot {
+    /// Height of the dry ground or of the water of a lake, or of the bed of the sea.
+    pub height: f32,
+    pub sea: bool,
+    pub lake: bool,
+}
+
+/// A part of a river, from one point to the next.
+#[derive(Clone, Copy, Debug)]
+pub struct Reach {
+    pub from: Point,
+    pub to: Point,
+}
+
+/// The way of a river through a tile.
+pub struct Course {
+    /// Place and height of the water.
+    pub points: Vec<Point>,
+    /// Cubic meters in a second.
+    pub flow: f32,
+    /// Whether water comes in at its start that no other part brings.
+    pub spring: bool,
+}
+
+pub struct Land {
+    seed: u16,
+    /// Above zero on land, and below in the sea.
+    side: Grid<f32>,
+    height: Grid<f32>,
+    bed: Grid<f32>,
+    /// How far the ground goes up and down, in meters.
+    relief: Grid<f32>,
+    lake: Grid<f32>,
+    /// The water of the lakes.
+    full: Grid<Option<f32>>,
+    pub courses: Vec<Course>,
+    /// The parts of rivers close to each tile.
+    near: Vec<Vec<Reach>>,
+    /// The true relief, on the Earth.
+    globe: Option<Globe>,
+}
+
+/// A smooth value between the middles of the tiles.
+pub fn soft(grid: &Grid<f32>, x: f32, y: f32) -> f32 {
+    let split = |v: f32| {
+        let v = v.clamp(f32::from(LOW), f32::from(HIGH));
+        let tile = column(v).unwrap_or(0);
+        let rest = v - f32::from(tile);
+        let side = |d: f32| (d + 0.5) * (d + 0.5) * 0.5;
+        (tile, [side(-rest), rest.mul_add(-rest, 0.75), side(rest)])
+    };
+    let ((u, across), (v, down)) = (split(x), split(y));
+    let inside = |v: i16| v.clamp(LOW, HIGH);
+    let mut total = 0.0;
+    for (dy, b) in (-1..=1).zip(down) {
+        for (dx, a) in (-1..=1).zip(across) {
+            let at = (inside(u.saturating_add(dx)), inside(v.saturating_add(dy)));
+            total = grid.get(at.0, at.1).unwrap_or(0.0).mul_add(a * b, total);
+        }
+    }
+    total
+}
+
+/// Goes from 0 to 1 without a corner.
+fn ease(share: f32) -> f32 {
+    let share = share.clamp(0.0, 1.0);
+    share * share * share.mul_add(-2.0, 3.0)
+}
+
+/// Gives the tiles without a value the mean of those around them.
+fn spread(grid: &Grid<Option<f32>>, other: f32) -> Grid<f32> {
+    Grid::from_fn(|x, y| {
+        grid.get(x, y).flatten().unwrap_or_else(|| {
+            let mut sum = (0.0_f32, 0.0_f32);
+            for (u, v, far) in disk(x, y, 2) {
+                if let Some(value) = grid.get(u, v).flatten() {
+                    let share = 1.0 / (far * far);
+                    sum = (value.mul_add(share, sum.0), sum.1 + share);
+                }
+            }
+            if sum.1 > 0.0 { sum.0 / sum.1 } else { other }
+        })
+    })
+}
+
+/// 1 where something is, and more where it stands alone, so that small ones do not vanish.
+fn presence(grid: &Grid<bool>, none: f32) -> Grid<f32> {
+    let is = |x: i16, y: i16| grid.get(x, y) == Some(true);
+    Grid::from_fn(|x, y| {
+        if !is(x, y) {
+            return none;
+        }
+        let around = AROUND
+            .iter()
+            .filter(|(dx, dy)| is(x.saturating_add(*dx), y.saturating_add(*dy)));
+        match around.count() {
+            0 => 1.7,
+            1 => 1.45,
+            2 => 1.2,
+            _ => 1.0,
+        }
+    })
+}
+
+impl Land {
+    pub fn of(mut tiles: Tiles) -> Self {
+        let globe = tiles.globe.take();
+        let get = |grid: &Grid<f32>, x, y| grid.get(x, y).unwrap_or(0.0);
+        let sea = |x, y| tiles.sea.get(x, y) == Some(true);
+        let lake = |x, y| tiles.lake.get(x, y) == Some(true);
+        let dry = Grid::from_fn(|x, y| !sea(x, y));
+        let height = spread(
+            &Grid::from_fn(|x, y| (!sea(x, y)).then(|| meters(get(tiles.surface, x, y)).max(4.0))),
+            4.0,
+        );
+        let relief = Grid::from_fn(|x, y| {
+            let high = get(&height, x, y);
+            // Young ranges are the roughest. Old and low ground only has hills.
+            let most = get(tiles.sharp, x, y).mul_add(1_300.0, high.mul_add(0.16, 25.0));
+            most.min(high * 0.85)
+        });
+        let mut land = Self {
+            seed: tiles.seed,
+            side: presence(&dry, -1.0),
+            bed: spread(
+                &Grid::from_fn(|x, y| sea(x, y).then(|| get(tiles.bed, x, y).min(-40.0))),
+                -40.0,
+            ),
+            lake: presence(tiles.lake, 0.0),
+            full: Grid::from_fn(|x, y| lake(x, y).then(|| get(&height, x, y))),
+            height,
+            relief,
+            courses: Vec::new(),
+            near: Vec::new(),
+            globe,
+        };
+        land.dig(&tiles);
+        land
+    }
+
+    /// Lays the rivers from one tile to the next.
+    fn dig(&mut self, tiles: &Tiles) {
+        let is = |grid: &Grid<bool>, at: (i16, i16)| grid.get(at.0, at.1) == Some(true);
+        let still = |at| is(tiles.sea, at) || is(tiles.lake, at);
+        let mut order: Vec<_> = columns()
+            .filter(|at| is(tiles.river, *at) && !is(tiles.sea, *at))
+            .map(|at| (tiles.surface.get(at.0, at.1).unwrap_or(0.0), at))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        // Rivers run at the bottom of the relief, and always down.
+        let mut level = Grid::from_fn(|x, y| {
+            if is(tiles.sea, (x, y)) {
+                return 0.0;
+            }
+            let own = self.height.get(x, y).unwrap_or(0.0);
+            if is(tiles.lake, (x, y)) {
+                return own;
+            }
+            self.relief.get(x, y).unwrap_or(0.0).mul_add(-0.55, own)
+        });
+        // Several tiles of a filled hollow have the same height, and each needs the next one.
+        for _ in 0..12 {
+            for (_, (x, y)) in &order {
+                if let Some((u, v)) = tiles.outlet.get(*x, *y).filter(|o| o != &(*x, *y)) {
+                    let below = level.get(u, v).unwrap_or(0.0);
+                    if !is(tiles.lake, (*x, *y)) && level.get(*x, *y).is_some_and(|l| l < below) {
+                        level.set(*x, *y, below);
+                    }
+                }
+            }
+        }
+        let middle = |at: (i16, i16)| {
+            let aside = |purpose| (chance(at.0, at.1, purpose, tiles.seed) - 0.5) * 0.5;
+            (
+                f32::from(at.0) + aside(82),
+                f32::from(at.1) + aside(83),
+                level.get(at.0, at.1).unwrap_or(0.0),
+            )
+        };
+        let ground = TILE * TILE * WATER;
+        for (_, from) in order {
+            let Some(to) = tiles.outlet.get(from.0, from.1).filter(|o| *o != from) else {
+                continue;
+            };
+            let water = |at: (i16, i16)| tiles.flow.get(at.0, at.1).unwrap_or(0.0);
+            let above: Vec<_> = AROUND
+                .iter()
+                .map(|(dx, dy)| (from.0.saturating_add(*dx), from.1.saturating_add(*dy)))
+                .filter(|at| is(tiles.river, *at) && !is(tiles.sea, *at))
+                .filter(|at| tiles.outlet.get(at.0, at.1) == Some(from))
+                .collect();
+            let total: f32 = above.iter().map(|at| water(*at)).sum();
+            let starts = if above.is_empty() {
+                vec![(None, 1.0)]
+            } else {
+                above
+                    .into_iter()
+                    .map(|at| (Some(at), water(at) / total.max(0.001)))
+                    .collect()
+            };
+            for (before, share) in starts {
+                let ends = (before.map(middle), middle(from), middle(to));
+                self.courses.push(Course {
+                    points: self.bend(ends, still(to)),
+                    flow: water(from) * share * ground,
+                    spring: is(tiles.lake, from),
+                });
+            }
+        }
+        self.sort();
+    }
+
+    /// The curve of a river through a tile, from the side where it comes in to the one where it
+    /// leaves. It goes on to the middle of a lake or of the sea.
+    fn bend(&self, (before, bend, next): (Option<Point>, Point, Point), ends: bool) -> Vec<Point> {
+        let half = |a: Point, b: Point| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5, (a.2 + b.2) * 0.5);
+        let start = before.map_or(bend, |at| half(at, bend));
+        let next = (next.0, next.1, next.2.min(bend.2));
+        let end = if ends { next } else { half(bend, next) };
+        (0..=24_u8)
+            .map(|step| {
+                let share = f32::from(step) / 24.0;
+                let along = |a: f32, b: f32| (b - a).mul_add(share, a);
+                let curve = |a: f32, b: f32, c: f32| along(along(a, b), along(b, c));
+                let (x, y) =
+                    self.wind(curve(start.0, bend.0, end.0), curve(start.1, bend.1, end.1));
+                (x, y, curve(start.2.max(bend.2), bend.2, end.2))
+            })
+            .collect()
+    }
+
+    /// Rivers wind around the straight way.
+    fn wind(&self, x: f32, y: f32) -> (f32, f32) {
+        let aside = |purpose: u8| {
+            let fine = smooth(x, y, 0.13, purpose.wrapping_add(2), self.seed) * 0.05;
+            let own = smooth(x, y, 0.4, purpose, self.seed).mul_add(0.16, fine);
+            smooth(x, y, 1.1, purpose, self.seed).mul_add(0.36, own)
+        };
+        (x + aside(56), y + aside(57))
+    }
+
+    /// Notes which rivers pass close to each tile.
+    fn sort(&mut self) {
+        self.near = columns().map(|_| Vec::new()).collect();
+        for course in &self.courses {
+            for (from, to) in course.points.iter().zip(course.points.iter().skip(1)) {
+                let (Some(x), Some(y)) = (column(from.0), column(from.1)) else {
+                    continue;
+                };
+                for (u, v, _) in disk(x, y, 1) {
+                    let gap = |tile: i16, place: f32| (f32::from(tile) - place).abs() - 0.5;
+                    if gap(u, from.0).max(gap(v, from.1)) < VALLEY * 2.5 {
+                        if let Some(list) = slot(u, v).and_then(|i| self.near.get_mut(i)) {
+                            list.push(Reach {
+                                from: *from,
+                                to: *to,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Distance to the closest river, and the height of its water.
+    pub fn river(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let list = self.near.get(slot(column(x)?, column(y)?)?)?;
+        list.iter()
+            .map(|Reach { from, to }| {
+                let (dx, dy) = (to.0 - from.0, to.1 - from.1);
+                let along = (x - from.0).mul_add(dx, (y - from.1) * dy);
+                let share = (along / dx.mul_add(dx, dy * dy).max(1.0e-9)).clamp(0.0, 1.0);
+                let far = length(dx.mul_add(share, from.0) - x, dy.mul_add(share, from.1) - y);
+                (far, (to.2 - from.2).mul_add(share, from.2))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    }
+
+    /// The ground at a place. `finest` is the width of the smallest shape that is still visible.
+    pub fn at(&self, x: f32, y: f32, finest: f32) -> Spot {
+        let layers = (1..LAYERS)
+            .take_while(|n| 0.5_f32.powi(i32::from(*n)) > finest)
+            .last()
+            .unwrap_or(1)
+            .saturating_add(1);
+        if let Some(globe) = &self.globe {
+            return self.known(globe, (x, y), finest, layers);
+        }
+        let relief = soft(&self.relief, x, y);
+        let height = soft(&self.height, x, y);
+        let side = soft(&self.side, x, y);
+        // Coasts are the most broken where mountains meet the sea.
+        let broken = (relief / 700.0).min(1.0).mul_add(0.25, COAST);
+        let side = if side.abs() < 1.0 {
+            rough(x, y, 0.9, layers, 70, self.seed).mul_add(broken, side)
+        } else {
+            side
+        };
+        if side < 0.0 {
+            let deep = soft(&self.bed, x, y);
+            let calm = rough(x, y, 1.7, layers.min(4), 71, self.seed).mul_add(0.25, 1.0);
+            return Spot {
+                height: (ease(side / -0.9) * calm)
+                    .mul_add(deep, side * 25.0)
+                    .min(-0.5),
+                sea: true,
+                lake: false,
+            };
+        }
+        if let Some(water) = self.pool(x, y, layers) {
+            return Spot {
+                height: water,
+                sea: false,
+                lake: true,
+            };
+        }
+        let shape = self.shape(x, y, relief, layers);
+        let mut height = relief.mul_add(shape, height);
+        // The land comes down to the sea.
+        height *= ease(side / 0.45).mul_add(0.97, 0.03);
+        height = height.max(side.mul_add(12.0, 1.0));
+        let pool = soft(&self.lake, x, y);
+        if let Some(level) = self.shoreline(x, y).filter(|_| pool > 0.1) {
+            // The ground climbs away from a lake, except where its river leaves.
+            height = height.max((pool - 0.5).mul_add(300.0, level).min(level));
+        }
+        if let Some((far, level)) = self.river(x, y) {
+            // Valleys are narrow in the mountains, and wide in the plains.
+            let wide = VALLEY / (relief / 900.0 + 0.45);
+            height = (height - level).mul_add(ease(far / wide), level);
+        }
+        Spot {
+            height: height.max(0.6),
+            sea: false,
+            lake: false,
+        }
+    }
+
+    /// The ground of the Earth, with shapes of our own where its points are too far from each other.
+    fn known(&self, globe: &Globe, (x, y): (f32, f32), finest: f32, layers: u8) -> Spot {
+        let known = globe.at(x, y, finest);
+        let fine = layers.saturating_sub(6);
+        let more = if fine == 0 {
+            0.0
+        } else {
+            rough(x, y, 0.12, fine, 60, self.seed)
+        };
+        let lake = more.mul_add(0.2, known.lake) > 0.5;
+        if known.sea && !lake {
+            // Only the first 200 meters of the sea are known that well.
+            let deep = soft(&self.bed, x, y).min(known.height);
+            let share = ease((known.height + 120.0) / -90.0);
+            return Spot {
+                height: (deep - known.height).mul_add(share, known.height).min(-0.5),
+                sea: true,
+                lake,
+            };
+        }
+        let height = if lake {
+            known.height
+        } else {
+            (known.relief * 0.3)
+                .min(known.height * 0.5)
+                .mul_add(more, known.height)
+        };
+        Spot {
+            height: height.max(0.6),
+            sea: false,
+            lake,
+        }
+    }
+
+    /// Whether the rivers must be found from the relief, because it is known better than they are.
+    pub const fn surveyed(&self) -> bool {
+        self.globe.is_some()
+    }
+
+    /// Share of a tile of the Earth that its lakes cover.
+    pub fn flooded(globe: &Globe, x: i16, y: i16) -> f32 {
+        let parts = [-0.375_f32, -0.125, 0.125, 0.375];
+        let sum: f32 = parts
+            .iter()
+            .flat_map(|dy| parts.map(move |dx| (f32::from(x) + dx, f32::from(y) + dy)))
+            .map(|(x, y)| globe.at(x, y, 1.0).lake)
+            .sum();
+        sum / 16.0
+    }
+
+    /// The relief, around 0 and mostly between -1 and 1. Its ridges are the lines where a noise
+    /// changes its side.
+    fn shape(&self, x: f32, y: f32, relief: f32, layers: u8) -> f32 {
+        let soft = rough(x, y, 1.0, layers, 60, self.seed);
+        let sharp = ((relief - 120.0) / 500.0).clamp(0.0, 1.0);
+        if sharp <= 0.0 {
+            return soft;
+        }
+        let bend = rough(x, y, 0.8, 3, 63, self.seed) * 0.25;
+        let ridges = rough(x + bend, y - bend, 0.85, layers.min(5), 48, self.seed)
+            .abs()
+            .mul_add(-2.6, soft.mul_add(0.5, 0.72));
+        (ridges - soft).mul_add(sharp, soft)
+    }
+
+    /// The height of the lake at a place, if there is one.
+    fn pool(&self, x: f32, y: f32, layers: u8) -> Option<f32> {
+        let share = soft(&self.lake, x, y);
+        if share <= 0.2 {
+            return None;
+        }
+        let edge = rough(x, y, 0.8, layers, 58, self.seed) * 0.3;
+        if share + edge <= 0.5 {
+            return None;
+        }
+        self.shoreline(x, y)
+    }
+
+    /// The water of the closest lake.
+    fn shoreline(&self, x: f32, y: f32) -> Option<f32> {
+        let (u, v) = (column(x)?, column(y)?);
+        disk(u, v, 1)
+            .filter_map(|(u, v, _)| {
+                let far = length(f32::from(u) - x, f32::from(v) - y);
+                Some((far, self.full.get(u, v).flatten()?))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, level)| level)
+    }
+
+    /// Climates and biomes never change along a straight line. This is where a place takes its own.
+    pub fn stray(&self, x: f32, y: f32) -> (f32, f32) {
+        let aside = |purpose| rough(x, y, 0.55, 4, purpose, self.seed) * 0.27;
+        (x + aside(65), y + aside(66))
+    }
+}
+
+/// The place of a tile in a list of all tiles.
+fn slot(x: i16, y: i16) -> Option<usize> {
+    usize::from(y.abs_diff(LOW))
+        .checked_mul(512)?
+        .checked_add(usize::from(x.abs_diff(LOW)))
+}

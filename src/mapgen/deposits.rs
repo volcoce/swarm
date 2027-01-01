@@ -4,7 +4,7 @@
 
 use super::{
     geology::{layer_at, ore_in},
-    links::{Zones, plain},
+    links::{Zones, back, plain},
     noise::{Grid, chance, columns, disk, length, roll},
     scene::Shore,
 };
@@ -267,7 +267,13 @@ fn settle(world: &mut World, spot: Cell, kind: Terrain, taken: &[Cell]) -> bool 
             kind if kind.tree() => far < 0.5 || pick < 0.45,
             _ => far < 0.5 || pick < 0.3,
         };
-        if covered {
+        // Nothing may block the top of a ramp.
+        let top = world.top(x, y, TOP).is_some_and(|(cell, _)| {
+            SIDES
+                .iter()
+                .any(|way| world.block(cell.offset(back(*way), -1)) == Some(Block::Ramp(*way)))
+        });
+        if covered && !top {
             before.extend(world.top(x, y, TOP));
             cover(world, x, y, kind);
         }
@@ -407,7 +413,9 @@ impl Vein {
             Some(Block::Solid(rock)) if rock == self.rock => {
                 world.set(cell, Block::Solid(Rock::Ore(self.ore, self.grade)));
             }
-            Some(Block::Floor(Terrain::Stone)) if self.rock == layer_at(world, cell) => {
+            Some(Block::Floor(Terrain::Stone))
+                if self.rock == layer_at(world, cell) && !world.outdoors(cell) =>
+            {
                 world.set(cell, Block::Floor(Terrain::Deposit(self.ore, self.grade)));
             }
             _ => {}
