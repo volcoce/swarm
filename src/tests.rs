@@ -2,11 +2,12 @@ use crate::{
     chart::{Chart, SIDE},
     direction,
     ground::{ground_color, region_color},
+    growth::{Growth, Life, PACE, Site as Kind, Spot, TRUNK},
     mapgen::{
-        AREA, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Summer, Tile, WIDE, Year,
-        column, columns, length,
+        AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Summer, Tile, WIDE,
+        Year, column, columns, length,
     },
-    plants::{Home, Layer, Look, Plant, homes},
+    plants::{Habitat, Home, Layer, Look, Plant, Soil, homes, lands},
     player::Player,
     region::{Salt, Zone},
     sky::{Fall, Site, Sky},
@@ -157,6 +158,7 @@ fn print_of(world: &World) -> u64 {
             Block::Floor(Terrain::Deposit(..)) => 9,
             Block::Floor(Terrain::Ice) => 19,
             Block::Floor(Terrain::Plant(plant)) => u64::from(plant.number()).saturating_add(100),
+            Block::Floor(Terrain::Sapling(plant)) => u64::from(plant.number()).saturating_add(400),
             Block::Floor(_) => 10,
         };
         (sum ^ kind).wrapping_mul(0x0100_0000_01b3)
@@ -182,7 +184,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 5_785_405_045_156_776_438);
+    assert_eq!(print_of(&again), 3_529_172_813_076_262_650);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -229,7 +231,7 @@ fn the_world_moves_along_and_comes_back() {
     assert_eq!(print_of(known), print_of(&world));
     let mut player = Player::at(world.start);
     for middle in [(1, 0), (2, 1), (9, 9), (1, 1), (0, 0)] {
-        let plots = atlas.plots(world.missing(middle).into_iter());
+        let plots = atlas.plots(world.missing(middle).into_iter(), 0);
         player.shift(world.gather(&atlas, middle, &plots));
         assert_eq!(world.middle, middle);
         assert_eq!(player.cell, world.start);
@@ -1688,9 +1690,20 @@ fn year(coldest: f32, warmest: f32, summer: f32, winter: f32) -> Year {
     }
 }
 
+/// The plants of a layer, from anywhere, that suit a climate.
+fn suited(year: &Year, homes: &[Home], layer: Layer) -> Vec<(Plant, f32)> {
+    let place = Habitat {
+        year: *year,
+        homes,
+        lands: lands::ALL,
+        soil: Soil::Plain,
+    };
+    Plant::suited(&place, |p| p.species().layer() == layer)
+}
+
 /// The names of the plants of a layer that live in a biome under a climate.
 fn growing(region: Region, year: &Year, layer: Layer) -> Vec<&'static str> {
-    Plant::suited(year, homes(region), |p| p.species().layer() == layer)
+    suited(year, homes(region), layer)
         .into_iter()
         .map(|(p, _)| p.name())
         .collect()
@@ -1788,7 +1801,7 @@ fn every_kind_of_plant_grows_somewhere() {
             let places = Region::ALL.map(homes).into_iter();
             for homes in places.chain([[Home::Bank].as_slice()]) {
                 for layer in [Layer::Tree, Layer::Bush, Layer::Herb] {
-                    let found = Plant::suited(&year, homes, |p| p.species().layer() == layer);
+                    let found = suited(&year, homes, layer);
                     seen.extend(found.into_iter().map(|(p, _)| p));
                 }
             }
@@ -2200,4 +2213,250 @@ fn a_river_floods_its_banks_and_runs_dry() {
         }
     }
     assert!(high && low);
+}
+
+/// Level ground of one kind where the plants given can grow, each layer with its share of room.
+fn field(low: i16, wide: i16, found: [&[&str]; 3], room: [f32; 3]) -> Growth {
+    let anchor = Anchor {
+        east: 0,
+        south: 0,
+        seed: 42,
+    };
+    let found = found.map(|names| {
+        let plants = names.iter().filter_map(|name| Plant::named(name));
+        plants.map(|plant| (plant, 1.0)).collect()
+    });
+    let mut growth = Growth::new(low, wide, anchor, 0);
+    let kind = Kind::new(found, room, false);
+    let site = growth.list(&Arc::new(vec![kind]));
+    for at in growth.columns() {
+        // One row in the middle is often walked.
+        let trail = at.1 == 0;
+        growth.put(at, Spot::Soil { site, trail }, None);
+    }
+    growth
+}
+
+/// Every plant of a piece of ground.
+fn alive(growth: &Growth) -> impl Iterator<Item = ((i16, i16), Life)> + '_ {
+    let all = growth.columns();
+    all.filter_map(|(x, y)| Some(((x, y), growth.get(x, y)?)))
+}
+
+fn count(growth: &Growth, name: &str) -> usize {
+    let plant = Plant::named(name);
+    alive(growth)
+        .filter(|(_, life)| Some(life.plant) == plant)
+        .count()
+}
+
+#[test]
+fn bare_ground_turns_into_a_wood_step_by_step() {
+    let found = [
+        ["Birch", "Beech"].as_slice(),
+        ["Hazel"].as_slice(),
+        ["Wood fern", "Fescue"].as_slice(),
+    ];
+    let mut growth = field(-64, 128, found, [1.2, 0.07, 0.4]);
+    let mut seen = Vec::new();
+    for turn in 1..=120_u8 {
+        growth.step(PACE);
+        if [2, 16, 60, 120].contains(&turn) {
+            let now = f32::from(growth.now());
+            let tall = alive(&growth)
+                .filter(|(_, life)| life.plant.tree() && life.height(now) >= TRUNK)
+                .count();
+            seen.push((
+                tall,
+                count(&growth, "Birch"),
+                count(&growth, "Beech"),
+                alive(&growth).count(),
+            ));
+        }
+    }
+    let [start, young, grown, old] = *seen.as_slice() else {
+        return;
+    };
+    // The herbs come first, then the trees.
+    assert!(start.0 < young.0 && start.3 > 1_000, "{seen:?}");
+    // Birches grow fast in the light. Beeches stand their shade, and replace them.
+    assert!(young.1 > young.2.saturating_mul(10), "{seen:?}");
+    assert!(grown.1 > old.1 && old.2 > old.1, "{seen:?}");
+    // The wood never closes: there is light and water for so many trees only.
+    for stage in [young, grown, old] {
+        assert!((0.03..0.3).contains(&share(stage.0, 16_384)), "{seen:?}");
+    }
+    // No tree closes a way.
+    assert!(!alive(&growth).any(|((_, y), life)| y == 0 && life.plant.tree()));
+    // All ages live side by side.
+    let now = f32::from(growth.now());
+    let ages: HashSet<_> = alive(&growth)
+        .filter(|(_, life)| life.plant.tree())
+        .filter_map(|(_, life)| column(life.age(now) / 25.0))
+        .collect();
+    assert!(ages.len() > 4, "{ages:?}");
+}
+
+#[test]
+fn seeds_fall_close_to_the_plants_they_come_from() {
+    let mut growth = field(-48, 96, [&["Oak"], &[], &[]], [1.2, 0.0, 0.0]);
+    let Some(oak) = Plant::named("Oak") else {
+        return;
+    };
+    let parent = Life {
+        plant: oak,
+        born: -60,
+    };
+    let spot = Spot::Soil {
+        site: 0,
+        trail: false,
+    };
+    for x in -6..=6_i16 {
+        growth.put((x.saturating_mul(7), 20), spot, Some(parent));
+    }
+    for _ in 0..5 {
+        growth.step(PACE);
+    }
+    let (near, far): (Vec<_>, Vec<_>) = alive(&growth)
+        .filter(|(_, life)| life.born > 0)
+        .partition(|((_, y), _)| (14..=26).contains(y));
+    // The strip along them is a seventh of the field. Far from them, few seeds ever land.
+    let (near, far) = (near.len(), far.len());
+    assert!(near.saturating_mul(3) > far && far > 0, "{near} {far}");
+}
+
+/// Two pieces of ground that overlap are made apart from each other.
+#[test]
+fn plants_do_not_depend_on_where_the_ground_ends() {
+    let found = [
+        ["Oak", "Birch"].as_slice(),
+        ["Hazel"].as_slice(),
+        ["Fescue", "Daisy"].as_slice(),
+    ];
+    let mut wide = field(-96, 192, found, [1.0, 0.1, 0.5]);
+    let mut close = field(-70, 130, found, [1.0, 0.1, 0.5]);
+    for growth in [&mut wide, &mut close] {
+        growth.scatter();
+        for _ in 0..3 {
+            growth.step(10);
+        }
+    }
+    // A step carries nothing further than a square and a crown.
+    for (x, y) in columns().filter(|(x, y)| x.abs().max(y.abs()) <= 24) {
+        assert_eq!(wide.get(x, y), close.get(x, y), "{x}, {y}");
+    }
+    assert!(alive(&close).count() > 5_000);
+}
+
+#[test]
+fn the_plants_of_the_world_change_with_the_years_and_leave_the_ways_open() {
+    let Some((planet, _)) = pairs().get(2) else {
+        return;
+    };
+    let atlas = Atlas::found(Arc::clone(planet), planet.suggest(), None, None);
+    let mut world = World::new(&atlas);
+    let before = print_of(&world);
+    let side = HIGH.saturating_sub(LOW).saturating_add(1);
+    let mut growth = world.plants(LOW, side);
+    for _ in 0..3 {
+        growth.step(PACE);
+    }
+    world.plant(&growth);
+    assert_eq!(world.years, 3);
+    assert_ne!(print_of(&world), before);
+    let (mut young, mut old) = (0_usize, 0_usize);
+    for (cell, block) in tops(&world) {
+        match block {
+            Block::Floor(Terrain::Sapling(tree)) => {
+                assert!(tree.tree() && world.open(cell), "{cell:?}");
+                young = young.saturating_add(1);
+            }
+            Block::Floor(Terrain::Plant(tree)) if tree.tree() => {
+                assert!(!world.open(cell), "{cell:?}");
+                let high = world
+                    .life(cell.0, cell.1)
+                    .map_or(0.0, |life| life.height(world.age()));
+                assert!(high >= TRUNK, "{cell:?}: {high} m");
+                old = old.saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+    assert!(young > 100 && old > 1_000, "{young} {old}");
+    // The ground that is made later has lived through the same years.
+    let plots = atlas.plots(std::iter::once((0, 0)), 3);
+    let mut later = World::new(&atlas);
+    later.years = 3;
+    assert!(later.gather(&atlas, (0, 0), &plots) == Cell(0, 0, 0));
+    let middle = || columns().filter(|(x, y)| x.abs().max(y.abs()) <= 60);
+    let same = middle().filter(|(x, y)| world.life(*x, *y) == later.life(*x, *y));
+    assert!(share(same.count(), middle().count()) > 0.9);
+    // All that could be reached still can, but for a few corners.
+    let (now, then) = (reach(&world).len(), reach(&World::new(&atlas)).len());
+    assert!(share(now, then) > 0.95, "{now} {then}");
+}
+
+/// The parts of the world whose plants grow at a longitude and a latitude.
+fn origin(earth: &Planet, (longitude, latitude): (f32, f32)) -> u8 {
+    earth.lands(longitude / 0.703_125, latitude / -0.351_562_5)
+}
+
+#[test]
+fn each_continent_has_its_own_plants() {
+    let earth = Planet::earth().unwrap_or_else(|| Planet::new(0));
+    for (name, place, part) in [
+        ("Kansas", (-98.0, 38.0), lands::NORTH),
+        ("Amazon", (-62.0, -5.0), lands::SOUTH),
+        ("Germany", (11.0, 50.0), lands::EURASIA),
+        ("Siberia", (100.0, 60.0), lands::EURASIA),
+        ("Congo", (22.0, -2.0), lands::AFRICA),
+        ("Kalahari", (22.0, -23.0), lands::AFRICA),
+        ("Borneo", (114.0, 1.0), lands::INDIES),
+        ("Australia", (134.0, -24.0), lands::OCEANIA),
+    ] {
+        assert_eq!(origin(&earth, place), part, "{name}");
+    }
+    // The same desert has other plants on the other side of the sea.
+    let trees = |lands: u8| -> Vec<_> {
+        let place = Habitat {
+            year: year(13.0, 33.0, 12.0, 10.0),
+            homes: homes(Region::SandDesert),
+            lands,
+            soil: Soil::Plain,
+        };
+        Plant::suited(&place, |p| p.species().layer() == Layer::Tree)
+            .into_iter()
+            .map(|(p, _)| p.name())
+            .collect()
+    };
+    let (sahara, sonora) = (trees(lands::AFRICA), trees(lands::NORTH));
+    assert!(sonora.contains(&"Saguaro"), "{sonora:?}");
+    assert!(!sahara.contains(&"Saguaro"), "{sahara:?}");
+    // Other planets have several parts too.
+    for planet in planets() {
+        let parts: HashSet<_> = tiles(planet)
+            .zip(columns())
+            .filter(|((_, tile), _)| !tile.region.ocean())
+            .map(|(_, (x, y))| planet.lands(f32::from(x), f32::from(y)))
+            .collect();
+        assert!(parts.len() > 3, "{}: {parts:?}", planet.seed);
+    }
+}
+
+#[test]
+fn plants_have_a_size_an_age_and_seeds() {
+    for plant in Plant::all() {
+        let species = plant.species();
+        let name = plant.name();
+        let grown = species.grown();
+        let old = f32::from(species.years);
+        assert!(grown > 0.0 && grown <= old, "{name}");
+        let heights = [0.0, 0.1, 0.3, 0.6, 1.0].map(|part| species.height(part * old));
+        assert!(heights.is_sorted(), "{name}: {heights:?}");
+        assert!(!species.ripe(0.0) && species.ripe(grown), "{name}");
+        if plant.tree() {
+            assert!(species.height(0.0) < TRUNK, "{name}");
+            assert!(species.height(old) > TRUNK, "{name}");
+        }
+    }
 }

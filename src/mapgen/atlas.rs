@@ -77,7 +77,7 @@ impl Atlas {
             first: Arc::new(blank),
             start: (0, 0),
         };
-        let (plot, start) = atlas.make((0, 0), None);
+        let (plot, start) = atlas.make((0, 0), None, 0);
         atlas.first = Arc::new(plot);
         atlas.start = start;
         atlas
@@ -149,17 +149,20 @@ impl Atlas {
         Site::of(&self.planet, self.home.frame.place(place.0, place.1))
     }
 
-    /// The plots asked for, made side by side.
-    pub fn plots(&self, wanted: impl Iterator<Item = Direction>) -> Vec<Arc<Plot>> {
+    /// The plots asked for, made side by side, with their plants after some years of the game.
+    pub fn plots(&self, wanted: impl Iterator<Item = Direction>, years: i16) -> Vec<Arc<Plot>> {
         std::thread::scope(|scope| {
             let mut jobs = Vec::new();
             for at in wanted {
                 jobs.push(scope.spawn(move || {
                     if at == (0, 0) {
-                        return Arc::clone(&self.first);
+                        if years == 0 {
+                            return Arc::clone(&self.first);
+                        }
+                        return Arc::new(self.make(at, None, years).0);
                     }
                     let home = along(self.start, at, PLOT.saturating_neg());
-                    Arc::new(self.make(at, Some(home)).0)
+                    Arc::new(self.make(at, Some(home), years).0)
                 }));
             }
             jobs.into_iter().filter_map(|job| job.join().ok()).collect()
@@ -167,8 +170,9 @@ impl Atlas {
     }
 
     /// Makes one plot. Without a start, it looks for one.
-    fn make(&self, at: Direction, start: Option<Direction>) -> (Plot, Direction) {
-        let world = self.draw(at, start);
+    fn make(&self, at: Direction, start: Option<Direction>, years: i16) -> (Plot, Direction) {
+        let mut world = self.draw(at, start);
+        world.grow(years);
         (world.cut_out(at), (world.start.0, world.start.1))
     }
 

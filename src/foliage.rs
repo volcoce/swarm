@@ -2,7 +2,7 @@
 
 use crate::{
     ground::{SNOW, mix},
-    plants::{Form, Look, Plant},
+    plants::{Form, Layer, Look, Plant},
 };
 use macroquad::prelude::{
     Color, Vec2, draw_circle, draw_line, draw_rectangle, draw_triangle, vec2,
@@ -10,8 +10,13 @@ use macroquad::prelude::{
 
 /// Pixels in a tile below which small plants are only a spot.
 const FAR: f32 = 13.0;
-/// Trees are taller than their tile, so that a wood closes over the ground.
-const TALL: f32 = 1.65;
+/// Columns that a plant of one meter covers on the screen, from its foot to its top. Taller ones
+/// are drawn smaller than they are, or a single tree would hide the whole view.
+const TALL: f32 = 0.6;
+/// The same for a drawing of size 1, for trees, bushes and low plants.
+const DRAWN: [f32; 3] = [0.88, 0.5, 0.45];
+/// Low plants smaller than this could not be seen.
+const LEAST: f32 = 0.55;
 const BARK: u32 = 0x6f_52_3a;
 const STRAW: u32 = 0xc8_ac_68;
 const WITHERED: u32 = 0x94_7c_58;
@@ -40,6 +45,11 @@ pub fn crown_color(look: &Look, white: bool) -> u32 {
     }
     let leaf = leaf_color(look, white);
     look.bloom.map_or(leaf, |bloom| mix(leaf, bloom, 0.55))
+}
+
+/// How tall a plant of some height in meters is drawn, in columns.
+pub fn stature(height: f32) -> f32 {
+    height.max(0.0).sqrt() * TALL
 }
 
 /// Draws around the foot of a plant, in shares of a tile.
@@ -125,7 +135,7 @@ const LOW: [(f32, f32); 6] = [
 
 /// Draws a plant on its tile.
 pub fn draw(
-    plant: Plant,
+    (plant, height): (Plant, f32),
     look: &Look,
     (shade, white): (u8, bool),
     at: Vec2,
@@ -145,10 +155,16 @@ pub fn draw(
         ((luck - 0.5) * shift).mul_add(s, at.x),
         ((turn - 0.5) * shift).mul_add(s, at.y),
     );
+    let [tall, middling, low] = DRAWN;
+    let size = match species.layer() {
+        Layer::Tree => stature(height) / tall,
+        Layer::Bush => stature(height) / middling,
+        Layer::Herb => (stature(height) / low).max(LEAST),
+    };
     let brush = Brush {
         at,
         s,
-        size: species.size * luck.mul_add(0.26, 0.86) * if tree { TALL } else { 1.0 },
+        size: size * luck.mul_add(0.16, 0.92),
         color,
     };
     let leaf = leaf_color(look, white);

@@ -2,7 +2,8 @@
 
 pub use crate::region::Region;
 use crate::{
-    mapgen::{Anchor, Atlas, Place, Stream, hash},
+    growth::{Growth, Life, PACE, Site as Soil, Spot, TRUNK},
+    mapgen::{self, Anchor, Atlas, Place, Stream, hash},
     plants::Plant,
     region::{Salt, Zone},
     sky::{Site, Sky},
@@ -145,6 +146,8 @@ pub enum Terrain {
     Stone,
     /// Trees block the way, and lower plants can be stepped over.
     Plant(Plant),
+    /// A tree that is still too small to block the way.
+    Sapling(Plant),
     Boulder,
     Clay,
     Water,
@@ -165,7 +168,7 @@ impl Terrain {
         match self {
             Self::Ground => "Open ground",
             Self::Stone => "Stone floor",
-            Self::Plant(plant) => plant.name(),
+            Self::Plant(plant) | Self::Sapling(plant) => plant.name(),
             Self::Boulder => "Boulder",
             Self::Clay => "Clay",
             Self::Water => "Water",
@@ -286,6 +289,9 @@ pub struct Column {
     pub stream: Option<Stream>,
     /// Which height of its river changes it.
     pub turn: Option<Turn>,
+    /// The number of its kind of place for the plants, and the year when its plant came up.
+    pub site: u32,
+    pub born: i16,
 }
 
 /// How a column answers to the height of a river.
@@ -307,6 +313,8 @@ const BARE: Column = Column {
     bank: 1.0,
     stream: None,
     turn: None,
+    site: 0,
+    born: 0,
 };
 
 /// A piece in its place, and how many levels its own level 0 lies above that of the world.
@@ -314,6 +322,8 @@ const BARE: Column = Column {
 struct Slot {
     chunk: Arc<Chunk>,
     lift: i16,
+    /// The kinds of places that its columns count.
+    sites: Arc<Vec<Soil>>,
 }
 
 /// A finished square of ground, that never changes whatever lies around it.
@@ -323,6 +333,7 @@ pub struct Plot {
     /// Levels from the sea to its own level 0.
     datum: i16,
     chunks: Vec<Arc<Chunk>>,
+    sites: Arc<Vec<Soil>>,
 }
 
 /// One square piece of the map.
@@ -447,6 +458,10 @@ pub struct World {
     pub start: Cell,
     /// The date and the weather.
     pub sky: Sky,
+    /// The years of the game that the plants have lived through.
+    pub years: i16,
+    /// The kinds of places for the plants, while the ground is being made.
+    pub sites: Arc<Vec<Soil>>,
     slots: Vec<Slot>,
 }
 
@@ -485,7 +500,7 @@ impl World {
     pub fn with(atlas: &Atlas, plots: impl Iterator<Item = Direction>) -> Self {
         let mut world = Self::empty(atlas.seed());
         world.place = atlas.place();
-        world.gather(atlas, (0, 0), &atlas.plots(plots));
+        world.gather(atlas, (0, 0), &atlas.plots(plots, 0));
         let (x, y) = atlas.start();
         let level = world.top(x, y, TOP).map_or(0, |(cell, _)| cell.2);
         world.start = Cell(x, y, level);
@@ -498,6 +513,7 @@ impl World {
         let bare = Slot {
             chunk: Arc::new(Chunk::new()),
             lift: 0,
+            sites: Arc::default(),
         };
         Self {
             anchor: Anchor {
@@ -510,6 +526,8 @@ impl World {
             first: 0,
             start: Cell::default(),
             sky: Sky::over(Site::default(), 0),
+            years: 0,
+            sites: Arc::default(),
             slots: vec![bare; CHUNKS],
         }
     }
@@ -565,6 +583,7 @@ impl World {
                     Some(Slot {
                         chunk: Arc::clone(plot.chunks.get(chunk?)?),
                         lift: plot.datum.saturating_sub(datum),
+                        sites: Arc::clone(&plot.sites),
                     })
                 },
             );
@@ -577,6 +596,7 @@ impl World {
             first,
             start,
             sky,
+            years,
             ..
         } = old;
         self.middle = middle;
@@ -585,6 +605,7 @@ impl World {
         self.place = place;
         self.first = first;
         self.sky = sky;
+        self.years = years;
         self.sky.base = datum;
         let (x, y) = atlas.start();
         let home = |v: i16, plot: i16| v.saturating_sub(plot.saturating_mul(PLOT));
@@ -606,7 +627,129 @@ impl World {
             at,
             datum: self.datum,
             chunks,
+            sites: Arc::clone(&self.sites),
         }
+    }
+
+    /// The plant that stands on the ground of a column.
+    pub fn life(&self, x: i16, y: i16) -> Option<Life> {
+        let column = self.column(x, y)?;
+        let Block::Floor(Terrain::Plant(plant) | Terrain::Sapling(plant)) =
+            self.block(Cell(x, y, column.ground))?
+        else {
+            return None;
+        };
+        Some(Life {
+            plant,
+            born: column.born,
+        })
+    }
+
+    /// Puts a plant on the ground of a column, or takes it away. A tree that is high enough at the
+    /// given year blocks the way.
+    pub fn sow(&mut self, (x, y): (i16, i16), life: Option<Life>, now: i16) {
+        let Some((slot, place)) = locate(x, y) else {
+            return;
+        };
+        let Some(Slot { chunk, .. }) = self.slots.get_mut(slot) else {
+            return;
+        };
+        let Some(column) = Arc::make_mut(chunk).columns.get_mut(place) else {
+            return;
+        };
+        let level = column.ground;
+        let terrain = life.map_or(Terrain::Ground, |life| {
+            column.born = life.born;
+            if life.plant.tree() && life.height(f32::from(now)) < TRUNK {
+                Terrain::Sapling(life.plant)
+            } else {
+                Terrain::Plant(life.plant)
+            }
+        });
+        if let Some(height) = height_of(level) {
+            Arc::make_mut(chunk).set(place, height, Block::Floor(terrain));
+        }
+    }
+
+    /// The year of the plants on the present day, in years since the start of the game. They live
+    /// faster than the days go by.
+    pub fn age(&self) -> f32 {
+        let part = (self.sky.years() - f32::from(self.years)).clamp(0.0, 1.0);
+        (part + f32::from(self.years)) * f32::from(PACE)
+    }
+
+    /// The plants of a square of ground, as they stand.
+    pub fn plants(&self, low: i16, wide: i16) -> Growth {
+        let now = self.years.saturating_mul(PACE);
+        let mut growth = Growth::new(low, wide, self.anchor, now);
+        for (x, y) in growth.columns() {
+            let Some((slot, column)) = self
+                .slot_at(x, y)
+                .and_then(|slot| Some((slot, slot.chunk.columns.get(locate(x, y)?.1)?)))
+            else {
+                continue;
+            };
+            let sites = if slot.sites.is_empty() {
+                &self.sites
+            } else {
+                &slot.sites
+            };
+            let level = column.ground.saturating_add(slot.lift);
+            let soft = matches!(
+                self.block(Cell(x, y, level)),
+                Some(Block::Floor(
+                    Terrain::Ground | Terrain::Plant(_) | Terrain::Sapling(_)
+                ))
+            );
+            if soft {
+                let first = growth.list(sites);
+                let site = first.saturating_add(column.site);
+                let trail = self.trail(Cell(x, y, level));
+                growth.put((x, y), Spot::Soil { site, trail }, self.life(x, y));
+            }
+        }
+        growth
+    }
+
+    /// Whether a cell leads to a ramp or to a ford. No tree grows there, or it would close the way.
+    fn trail(&self, cell: Cell) -> bool {
+        SIDES.iter().any(|way| {
+            let other = cell.offset(*way, 0);
+            matches!(
+                self.block(other),
+                Some(Block::Ramp(_) | Block::Floor(Terrain::Ford))
+            ) || matches!(self.block(other.offset((0, 0), -1)), Some(Block::Ramp(_)))
+        })
+    }
+
+    /// Changes the plants to those of a later year.
+    pub fn plant(&mut self, grown: &Growth) {
+        self.years = grown.now().div_euclid(PACE);
+        for (x, y) in grown.columns() {
+            let (old, new) = (self.life(x, y), grown.get(x, y));
+            let young = old.is_some_and(|life| {
+                let ground = self.column(x, y).map_or(0, |c| c.ground);
+                life.plant.tree()
+                    && self.block(Cell(x, y, ground))
+                        != Some(Block::Floor(Terrain::Plant(life.plant)))
+            });
+            if old != new || young {
+                self.sow((x, y), new, grown.now());
+            }
+        }
+    }
+
+    /// Lets the plants of a piece of ground that is being made live through some years.
+    pub fn grow(&mut self, years: i16) {
+        if years <= 0 {
+            return;
+        }
+        let side = mapgen::HIGH.saturating_sub(mapgen::LOW).saturating_add(1);
+        let mut growth = self.plants(mapgen::LOW, side);
+        for _ in 0..years {
+            growth.step(PACE);
+        }
+        self.plant(&growth);
     }
 
     fn slot_at(&self, x: i16, y: i16) -> Option<&Slot> {
@@ -665,7 +808,7 @@ impl World {
 
     pub fn column(&self, x: i16, y: i16) -> Option<Column> {
         let (slot, column) = locate(x, y)?;
-        let Slot { chunk, lift } = self.slots.get(slot)?;
+        let Slot { chunk, lift, .. } = self.slots.get(slot)?;
         let column = chunk.columns.get(column)?;
         Some(Column {
             ground: column.ground.saturating_add(*lift),
@@ -748,7 +891,7 @@ impl World {
     /// The content of a cell, or nothing outside the map.
     pub fn block(&self, cell: Cell) -> Option<Block> {
         let (slot, column) = locate(cell.0, cell.1)?;
-        let Slot { chunk, lift } = self.slots.get(slot)?;
+        let Slot { chunk, lift, .. } = self.slots.get(slot)?;
         let level = cell.2.saturating_sub(*lift);
         match height_of(level) {
             _ if !(BOTTOM..=TOP).contains(&cell.2) => None,
@@ -846,7 +989,7 @@ impl World {
     /// The first thing met when looking straight down a column from a level.
     pub fn top(&self, x: i16, y: i16, level: i16) -> Option<(Cell, Block)> {
         let (chunk, column) = locate(x, y)?;
-        let Slot { chunk, lift } = self.slots.get(chunk)?;
+        let Slot { chunk, lift, .. } = self.slots.get(chunk)?;
         let mut own = level
             .saturating_sub(*lift)
             .min(chunk.crest.get(column).copied()?);

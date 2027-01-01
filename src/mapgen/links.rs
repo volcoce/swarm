@@ -122,7 +122,8 @@ pub const fn back((dx, dy): Direction) -> Direction {
 pub fn plain(block: Option<Block>) -> bool {
     match block {
         Some(Block::Floor(Terrain::Plant(plant))) => !plant.tree(),
-        block => block == Some(Block::Floor(Terrain::Ground)),
+        Some(Block::Floor(kind)) => matches!(kind, Terrain::Ground | Terrain::Sapling(_)),
+        _ => false,
     }
 }
 

@@ -18,6 +18,7 @@ mod noise;
 mod ocean;
 mod planet;
 mod plates;
+mod realms;
 mod relief;
 mod scene;
 mod sheet;
@@ -34,7 +35,7 @@ pub use koppen::Dry;
 pub use koppen::Summer;
 pub use koppen::{Climate, Year};
 pub use land::{Course, Spot, soft};
-pub use noise::{Anchor, Grid, HIGH, LOW, chance, column, columns, hash, length};
+pub use noise::{Anchor, Grid, HIGH, LOW, chance, column, columns, disk, hash, length};
 pub use planet::{HALF, LIMIT, Planet, Tile};
 pub use scene::{AREA, INNER, LEVEL, Place, Scene, Stream, TILE};
 pub use sheet::Sheet;
@@ -43,16 +44,21 @@ pub use soil::Ground;
 pub use survey::{Frame, WIDE};
 
 use crate::{
+    growth::Growth,
     region::Salt,
     world::{Block, Cell, Column, DEEP, PLOT, Province, Region, Rock, Terrain, World},
 };
 use flora::Flora;
 use links::Zones;
 use relief::Relief;
+use std::sync::Arc;
 
 /// Columns on each side of the middle of a map that the finished plot keeps. The others are only
 /// there so that its edges come out as they do in the next plot.
 const KEPT: i16 = PLOT / 2;
+
+/// The year when a plant put by hand has come up.
+const BEFORE: i16 = -30;
 
 /// Whether a column is kept, and so are some columns around it.
 fn kept(x: i16, y: i16, around: i16) -> bool {
@@ -69,7 +75,9 @@ pub fn fill(world: &mut World, planet: &Planet, scene: &Scene, start: Option<(i1
     world.anchor = scene.anchor;
     world.datum = relief.datum;
     let mut flora = Flora::of(planet, scene, relief.datum);
-    raise(world, &relief, &mut flora);
+    let growth = flora.cover(&relief);
+    world.sites = Arc::clone(&flora.sites);
+    raise(world, &relief, &flora, &growth);
     let floors = caves::floors(world);
     caves::hollow(world, &floors);
     // The plot has to be whole on its own, since the others are not there yet.
@@ -107,23 +115,27 @@ const fn soil(region: Region) -> (i16, Rock) {
 }
 
 /// Fills each column with ground and covers it.
-fn raise(world: &mut World, relief: &Relief, flora: &mut Flora) {
+fn raise(world: &mut World, relief: &Relief, flora: &Flora, growth: &Growth) {
     for piece in World::pieces().filter(|(x, y)| (LOW..HIGH).contains(x) && (LOW..HIGH).contains(y))
     {
         for (x, y) in World::piece(piece) {
-            raise_column(world, relief, flora, (x, y));
+            raise_column(world, relief, (flora, growth), (x, y));
         }
         world.pack(piece);
     }
 }
 
-fn raise_column(world: &mut World, relief: &Relief, flora: &mut Flora, (x, y): (i16, i16)) {
+fn raise_column(
+    world: &mut World,
+    relief: &Relief,
+    (flora, growth): (&Flora, &Growth),
+    (x, y): (i16, i16),
+) {
     let (Some(level), Some(region)) = (relief.level.get(x, y), relief.region.get(x, y)) else {
         return;
     };
     let province = relief.province.get(x, y).unwrap_or(Province::Basin);
-    let middle = relief.broad.get(x, y).unwrap_or(level);
-    let cover = geology::cover(x, y, level, middle, world.anchor);
+    let cover = flora.layers.get(x, y).unwrap_or(level);
     world.set_column(
         x,
         y,
@@ -137,6 +149,8 @@ fn raise_column(world: &mut World, relief: &Relief, flora: &mut Flora, (x, y): (
             bank: relief.bank.get(x, y).map_or(0.0, |s| s.far),
             stream: relief.stream.get(x, y).flatten(),
             turn: relief.turn.get(x, y).flatten(),
+            site: flora.site.get(x, y).unwrap_or(0),
+            born: BEFORE,
         },
     );
     let (soil, ground) = soil(region);
@@ -152,10 +166,13 @@ fn raise_column(world: &mut World, relief: &Relief, flora: &mut Flora, (x, y): (
         Terrain::Water
     } else if relief.ice.get(x, y) == Some(true) {
         Terrain::Ice
+    } else if flora.boulder.get(x, y) == Some(true) {
+        Terrain::Boulder
     } else {
-        let far = |grid: &Grid<scene::Shore>| grid.get(x, y).map_or(9_999.0, |s| s.far);
-        let water = (far(&relief.shore), far(&relief.spray));
-        flora.grow(x, y, level, region, water)
+        Terrain::Ground
     };
     world.set(Cell(x, y, level), Block::Floor(terrain));
+    if let Some(life) = growth.get(x, y) {
+        world.sow((x, y), Some(life), growth.now());
+    }
 }

@@ -86,7 +86,7 @@ impl Player {
         held: Option<Direction>,
         pressed: Option<Direction>,
     ) {
-        // The ice may melt under the feet, or on the way.
+        // The ice may melt and a tree may grow under the feet, or on the way.
         if !world.open(self.cell) {
             self.stop();
             self.path.clear();

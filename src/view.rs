@@ -1,7 +1,7 @@
 //! Draws the map from above at a slight tilt: one level up shifts a tile up the screen.
 
 use crate::{
-    foliage,
+    foliage::{self, stature},
     ground::{SNOW, ground_color, mix, pick, shallow_color, water_color},
     mapgen::{AREA, Stream, hash},
     overview::Overview,
@@ -94,16 +94,24 @@ pub fn veil(cell: Cell, block: Block, (x, y, height): (f32, f32, f32)) -> f32 {
     if row <= y || f32::from(roof(cell, block)) <= height {
         return 1.0;
     }
-    let tree = if matches!(block, Block::Floor(kind) if kind.tree()) {
-        1.1
-    } else {
-        0.0
-    };
-    let edge = f32::from(roof(cell, block)).mul_add(-LIFT, row) - 0.5 - tree;
+    let edge = f32::from(roof(cell, block)).mul_add(-LIFT, row) - 0.5;
     let feet = height.mul_add(-LIFT, y) + 0.35;
     let aside = (f32::from(cell.0) - x).abs() - 1.0;
     let below = (edge - feet) * 2.0;
     (1.0 - VEIL).mul_add(aside.max(below).clamp(0.0, 1.0), VEIL)
+}
+
+/// Opacity of a plant that is drawn some columns tall. It drops where its crown hides the player.
+pub fn sheer(cell: Cell, tall: f32, (x, y, height): (f32, f32, f32)) -> f32 {
+    let foot = f32::from(cell.2).mul_add(-LIFT, f32::from(cell.1));
+    let feet = height.mul_add(-LIFT, y);
+    let aside = (f32::from(cell.0) - x).abs();
+    let hides = f32::from(cell.1) > y && foot - tall < feet && foot > feet - 1.0;
+    if hides && aside < tall.mul_add(0.42, 0.4) {
+        VEIL
+    } else {
+        1.0
+    }
 }
 
 /// Height at which a block is seen from above. The cut through solid ground is a level higher.
@@ -455,7 +463,8 @@ impl View {
             return;
         }
         let ceiling = self.ceiling(world, player);
-        clear_background(Color::from_hex(if self.landscape(world, player) {
+        let landscape = self.landscape(world, player);
+        clear_background(Color::from_hex(if landscape {
             0x31_8c_a0
         } else {
             0x1c_20_26
@@ -473,11 +482,7 @@ impl View {
             alpha: 1.0,
             bared: false,
             // The open landscape stays bright from a summit. A cut needs stronger depth.
-            clarity: if self.landscape(world, player) {
-                0.988
-            } else {
-                0.93
-            },
+            clarity: if landscape { 0.988 } else { 0.93 },
             grid: self.grid,
         };
         let columns: Vec<_> = (LOW..=HIGH)
@@ -499,7 +504,9 @@ impl View {
                     // High ground reaches the screen from far away, and so does the foot of a cliff.
                     let at = |z: i16| f32::from(z).mul_add(-LIFT, f32::from(y)) - self.center.1;
                     let reach = half_height / scale + 2.5;
-                    at(roof(*cell, *block)) < reach && at(foot(world, *cell, ceiling)) > -reach
+                    // The tallest trees reach the screen from further below.
+                    at(roof(*cell, *block)) < reach + 4.0
+                        && at(foot(world, *cell, ceiling)) > -reach
                 })
                 .map(|(cell, block)| {
                     let bared = world
@@ -529,6 +536,11 @@ impl View {
                 if let Block::Floor(kind) = block {
                     let at = canvas.middle(world, *cell);
                     let dress = Dress::of(world, *cell, *kind, shade, self.time);
+                    let tall = dress.look.map_or(0.0, |(_, height, _)| stature(height));
+                    let canvas = Canvas {
+                        alpha: canvas.alpha.min(sheer(*cell, tall, position)),
+                        ..*canvas
+                    };
                     decoration(*kind, dress, at, scale, |hex| canvas.tone(hex, cell.2));
                 }
             }
@@ -725,13 +737,33 @@ fn level_name(level: i16) -> String {
     }
 }
 
-/// The words for the block under the mouse, on the present day.
-fn describe(world: &World, cell: Cell, block: Block) -> String {
-    let state = if let Block::Floor(Terrain::Plant(plant)) = block {
-        let [shade, ..] = world.luck(cell.0, cell.1);
-        look_of(world, cell, plant, shade).words()
+/// The height of a plant, and whether it is young or old.
+fn size_of(plant: Plant, age: f32) -> String {
+    let species = plant.species();
+    let height = species.height(age);
+    let stage = if !species.ripe(age) {
+        ", young"
+    } else if age > f32::from(species.years) * 0.6 {
+        ", old"
     } else {
         ""
+    };
+    if height < 1.0 {
+        format!(", {:.0} cm{stage}", (height * 100.0).max(1.0))
+    } else {
+        format!(", {height:.0} m{stage}")
+    }
+}
+
+/// The words for the block under the mouse, on the present day.
+fn describe(world: &World, cell: Cell, block: Block) -> String {
+    let state = if let Block::Floor(Terrain::Plant(plant) | Terrain::Sapling(plant)) = block {
+        let [shade, ..] = world.luck(cell.0, cell.1);
+        let age = age_of(world, cell);
+        let words = look_of(world, cell, plant, shade).words();
+        format!("{}{words}", size_of(plant, age))
+    } else {
+        String::new()
     };
     let name = match block {
         Block::Floor(kind @ (Terrain::Water | Terrain::Ford)) => {
@@ -762,8 +794,8 @@ fn describe(world: &World, cell: Cell, block: Block) -> String {
 #[derive(Clone, Copy)]
 struct Dress {
     shade: u8,
-    /// How the plant of the tile looks.
-    look: Option<(Plant, Look)>,
+    /// The plant of the tile, its height and how it looks.
+    look: Option<(Plant, f32, Look)>,
     /// Whether snow lies on it.
     white: bool,
     /// Whether the water is frozen.
@@ -779,7 +811,22 @@ struct Dress {
 pub fn look_of(world: &World, cell: Cell, plant: Plant, shade: u8) -> Look {
     let date = world.sky.date() + if world.sky.south() { 0.5 } else { 0.0 };
     let luck = f32::from(shade) / 256.0;
-    plant.look(&world.sky.band(cell.2), date, luck)
+    let look = plant.look(&world.sky.band(cell.2), date, luck);
+    if plant.species().ripe(age_of(world, cell)) {
+        return look;
+    }
+    // Young plants bear neither flowers nor fruit.
+    Look {
+        bloom: None,
+        fruit: None,
+        ..look
+    }
+}
+
+/// The years that the plant of a cell has lived.
+pub fn age_of(world: &World, cell: Cell) -> f32 {
+    let born = world.column(cell.0, cell.1).map_or(0, |c| c.born);
+    (world.age() - f32::from(born)).max(0.0)
 }
 
 impl Dress {
@@ -793,7 +840,11 @@ impl Dress {
             stream: column.and_then(|c| c.stream),
             foam: water && falls(world, cell.offset((0, -1), 0), cell.2),
             look: match kind {
-                Terrain::Plant(plant) => Some((plant, look_of(world, cell, plant, shade))),
+                Terrain::Plant(plant) | Terrain::Sapling(plant) => {
+                    let age = age_of(world, cell);
+                    let height = plant.species().height(age);
+                    Some((plant, height, look_of(world, cell, plant, shade)))
+                }
                 _ => None,
             },
             white: world.sky.band(cell.2).snow > 6.0 && world.outdoors(cell),
@@ -1000,9 +1051,9 @@ fn decoration(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32)
             block(-0.21, 0.07, 0.06, 0.11, 0x70_80_4b);
             block(-0.11, 0.03, 0.06, 0.13, 0x70_80_4b);
         }
-        Terrain::Plant(_) => {
-            if let Some((plant, look)) = dress.look {
-                foliage::draw(plant, &look, (shade, dress.white), at, s, &color);
+        Terrain::Plant(_) | Terrain::Sapling(_) => {
+            if let Some((plant, height, look)) = dress.look {
+                foliage::draw((plant, height), &look, (shade, dress.white), at, s, &color);
             }
         }
         Terrain::Clay => {

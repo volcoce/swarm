@@ -12,6 +12,7 @@ use super::{
     land::{Land, Tiles, soft},
     noise::{Grid, HIGH, LOW, column, columns, disk, rough},
     plates::{self, Plates},
+    realms,
     scene::LEVEL,
     soil::Ground,
     water::{self, SEA, Waters, settle, unsettle},
@@ -91,6 +92,8 @@ pub struct Planet {
     /// The ground at any place, for all maps.
     pub land: Land,
     region: Grid<Region>,
+    /// The part of the world that the plants come from.
+    realm: Grid<u8>,
 }
 
 /// How much water the air takes from a lake on each tile.
@@ -203,17 +206,15 @@ impl Shape {
 
 impl Planet {
     pub fn new(seed: u16) -> Self {
-        Self::form(seed, Shape::draw(seed))
+        Self::form(seed, Shape::draw(seed), false)
     }
 
     /// The real Earth, with the climate that our rules give it.
     pub fn earth() -> Option<Self> {
-        let mut planet = Self::form(0, earth::shape()?);
-        planet.real = true;
-        Some(planet)
+        Some(Self::form(0, earth::shape()?, true))
     }
 
-    fn form(seed: u16, shape: Shape) -> Self {
+    fn form(seed: u16, shape: Shape, real: bool) -> Self {
         let Shape {
             plates,
             bed,
@@ -286,7 +287,7 @@ impl Planet {
         let mut planet = Self {
             seed,
             land,
-            real: false,
+            real,
             season: Grid::from_fn(|x, y| season(y, inland.get(x, y).unwrap_or(0.0))),
             runoff: left(&after),
             drainage: Grid::new(0.0),
@@ -307,10 +308,12 @@ impl Planet {
             rains: after.rain,
             province: plates.province,
             region: Grid::new(Region::Ocean(Water::Temperate)),
+            realm: Grid::new(0),
         };
         planet.drainage = Grid::from_fn(|x, y| planet.soil(x, y));
         planet.climate = Grid::from_fn(|x, y| planet.year(x, y).climate());
         planet.region = Grid::from_fn(|x, y| planet.judge(x, y));
+        planet.realm = realms::draw(&planet);
         planet
     }
 
@@ -336,6 +339,15 @@ impl Planet {
             summer: soft(summer, x, y),
             winter: soft(winter, x, y),
         }
+    }
+
+    /// The parts of the world whose plants have reached a place. They mix where two of them meet.
+    pub fn lands(&self, x: f32, y: f32) -> u8 {
+        let (x, y) = self.land.stray(x, y);
+        [(-0.4, -0.4), (0.4, -0.4), (-0.4, 0.4), (0.4, 0.4)]
+            .into_iter()
+            .filter_map(|(u, v)| self.realm.get(column(x + u)?, column(y + v)?))
+            .fold(0, |all, land| all | land)
     }
 
     /// Temperature of the sea in its warm season, where a place lies close to it and far enough from

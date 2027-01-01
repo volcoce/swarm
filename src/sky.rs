@@ -226,6 +226,8 @@ pub struct Sky {
     pub base: i16,
     /// Hours since the first day of the first year.
     hours: u32,
+    /// The same when the game started.
+    first: u32,
     /// Part of the hour that has passed.
     part: f32,
     speed: usize,
@@ -252,6 +254,7 @@ impl Sky {
             site,
             base: 0,
             hours: 0,
+            first: 0,
             part: 0.0,
             speed: 0,
             bands: Vec::new(),
@@ -284,6 +287,7 @@ impl Sky {
             site,
             base: 0,
             hours: start.saturating_sub(YEAR),
+            first: start.saturating_sub(YEAR),
             part: 0.0,
             speed: 0,
             bands: vec![Band::default(); BANDS],
@@ -337,6 +341,11 @@ impl Sky {
     /// Days since the first one.
     pub const fn day(&self) -> u32 {
         self.hours.div_euclid(HOURS)
+    }
+
+    /// Years since the start of the game.
+    pub fn years(&self) -> f32 {
+        real(self.hours.saturating_sub(self.first)) / real(YEAR)
     }
 
     /// The part of the year that has passed, from 0 to 1.

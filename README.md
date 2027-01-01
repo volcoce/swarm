@@ -77,9 +77,16 @@ The generator is in `src/mapgen`, and `src/mapgen/atlas.rs` puts the plots toget
 
 ## Plants
 
-220 kinds of real plants grow on the ground: trees, bushes, flowers, grasses, ferns, mosses, mushrooms, reeds and cacti. Each one has the biomes where it lives, its coldest and its warmest month, and how much water it needs. At each place the game keeps those that suit the climate, gives each a different luck, and lets them grow in patches. Two forests of the same biome therefore do not hold the same trees. The banks of rivers and lakes have plants of their own, even in a desert, and no tree grows where the warmest month stays under 10 degrees, apart from a small grove near the start.
+220 kinds of real plants grow on the ground: trees, bushes, flowers, grasses, ferns, mosses, mushrooms, reeds and cacti. The list is in `src/flora.rs`. Each one has its biomes, its climate, its height, the age it reaches, the light it needs, the way its seeds travel, the soil it likes and the part of the world it comes from.
 
-Trees and tall cacti block the way, and all other plants can be crossed. The list is in `src/flora.rs`. The limits are rounded from where the plants grow on the Earth and were not measured one by one. Plants of all continents are mixed, on the real Earth too: a cactus may stand in the Sahara. There are no animals, and plants do not spread, die or give anything yet.
+- **Parts of the world:** plants evolve in six places and spread from there. Seas, high ranges, deserts and cold land hold them back, so the same climate has other plants on another continent. A saguaro grows in America and not in the Sahara. They mix where two parts meet, and a few strangers cross. On the Earth the six places are given, as its plates are. On other planets they are found from the land and the climate.
+- **Place:** water gathers in hollows and runs off tops and slopes. Limestone lets it through, granite keeps it. A slope that faces the sun is warmer and drier. Peat, needles and granite make the soil sour, limestone does the opposite. The banks of rivers and lakes have plants of their own, even in a desert, and no tree grows where the warmest month stays under 10 degrees, apart from a small grove near the start. In dry open land, trees keep to the hollows and the rivers.
+- **Size:** a plant grows from a seed to the height of its kind, fast at first. Tall ones are drawn taller, but less than they really are: a kapok of 50 m would hide the screen. Pointing at a plant tells its height, and whether it is young or old. A tree lets the player through until it is 2.5 m high. A crown that hides the player turns transparent.
+- **Life:** ripe plants drop seeds around them, by wind, by beasts, at their foot, by their roots or along the water. A seed needs free ground, water and light. Trees shade each other: birches come first in the open, then beeches that stand the shade replace them. Plants die of age, in the dark, or when there are too many for the water. Storms open gaps in the woods, and fires cross the savannas and the shrublands. Where a kind is common its seedlings do worse, which leaves room for others.
+
+The plants of a place have lived through 120 years before the game starts, so that woods hold all ages. After that they live through 5 years in each year of the game, once a year and everywhere, also where the player has not been. No tree closes a ramp or a ford.
+
+These numbers are rounded from what the plants do on the Earth and were not measured one by one. The pace of 5 years is a guess to adjust by playing. A tree that falls in a storm vanishes without a trunk. There are no animals, and plants do not give anything yet.
 
 ## Seasons
 
@@ -113,7 +120,7 @@ Below the equator the seasons are the other way around. The length of the year a
 
 ## Levels
 
-Each plot has 400 levels of 2 m: 64 below its lowest ground and 335 above it. This holds the steepest square kilometers of the Himalayas, which climb by 600 m. Level 0 is close to the lowest ground of the first plot, and the world moves up and down with the player, so that a walk can lead from a beach to a summit. `DEEP` and `PEAK` in `src/world.rs` set these limits. A plot takes about 2 s of one processor core to make.
+Each plot has 400 levels of 2 m: 64 below its lowest ground and 335 above it. This holds the steepest square kilometers of the Himalayas, which climb by 600 m. Level 0 is close to the lowest ground of the first plot, and the world moves up and down with the player, so that a walk can lead from a beach to a summit. `DEEP` and `PEAK` in `src/world.rs` set these limits. A plot takes about 2.5 s of one processor core to make.
 
 Every cell of every level holds air, solid rock, a floor or a ramp, so a cave can lie under walkable ground. Ramps are the only way to change level. Their arrows point uphill.
 

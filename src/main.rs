@@ -4,6 +4,7 @@ mod flora;
 mod flow;
 mod foliage;
 mod ground;
+mod growth;
 mod layers;
 mod mapgen;
 mod overview;
@@ -15,6 +16,7 @@ mod sky;
 mod view;
 mod world;
 
+use growth::{Growth, PACE};
 use macroquad::prelude::{
     Conf, KeyCode, MouseButton, clear_background, draw_text, get_frame_time, is_key_down,
     is_key_pressed, is_mouse_button_down, is_mouse_button_pressed, mouse_position, mouse_wheel,
@@ -110,6 +112,8 @@ type Ahead = (Direction, Receiver<Vec<Arc<Plot>>>);
 struct Game {
     atlas: Arc<Atlas>,
     ahead: Option<Ahead>,
+    /// The plants of the next year, that are being worked out on the side.
+    spring: Option<Receiver<Growth>>,
     world: World,
     player: Player,
     view: View,
@@ -123,6 +127,7 @@ impl Game {
         Self {
             atlas: Arc::new(atlas),
             ahead: None,
+            spring: None,
             world,
             player,
             view,
@@ -143,6 +148,9 @@ impl Game {
             }
             return;
         }
+        if self.spring.is_some() {
+            return;
+        }
         let Cell(x, y, _) = self.player.cell;
         let way = |v: i16| if v.abs() > AWAY { v.signum() } else { 0 };
         if (way(x), way(y)) == (0, 0) {
@@ -153,8 +161,36 @@ impl Game {
         let missing = self.world.missing(middle);
         let (send, ready) = channel();
         let atlas = Arc::clone(&self.atlas);
-        std::thread::spawn(move || send.send(atlas.plots(missing.into_iter())));
+        let years = self.world.years;
+        std::thread::spawn(move || send.send(atlas.plots(missing.into_iter(), years)));
         self.ahead = Some((middle, ready));
+    }
+
+    /// Lets the plants grow on the side when a year has passed since the last time. The ground does
+    /// not move in the meantime.
+    fn grow(&mut self) {
+        if let Some(ready) = &self.spring {
+            match ready.try_recv() {
+                Ok(grown) => {
+                    self.spring = None;
+                    self.world.plant(&grown);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.spring = None,
+            }
+            return;
+        }
+        if self.ahead.is_some() || self.world.sky.years() < f32::from(self.world.years) + 1.0 {
+            return;
+        }
+        let side = world::HIGH.saturating_sub(world::LOW).saturating_add(1);
+        let mut growth = self.world.plants(world::LOW, side);
+        let (send, ready) = channel();
+        std::thread::spawn(move || {
+            growth.step(PACE);
+            send.send(growth)
+        });
+        self.spring = Some(ready);
     }
 
     /// Moves the world so that another plot lies in its middle.
@@ -172,6 +208,7 @@ impl Game {
 
     fn frame(&mut self, dt: f32, last_mouse: (f32, f32)) {
         self.explore();
+        self.grow();
         let Self {
             world,
             player,
