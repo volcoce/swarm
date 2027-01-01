@@ -338,7 +338,7 @@ impl Grove {
         let front = stand.corner().map(|(x, y)| (x, y.saturating_add(1)));
         let luck = world.luck(foot.0, foot.1);
         let look = look_of(world, foot, plant, luck[0]);
-        let white = world.sky.band(foot.2).snow > 6.0;
+        let white = world.band(foot).snow > 6.0;
         let paint = Paint::of(stand, &look, (white, luck[1]));
         let tree = stand.cells(luck);
         self.dim(stand);
@@ -452,7 +452,7 @@ impl Canopy {
     ) -> [Option<Color>; 3] {
         let column = world
             .column(x, y)
-            .filter(|c| soil && world.sky.band(c.ground).snow <= 6.0);
+            .filter(|c| soil && world.band(Cell(x, y, c.ground)).snow <= 6.0);
         let mould = column.map(|column| {
             let dark = ((0.62 - light(under.dim)) / 0.38).clamp(0.0, 1.0);
             // The leaves lie there for some years after the tree is gone.

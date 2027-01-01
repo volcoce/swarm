@@ -57,10 +57,8 @@ impl World {
         let Some((turn, stream)) = column.and_then(|c| Some((c.turn, c.stream?))) else {
             return (0.0, 0.0);
         };
-        // Large rivers are hardly faster than small ones, but any river is much faster in a flood.
         let stage = turn.map_or(0.0, |turn| self.sky.stage(turn.flow));
-        let mean = 0.5 * stream.flow.max(0.01).powf(0.1) * (stage * 0.34).exp2();
-        let speed = (mean * stream.middle.mul_add(0.9, 0.4)).min(RAPID);
+        let speed = speed(stream.flow, stage, stream.middle);
         (stream.way.0 * speed, stream.way.1 * speed)
     }
 
@@ -102,6 +100,13 @@ impl World {
         let (below, _) = self.top(beside.0, beside.1, cell.2)?;
         self.wet(below).then_some(below)
     }
+}
+
+/// How fast a river runs at a stage, in meters in a second. Large rivers are hardly faster than small
+/// ones, but any river is much faster in a flood.
+pub fn speed(flow: f32, stage: f32, middle: f32) -> f32 {
+    let mean = 0.5 * flow.max(0.01).powf(0.1) * (stage * 0.34).exp2();
+    (mean * middle.mul_add(0.9, 0.4)).min(RAPID)
 }
 
 /// How to swim toward a place while the current pulls, and the pace at which it comes closer. In a

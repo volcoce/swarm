@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     region::{Region, Salt, Zone},
+    swim::speed,
     world::{Province, STEP, Turn},
 };
 
@@ -160,7 +161,12 @@ fn turns(
         // A large river is deep, and only leaves its banks.
         let deep = flow.max(0.01).sqrt().sqrt().mul_add(0.9, 1.0);
         let stage = middle.mul_add(-deep, -0.7);
-        Some(Turn { stage, flow })
+        Some(Turn {
+            stage,
+            flow,
+            force: speed(flow, 1.0, middle),
+            salt: salt.get(x, y).unwrap_or(Salt::Fresh),
+        })
     });
     let mut edge: Vec<_> = columns()
         .filter(|(x, y)| turns.get(*x, *y).flatten().is_some())
@@ -168,9 +174,10 @@ fn turns(
     for far in 1..=PLAIN {
         let mut next = Vec::new();
         for (x, y) in edge {
-            let Some(Turn { flow, .. }) = turns.get(x, y).flatten() else {
+            let Some(own) = turns.get(x, y).flatten() else {
                 continue;
             };
+            let Turn { flow, .. } = own;
             // Small rivers have little water to spread.
             let reach = flow.max(0.01).sqrt().mul_add(0.8, 3.0);
             let far = f32::from(far);
@@ -182,8 +189,18 @@ fn turns(
                 let free = turns.get(u, v).is_some_and(|turn| turn.is_none());
                 if free && water.get(u, v) == Some(false) && level.get(u, v) == level.get(x, y) {
                     let uneven = scene.anchor.smooth(f32::from(u), f32::from(v), 9.0, 46) * 0.4;
+                    // The water slows down as it spreads.
+                    let force = speed(flow, 1.0, 1.0) * (far / reach).mul_add(-0.8, 1.0);
                     let stage = (far / reach).mul_add(1.3, 1.1 + uneven);
-                    turns.set(u, v, Some(Turn { stage, flow }));
+                    turns.set(
+                        u,
+                        v,
+                        Some(Turn {
+                            stage,
+                            force,
+                            ..own
+                        }),
+                    );
                     next.push((u, v));
                 }
             }

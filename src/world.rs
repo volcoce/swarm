@@ -7,13 +7,13 @@ use crate::{
     mapgen::{self, Anchor, Atlas, Place, Stream, hash},
     plants::Plant,
     region::{Salt, Zone},
-    sky::{self, Site, Sky},
+    sky::{self, Band, Site, Sky},
     swim::STROKE,
     tide::Ledger,
 };
 use std::{
     cmp::Reverse,
-    collections::{BinaryHeap, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BinaryHeap, HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 
@@ -52,6 +52,9 @@ const DIAGONAL: u32 = 1_414;
 const WATER: f32 = 1.7;
 const MUD: f32 = 1.6;
 const CLIMB: f32 = 1.3;
+/// The same on the wet stone of a cave, and the steps that a flood goes into one.
+const SLIPPERY: f32 = 1.3;
+pub const SEEPS: u16 = 24;
 /// The same over a fallen trunk.
 const LOG: f32 = 1.5;
 
@@ -309,6 +312,8 @@ pub struct Column {
     pub stream: Option<Stream>,
     /// Which height of its river changes it.
     pub turn: Option<Turn>,
+    /// 1 where a slope faces the sun, and -1 where it turns away from it.
+    pub facing: i8,
     /// The number of its kind of place for the plants, and the year when its plant came up.
     pub site: u32,
     pub born: i16,
@@ -325,6 +330,20 @@ pub struct Turn {
     pub stage: f32,
     /// Cubic meters in a second for the whole river, which tell whose floods it follows.
     pub flow: f32,
+    /// How fast the water of a flood runs there, in meters in a second, and how salt it is.
+    pub force: f32,
+    pub salt: Salt,
+}
+
+impl Default for Turn {
+    fn default() -> Self {
+        Self {
+            stage: 0.0,
+            flow: 1.0,
+            force: 0.0,
+            salt: Salt::Fresh,
+        }
+    }
 }
 
 impl Turn {
@@ -344,6 +363,7 @@ const BARE: Column = Column {
     bank: 1.0,
     stream: None,
     turn: None,
+    facing: 0,
     site: 0,
     born: 0,
     humus: Humus::BARE,
@@ -376,6 +396,16 @@ struct Chunk {
     /// The highest level of each column that is not air.
     crest: Vec<i16>,
     columns: Vec<Column>,
+    /// The floors of caves that the floods of a river reach, by column and height. There are few.
+    seeps: BTreeMap<(usize, usize), Seep>,
+}
+
+/// A cell of a cave that opens on the bank of a river.
+#[derive(Clone, Copy)]
+struct Seep {
+    /// The steps from the entrance, and the bank where it lies.
+    far: u16,
+    turn: Turn,
 }
 
 /// The slice that holds a height, and the place of a cell in it.
@@ -393,6 +423,7 @@ impl Chunk {
             slices: vec![Slice::Same(Block::Air); SLICES],
             crest: vec![DEEP; CHUNK_AREA],
             columns: vec![BARE; CHUNK_AREA],
+            seeps: BTreeMap::new(),
         }
     }
 
@@ -804,6 +835,7 @@ impl World {
     pub fn plants(&self, low: i16, wide: i16) -> Growth {
         let now = self.years.saturating_mul(PACE);
         let mut growth = Growth::new(low, wide, self.anchor, now);
+        growth.base = self.datum;
         for (x, y) in growth.columns() {
             let Some((slot, column)) = self
                 .slot_at(x, y)
@@ -832,6 +864,7 @@ impl World {
                 growth.put((x, y), ground, self.life(x, y));
                 growth.lay((x, y), column.humus);
                 growth.bank((x, y), column.turn);
+                growth.lean((x, y), column.facing);
                 growth.drop((x, y), column.log);
                 let block = self.block(Cell(x, y, level));
                 if let Some(Block::Floor(Terrain::Trunk(plant, way))) = block {
@@ -1111,6 +1144,12 @@ impl World {
             .is_some_and(|turn| turn.stage > 0.0 && self.sky.stage(turn.flow) >= turn.stage)
     }
 
+    /// The snow, the leaves and the water of a cell, on its own slope.
+    pub fn band(&self, cell: Cell) -> Band {
+        let facing = self.column(cell.0, cell.1).map_or(0, |c| c.facing);
+        self.sky.band(cell.2).on(facing)
+    }
+
     /// How soft the ground of a cell is, from 0 to 1. A flood leaves mud for some days, and so do
     /// heavy rain and melting snow. Roots and dead leaves hold the ground together.
     pub fn mud(&self, cell: Cell) -> f32 {
@@ -1118,7 +1157,7 @@ impl World {
         let Some(column) = column.filter(|column| column.ground == cell.2) else {
             return 0.0;
         };
-        let band = self.sky.band(cell.2);
+        let band = self.band(cell);
         let (soft, silt) = match self.block(cell) {
             Some(Block::Floor(Terrain::Ground)) => (1.0, 1.0),
             Some(Block::Floor(Terrain::Plant(_) | Terrain::Sapling(_))) => (0.6, 0.9),
@@ -1139,6 +1178,36 @@ impl World {
         rain.max(flood * silt).clamp(0.0, 1.0)
     }
 
+    /// Notes that the floods of a bank reach the floor of a cave, some steps from its entrance.
+    pub fn drench(&mut self, cell: Cell, far: u16, turn: Turn) {
+        let Some((slot, column)) = locate(cell.0, cell.1) else {
+            return;
+        };
+        if let Some(slot) = self.slots.get_mut(slot) {
+            if let Some(height) = height_of(cell.2.saturating_sub(slot.lift)) {
+                let seeps = &mut Arc::make_mut(&mut slot.chunk).seeps;
+                seeps.insert((column, height), Seep { far, turn });
+            }
+        }
+    }
+
+    /// How wet the floods have left the floor of a cave, from 0 to 1. The water comes in by the
+    /// entrance, and leaves the deepest part first.
+    pub fn damp(&self, cell: Cell) -> f32 {
+        let seep = locate(cell.0, cell.1).and_then(|(slot, column)| {
+            let slot = self.slots.get(slot)?;
+            if slot.chunk.seeps.is_empty() {
+                return None;
+            }
+            let height = height_of(cell.2.saturating_sub(slot.lift))?;
+            slot.chunk.seeps.get(&(column, height))
+        });
+        seep.map_or(0.0, |seep| {
+            let far = f32::from(seep.far) / f32::from(SEEPS);
+            self.sky.seep(seep.turn).mul_add(2.0, -far).clamp(0.0, 1.0)
+        })
+    }
+
     /// How many times longer a step onto a cell takes than on firm and dry ground. The worst of the
     /// water, the mud and the snow counts, and not all of them.
     pub fn toll(&self, cell: Cell) -> f32 {
@@ -1149,7 +1218,7 @@ impl World {
             1.0
         };
         if !self.under_sky(cell) {
-            return climb;
+            return self.damp(cell).mul_add(SLIPPERY - 1.0, 1.0) * climb;
         }
         let wet = if self.afloat(cell) {
             STROKE
@@ -1175,7 +1244,7 @@ impl World {
     /// the pace falls with the root of that. A millimeter of water makes half a centimeter of settled
     /// snow.
     fn drift_toll(&self, cell: Cell) -> f32 {
-        let depth = self.sky.band(cell.2).snow * 0.5;
+        let depth = self.band(cell).snow * 0.5;
         if depth < 5.0 {
             1.0
         } else {

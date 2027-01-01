@@ -675,7 +675,7 @@ impl View {
         if let Block::Floor(kind) = block {
             let at = canvas.middle(world, cell);
             if let Some(log) = world.log(cell).filter(|_| kind.soil()) {
-                let white = world.sky.band(cell.2).white(0.5);
+                let white = world.band(cell).white(0.5);
                 log.draw(at, scale, white, &|hex| canvas.tone(hex, cell.2));
             }
             let mut dress = Dress::of(world, cell, kind, shade, self.time);
@@ -843,6 +843,8 @@ pub fn soil_of(world: &World, cell: Cell) -> String {
         leaves,
         ash,
         food,
+        silt,
+        salt,
     } = column.humus;
     let name = match acidity {
         v if v < 5.5 => "acid",
@@ -856,15 +858,24 @@ pub fn soil_of(world: &World, cell: Cell) -> String {
         _ => "",
     };
     let ash = if ash > 0.1 { ", ash" } else { "" };
+    let mud = if silt > 0.1 { ", river silt" } else { "" };
+    let brine = match salt {
+        v if v > 0.35 => ", salty",
+        v if v > 0.1 => ", a little salt",
+        _ => "",
+    };
     let food = (food - 0.1) * 100.0;
-    format!("{name}, pH {acidity:.1}{litter}{ash}, {food:+.0} % food from rot")
+    format!("{name}, pH {acidity:.1}{litter}{ash}{mud}{brine}, {food:+.0} % food from rot")
 }
 
 /// What slows the player down on a cell.
 fn underfoot(world: &Scape, cell: Cell) -> &'static str {
-    let snow = world.sky.band(cell.2).snow;
+    let snow = world.band(cell).snow;
     if snow > 10.0 && world.outdoors(cell) {
         return if snow > 50.0 { ", deep snow" } else { ", snow" };
+    }
+    if world.damp(cell) > 0.1 {
+        return ", wet from the flood";
     }
     match world.mud(cell) {
         mud if mud > 0.6 => ", deep mud",
@@ -943,11 +954,19 @@ struct Dress {
 
 /// How a plant looks on the present day.
 pub fn look_of(world: &Scape, cell: Cell, plant: Plant, shade: u8) -> Look {
-    let date = world.sky.date() + if world.sky.south() { 0.5 } else { 0.0 };
+    let date = world.sky.season_date();
     let luck = f32::from(shade) / 256.0;
-    let look = plant.look(&world.sky.band(cell.2), date, luck);
+    let look = plant.look(&world.band(cell), date, luck);
     if plant.species().ripe(age_of(world, cell)) {
-        return look;
+        // The fruit of a frozen flower is missing, for as many plants as the seeds that are.
+        let flowers = plant.species().flowers().filter(|_| look.fruit.is_some());
+        let lost = flowers.map_or(0.0, |dates| world.sky.nipped(dates, cell.2));
+        let nipped = luck.mul_add(7.0, 0.3).fract() < lost;
+        return Look {
+            fruit: look.fruit.filter(|_| !nipped),
+            nipped,
+            ..look
+        };
     }
     // Young plants bear neither flowers nor fruit.
     Look {
@@ -987,7 +1006,7 @@ impl Dress {
                 }
                 _ => None,
             },
-            white: world.sky.band(cell.2).snow > 6.0 && world.outdoors(cell),
+            white: world.band(cell).snow > 6.0 && world.outdoors(cell),
             ice: water && world.frozen(cell),
         }
     }
@@ -1264,7 +1283,7 @@ pub fn surface_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 
         // Snow lies in drifts of a few tiles.
         let [drift, ..] = world.drift(cell.0, cell.1);
         let luck = f32::from(luck).mul_add(0.4, f32::from(drift) * 0.6) / 256.0;
-        world.sky.band(cell.2).white(luck) && world.outdoors(cell)
+        world.band(cell).white(luck) && world.outdoors(cell)
     };
     match block {
         Block::Floor(_) if world.flooded(cell) => pick([0x7f_92_7a, 0x7a_8d_76, 0x85_97_7e], shade),
@@ -1282,6 +1301,7 @@ pub fn surface_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 
         Block::Ramp(_) | Block::Floor(_) if white() => pick([SNOW, 0xe6_ed_f3, 0xf5_f8_fa], shade),
         _ => {
             let color = bare_color(world, cell, block, shade);
+            let color = mix(color, 0x3c_4a_52, world.damp(cell) * 0.55);
             mix(color, 0x5c_49_30, world.mud(cell) * 0.5)
         }
     }
@@ -1310,7 +1330,7 @@ fn bare_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 {
         Block::Ramp(_) => {
             let region = world.region(cell.0, cell.1).unwrap_or(Region::Mountain);
             let province = world.province(cell.0, cell.1).unwrap_or(Province::Basin);
-            ground_color(region, province, shade, &world.sky.band(cell.2))
+            ground_color(region, province, shade, &world.band(cell))
         }
         Block::Floor(Terrain::Clay) => 0xb8_7a_5e,
         Block::Floor(Terrain::Bed) => pick([0xb5_ab_92, 0xad_a3_8b, 0xbc_b3_9b]),
@@ -1336,7 +1356,7 @@ fn bare_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 {
                 };
             }
             let province = world.province(cell.0, cell.1).unwrap_or(Province::Basin);
-            ground_color(region, province, shade, &world.sky.band(cell.2))
+            ground_color(region, province, shade, &world.band(cell))
         }
     }
 }

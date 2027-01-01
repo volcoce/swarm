@@ -300,6 +300,24 @@ impl Species {
         side(from, least).min(side(to, most))
     }
 
+    /// Whether it lives where the water is salt.
+    pub fn briny(&self) -> bool {
+        let salt = |home: &Home| matches!(home, Home::Salt | Home::Tide | Home::Beach);
+        self.homes.iter().any(salt)
+    }
+
+    /// The date on which it starts to flower, and for how much of the year. There is none for the
+    /// kinds whose flowers do not mind a frost, or that nobody would see.
+    pub fn flowers(&self) -> Option<(f32, f32)> {
+        let Months { from, to, .. } = self.bloom?;
+        // The flowers of needle trees and of those that open in winter are made for the cold.
+        let hardy = matches!(self.form, Form::Cone | Form::Pine | Form::Mushroom) || from <= 2;
+        let start = (f32::from(from) - 0.75) / 12.0;
+        let long = f32::from(to) - f32::from(from) + 0.8;
+        let long = if to < from { long + 12.0 } else { long };
+        (!hardy).then_some((start, long / 12.0))
+    }
+
     /// The share of its seeds that a thick layer of dead leaves keeps from the soil. The root of a
     /// nut goes through it, and mosses, mushrooms, ferns and heaths live in it.
     pub const fn smothered(&self) -> f32 {
@@ -604,6 +622,7 @@ impl Plant {
             chill: band.chill(),
             bloom: bloom.map(|m| m.color),
             fruit: fruit.map(|m| m.color),
+            nipped: false,
             hidden: species
                 .out
                 .is_some_and(|(from, to)| !alive || !within(date, from, to, luck)),
@@ -633,6 +652,8 @@ pub struct Look {
     pub chill: f32,
     pub bloom: Option<u32>,
     pub fruit: Option<u32>,
+    /// Whether a frost has taken the fruit that it would bear now.
+    pub nipped: bool,
     /// Whether it waits underground.
     pub hidden: bool,
 }
@@ -646,6 +667,8 @@ impl Look {
             ", in fruit"
         } else if self.bloom.is_some() {
             ", in bloom"
+        } else if self.nipped {
+            ", fruit lost to a frost"
         } else if self.bare {
             ", without leaves"
         } else {

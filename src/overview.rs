@@ -43,7 +43,7 @@ fn crowns(world: &World) -> Vec<(f32, u32)> {
         }
         let [shade, ..] = world.luck(x, y);
         let look = look_of(&Scape::north(world), cell, plant, shade);
-        let color = crown_color(&look, world.sky.band(cell.2).snow > 6.0);
+        let color = crown_color(&look, world.band(cell).snow > 6.0);
         let species = plant.species();
         let height = species.height(age_of(&Scape::north(world), cell));
         let crown = species.crown(height).max(0.4);
@@ -89,7 +89,7 @@ pub fn pixels(world: &World) -> Vec<u8> {
                 ),
                 Block::Floor(Terrain::Plant(plant)) => {
                     let look = look_of(&Scape::north(world), cell, plant, shade);
-                    let white = world.sky.band(cell.2).snow > 6.0;
+                    let white = world.band(cell).snow > 6.0;
                     let ground = surface_color(&Scape::north(world), cell, block, shade);
                     // Low plants let the ground show between them.
                     let part = if look.hidden || white { 0.0 } else { 0.35 };

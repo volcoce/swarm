@@ -70,6 +70,8 @@ pub struct Flora<'a> {
     pub sites: Arc<Vec<Site>>,
     pub site: Grid<u32>,
     pub boulder: Grid<bool>,
+    /// 1 where a slope faces the sun, and -1 where it turns away from it.
+    pub facing: Grid<i8>,
     /// The level from which the layers of rock of each column are counted.
     pub layers: Grid<i16>,
 }
@@ -94,6 +96,7 @@ impl<'a> Flora<'a> {
             sites: Arc::default(),
             site: Grid::new(0),
             boulder: Grid::new(false),
+            facing: Grid::new(0),
             layers: Grid::new(0),
         }
     }
@@ -119,8 +122,18 @@ impl<'a> Flora<'a> {
         (Year { warmth, ..year }, lands)
     }
 
-    /// The water in the ground and the sun on it.
-    fn lie(&self, relief: &Relief, (x, y): (i16, i16), rock: Rock, fresh: f32) -> (i8, i8) {
+    /// Whether the slope of a column faces the sun (1) or turns away from it (-1).
+    fn leans(&self, relief: &Relief, (x, y): (i16, i16)) -> i8 {
+        let own = relief.level.get(x, y).unwrap_or(0);
+        let at = |v: i16| relief.level.get(x, v).unwrap_or(own);
+        let south = at(y.saturating_add(3)).saturating_sub(at(y.saturating_sub(3)));
+        // At the equator the sun stands too high to choose a side.
+        let facing = f32::from(south) * self.frame.middle.1 / 90.0;
+        i8::from(facing > 1.0).saturating_sub(i8::from(facing < -1.0))
+    }
+
+    /// The water in the ground.
+    fn lie(relief: &Relief, (x, y): (i16, i16), rock: Rock, (sun, fresh): (i8, f32)) -> i8 {
         let own = relief.level.get(x, y).unwrap_or(0);
         let at = |dx: i16, dy: i16| {
             let (u, v) = (x.saturating_add(dx), y.saturating_add(dy));
@@ -145,25 +158,14 @@ impl<'a> Flora<'a> {
             _ => 0.0,
         };
         let bank = (1.0 - fresh / 14.0).max(0.0) * 1.2;
-        // At the equator the sun stands too high to choose a side.
-        let side = self.frame.middle.1 / 90.0;
-        let facing = (south * side).clamp(-3.0, 3.0);
-        let sun = if facing > 1.0 {
-            1_i8
-        } else if facing < -1.0 {
-            -1
-        } else {
-            0
-        };
         let damp = f32::from(sun).mul_add(-0.3, hollow - slope + rock + bank);
-        let damp = match damp {
+        match damp {
             d if d < -0.75 => -2,
             d if d < -0.3 => -1,
             d if d < 0.3 => 0,
             d if d < 0.8 => 1,
             _ => 2,
-        };
-        (damp, sun)
+        }
     }
 
     fn make(&self, kind: Kind) -> Site {
@@ -217,6 +219,7 @@ impl<'a> Flora<'a> {
         let side = HIGH.saturating_sub(LOW).saturating_add(1);
         let now = PAST.1.saturating_mul(i16::from(PAST.0));
         let mut growth = Growth::new(LOW, side, self.anchor, now.saturating_neg());
+        growth.base = self.datum;
         let mut known: HashMap<Kind, u32> = HashMap::new();
         let mut sites = Vec::new();
         let mut spots = Vec::new();
@@ -228,6 +231,8 @@ impl<'a> Flora<'a> {
             let middle = relief.broad.get(x, y).unwrap_or(level);
             let layers = geology::cover(x, y, level, middle, self.anchor);
             self.layers.set(x, y, layers);
+            let sun = self.leans(relief, (x, y));
+            self.facing.set(x, y, sun);
             let wet = |grid: &Grid<bool>| grid.get(x, y) == Some(true);
             if wet(&relief.water) || wet(&relief.ice) {
                 continue;
@@ -240,7 +245,7 @@ impl<'a> Flora<'a> {
             let (fresh, salt) = (far(&relief.shore), far(&relief.spray));
             let province = relief.province.get(x, y).unwrap_or(Province::Basin);
             let rock = geology::layer(province, layers, level.saturating_sub(4));
-            let (damp, sun) = self.lie(relief, (x, y), rock, fresh);
+            let damp = Self::lie(relief, (x, y), rock, (sun, fresh));
             let kind = Kind {
                 block: self.block(x, y),
                 region,
@@ -268,6 +273,7 @@ impl<'a> Flora<'a> {
             };
             growth.put(place, spot, None);
             growth.bank(place, relief.turn.get(place.0, place.1).flatten());
+            growth.lean(place, self.facing.get(place.0, place.1).unwrap_or(0));
         }
         for (x, y) in columns() {
             if let Some(stream) = relief.stream.get(x, y).flatten() {

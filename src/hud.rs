@@ -59,6 +59,16 @@ fn water_of(world: &World, cell: Cell) -> String {
     format!("{depth:.1} m deep, {speed:.1} m/s{swims}")
 }
 
+/// How long the sun is up, and how the ground of a cell lies to it.
+fn sun_of(world: &World, cell: Cell) -> String {
+    let side = match world.column(cell.0, cell.1).map_or(0, |c| c.facing) {
+        0 => "",
+        1.. => ", slope in the sun",
+        _ => ", slope in the shade",
+    };
+    format!("{:.1} h of sun{side}", world.sky.daylight())
+}
+
 #[derive(Default)]
 pub struct Hud {
     pub debug: bool,
@@ -167,7 +177,7 @@ impl Hud {
         let place = [world.place.tile, world.place.region, world.place.district];
         let place = place.map(|(x, y)| format!("{x},{y}")).join(",");
         let (climate, _, _) = sky.climate(level).card();
-        let band = sky.band(level);
+        let band = world.band(player.cell);
         let pointed = sight.cell.map_or_else(
             || "nothing".to_owned(),
             |Cell(x, y, z)| {
@@ -204,6 +214,7 @@ impl Hud {
                 "Snow",
                 format!("{:.0} mm, ice {:.0} cm", band.snow, band.ice),
             ),
+            ("Day", sun_of(world, player.cell)),
             (
                 "River",
                 world

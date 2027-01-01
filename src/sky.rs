@@ -4,9 +4,11 @@
 
 use crate::{
     basin::Basin,
+    frost::Nights,
     mapgen::{
         AREA, Climate, Dry, LAPSE, LEVEL, Planet, Year, chance, column, cooled, gale, length,
     },
+    sun,
     tide::{Ledger, Tally, Tide},
     world::Turn,
 };
@@ -67,6 +69,16 @@ const HOLD: f32 = 30.0;
 const FULL: f32 = 50.0;
 /// Years over which the usual water of the ground is measured.
 const LONG: f32 = 10.0;
+/// The share of the melting that the sun does, and not the warm air.
+const MELTS: f32 = 0.5;
+/// Days over which the temperature that the plants feel is measured.
+const MEAN: f32 = 9.0;
+/// How many degrees colder than the air the plants get in a clear and calm night, and the wind that
+/// keeps the two alike.
+const CLEAR: f32 = 3.0;
+const BREEZE: f32 = 1.6;
+/// Sine of the height of the sun at which the last light goes.
+const DARK: f32 = -0.15;
 /// Degrees that the day adds and the night takes, and how far a spell of weather goes.
 const DAILY: f32 = 4.0;
 const SPELL: f32 = 5.0;
@@ -155,6 +167,8 @@ pub struct Band {
     pub ice: f32,
     /// Millimeters of water in the top of the ground.
     damp: f32,
+    /// The same two on the slopes that turn away from the sun, and on those that face it.
+    sides: [(f32, f32); 2],
     /// Mean temperature of the last days.
     pub mild: f32,
     /// How green the grass is, from 0 to 1.
@@ -266,6 +280,9 @@ pub struct Sky {
     /// far.
     tally: Tally,
     mean: (f32, f32),
+    /// The nights of the last twelve months, and the mean temperature of the last days.
+    nights: Nights,
+    mild: f32,
     /// Each year of the game that is over.
     past: Vec<Ledger>,
 }
@@ -347,7 +364,8 @@ impl Sky {
             sky.first = sky.hours;
             sky.fill(start);
         }
-        sky.past.pop().unwrap_or_default()
+        // A frost at the wrong time is bad luck, and not a part of the climate.
+        sky.past.pop().unwrap_or_default().without_frost()
     }
 
     /// A sky without any past.
@@ -366,6 +384,8 @@ impl Sky {
             tides: [Tide::default(); 2],
             tally: Tally::default(),
             mean: (0.0, 0.0),
+            nights: Nights::default(),
+            mild: 0.0,
             past: Vec::new(),
         }
     }
@@ -401,11 +421,6 @@ impl Sky {
         }
     }
 
-    /// Whether the place is in the southern half, where the seasons are the other way around.
-    pub const fn south(&self) -> bool {
-        self.site.south
-    }
-
     /// Hours since the first day.
     pub const fn hour(&self) -> u32 {
         self.hours
@@ -426,6 +441,11 @@ impl Sky {
     /// The part of the year that has passed, from 0 to 1.
     pub fn date(&self) -> f32 {
         real(self.hours.rem_euclid(YEAR)) / real(YEAR)
+    }
+
+    /// The same, counted so that the summer comes at the same date in both halves of the planet.
+    pub fn season_date(&self) -> f32 {
+        self.date() + if self.site.south { 0.5 } else { 0.0 }
     }
 
     /// 1 at the height of the summer, and -1 in the middle of the winter.
@@ -466,28 +486,41 @@ impl Sky {
         let spell = |hours: u32| self.chance_at(hours, long, 70);
         let (now, then) = (spell(self.hours), spell(next));
         let spell = (then - now).mul_add(share, now).mul_add(2.0, -1.0) * SPELL;
-        let lapse = f32::from(level) * AREA / LEVEL * LAPSE;
-        self.summer().mul_add(year.season, year.warmth) + spell - lapse
+        self.summer().mul_add(year.season, year.warmth) + spell - cooler(level)
+    }
+
+    /// Whether the night is dark, without clouds and with little wind, so that the ground loses its
+    /// warmth to the sky.
+    fn clear(&self) -> bool {
+        let (east, south) = self.wind();
+        // Whole hours only, or the frosts would change with the speed of time.
+        self.sun(0.0) <= DARK && self.shower() <= 0.0 && length(east, south) < BREEZE
+    }
+
+    /// Sine of the height of the sun in a part of the present hour.
+    fn sun(&self, part: f32) -> f32 {
+        let hour = (real(self.hours.rem_euclid(HOURS)) + part) / real(HOURS);
+        sun::height(self.site.north, self.date(), hour)
     }
 
     /// Light of the sun, from 0 at night to 1. Days are long in summer, and even more near the
     /// poles.
     pub fn light(&self) -> f32 {
-        // The sun stands highest in the north ten days before the end of June.
-        let tilt = ((self.date() - 0.47) * TAU).cos() * 0.4;
-        let hour =
-            ((real(self.hours.rem_euclid(HOURS)) + self.part - 12.0) / real(HOURS) * TAU).cos();
-        let flat = self
-            .site
-            .north
-            .mul_add(-self.site.north, 1.0)
-            .max(0.0)
-            .sqrt();
-        let height = self
-            .site
-            .north
-            .mul_add(tilt, flat * hour * tilt.mul_add(-tilt, 1.0).max(0.0).sqrt());
-        ((height + 0.15) * 4.0).clamp(0.0, 1.0)
+        let height = self.sun(self.part);
+        ((height - DARK) * 4.0).clamp(0.0, 1.0)
+    }
+
+    /// Hours between the rise and the fall of the sun.
+    pub fn daylight(&self) -> f32 {
+        sun::hours(self.site.north, self.date())
+    }
+
+    /// How much more sun the slopes get today than flat ground: those that turn away from it, and
+    /// those that face it.
+    fn slopes(&self) -> [f32; 2] {
+        let dose = |facing| sun::dose(self.site.north, self.date(), facing);
+        let flat = dose(0).max(0.02);
+        [-1, 1].map(|facing| (dose(facing) / flat).min(2.5))
     }
 
     /// Temperature at a height, in degrees.
@@ -629,12 +662,13 @@ impl Sky {
         // Water that the plants would drink in a month at this temperature.
         let month = self.month();
         let top = self.site.year.warmest();
+        let slopes = self.slopes();
         let mut bands = std::mem::take(&mut self.bands);
         for (index, band) in bands.iter_mut().enumerate() {
             let level = i16::try_from(index).unwrap_or(0).saturating_mul(BAND);
             let warmth = self.air(level);
             let summer = f32::from(level).mul_add(-LAPSE * AREA / LEVEL, top);
-            band.pass(warmth, (water, month), (cooling, summer), days);
+            band.pass(warmth, (water, month), (cooling, summer), slopes, days);
         }
         self.bands = bands;
         // Salt water freezes later, and the deep gives its heat back for a long time.
@@ -679,7 +713,15 @@ impl Sky {
         if self.hours.rem_euclid(LOOK) == 0 {
             let full = near.full();
             self.tally.air(self.wind(), own, full, days * real(LOOK));
+            let dose = |facing| sun::dose(self.site.north, self.date(), facing);
+            self.tally.sun(own, [-1, 0, 1].map(dose));
         }
+        let sea = self.air(0);
+        self.mild = (sea - self.mild).mul_add((days / MEAN).min(1.0), self.mild);
+        let fresh = self.hours.rem_euclid(HOURS) == 0;
+        let plants = sea - if self.clear() { CLEAR } else { 0.0 };
+        self.nights
+            .pass(self.season_date(), fresh, plants, self.mild);
         let since = self.hours.saturating_sub(self.first);
         if since > 0 && since.rem_euclid(YEAR) == 0 {
             self.close();
@@ -694,8 +736,10 @@ impl Sky {
         let mean = (own - mean).mul_add(1.0 / years, mean);
         self.mean = (mean, years);
         let water = if mean > 0.0 { own / mean } else { 1.0 };
+        let sun = self.tally.light();
         let air = self.tally.close();
-        self.past.push(Ledger::of(&mut self.tides, water).with(air));
+        let year = Ledger::of(&mut self.tides, water).with(air);
+        self.past.push(year.under_sun(sun, self.nights.clone()));
     }
 
     /// What the plants remember of a year of the game, once it is over.
@@ -707,6 +751,19 @@ impl Sky {
     pub fn silt(&self, turn: Turn) -> f32 {
         let [near, great] = &self.tides;
         if turn.great() { great } else { near }.wet(turn.stage)
+    }
+
+    /// How deep the water of a flood has gone into a cave that opens on a bank, from 0 to 1.
+    pub fn seep(&self, turn: Turn) -> f32 {
+        let [near, great] = &self.tides;
+        if turn.great() { great } else { near }.seep(turn.stage)
+    }
+
+    /// The share of the flowers that frosts have killed in the last twelve months, for plants that
+    /// flower at some dates on a level.
+    pub fn nipped(&self, (from, long): (f32, f32), level: i16) -> f32 {
+        let colder = cooler(level.saturating_add(self.base));
+        self.nights.nipped(from, long, colder)
     }
 
     /// How high the water of a river stands: 0 as usual, and each step twice or half as much water.
@@ -855,26 +912,34 @@ impl Band {
         warmth: f32,
         (water, month): (f32, f32),
         (cooling, summer): (bool, f32),
+        slopes: [f32; 2],
         days: f32,
     ) {
-        // Snow melts by 4 millimeters for each degree and day.
-        if warmth < 1.0 {
-            self.snow += water;
-        }
-        let melt = (warmth.max(0.0) * 4.0 * days).min(self.snow);
-        self.snow -= melt;
-        // What the ground cannot hold sinks within a day or so. The sun and the roots take the rest.
-        let rain = if warmth < 1.0 { 0.0 } else { water };
-        let damp = self.damp + rain + melt;
-        // Deeper down the ground is still frozen when the snow melts, and nothing sinks through.
-        let way = (self.mild / 6.0).clamp(0.15, 1.0);
-        let sinks = (damp - HOLD).max(0.0) * (days * 0.7 * way).min(1.0);
-        let thirst = warmth.max(0.0).mul_add(0.16, 0.1) * (damp / HOLD).min(1.0) * days;
-        self.damp = (damp - sinks - thirst).clamp(0.0, FULL);
+        let ground = |(snow, damp): (f32, f32), sun: f32| {
+            // Snow melts by 4 millimeters for each degree and day. About half of that is the work of
+            // the sun, which is not the same on all slopes.
+            let snow = if warmth < 1.0 { snow + water } else { snow };
+            let melt = warmth.max(0.0) * 4.0 * sun.mul_add(MELTS, 1.0 - MELTS) * days;
+            let melt = melt.min(snow);
+            // What the ground cannot hold sinks within a day or so. The sun and the roots take the
+            // rest.
+            let rain = if warmth < 1.0 { 0.0 } else { water };
+            let damp = damp + rain + melt;
+            // Deeper down the ground is still frozen when the snow melts, and nothing sinks through.
+            let way = (self.mild / 6.0).clamp(0.15, 1.0);
+            let sinks = (damp - HOLD).max(0.0) * (days * 0.7 * way).min(1.0);
+            let thirst = warmth.max(0.0).mul_add(0.16, 0.1) * (damp / HOLD).min(1.0) * days;
+            (snow - melt, (damp - sinks - thirst).clamp(0.0, FULL))
+        };
+        let [shaded, sunny] = self.sides;
+        let [less, more] = slopes;
+        let sides = [ground(shaded, less), ground(sunny, more)];
+        (self.snow, self.damp) = ground((self.snow, self.damp), 1.0);
+        self.sides = sides;
         self.ice = freeze(self.ice, warmth, days);
         let follow =
             |from: f32, to: f32, time: f32| (to - from).mul_add((days / time).min(1.0), from);
-        self.mild = follow(self.mild, warmth, 9.0);
+        self.mild = follow(self.mild, warmth, MEAN);
         // Grass needs warmth and rain.
         let warm = ((self.mild + 1.0) / 8.0).clamp(0.0, 1.0);
         let thirst = self.mild.max(0.0).mul_add(1.8, 8.0);
@@ -898,6 +963,17 @@ impl Band {
             0.0
         };
         self.gold = follow(self.gold, gold, 7.0);
+    }
+
+    /// The same place on a slope that faces the sun (1), or turns away from it (-1).
+    pub const fn on(self, facing: i8) -> Self {
+        let [shaded, sunny] = self.sides;
+        let (snow, damp) = match facing {
+            0 => return self,
+            1.. => sunny,
+            _ => shaded,
+        };
+        Self { snow, damp, ..self }
     }
 
     /// How far the grass is from its best color, from 0 to 1.
@@ -924,6 +1000,11 @@ impl Band {
     pub fn white(&self, luck: f32) -> bool {
         self.snow > luck.mul_add(DEEP, 1.0)
     }
+}
+
+/// How many degrees colder a level is than the sea.
+pub fn cooler(level: i16) -> f32 {
+    f32::from(level) * AREA / LEVEL * LAPSE
 }
 
 /// Ice grows more and more slowly as it gets thicker, and melts from above.
