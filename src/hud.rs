@@ -9,7 +9,7 @@ use crate::{
     world::{BOTTOM, Cell, Region, TOP, World},
 };
 use macroquad::prelude::{
-    Color, draw_circle, draw_rectangle, get_fps, screen_height, screen_width,
+    Color, draw_circle, draw_rectangle, get_fps, get_frame_time, screen_height, screen_width,
 };
 
 /// Levels listed above and below the viewed one.
@@ -155,7 +155,12 @@ impl Hud {
         let rows = [
             (
                 "Frames",
-                format!("{} a second, zoom {:.0} %", get_fps(), sight.zoom * 100.0),
+                format!(
+                    "{} FPS, {:.0} ms, zoom {:.0} %",
+                    get_fps(),
+                    get_frame_time() * 1_000.0,
+                    sight.zoom * 100.0
+                ),
             ),
             ("Making", self.busy.to_owned()),
             ("Seed", world.anchor.seed.to_string()),
@@ -290,7 +295,7 @@ fn controls(wide: f32, high: f32) {
         ("R / F", "Cut the ground a level up / down"),
         ("Tab", "Map around you, V for other maps"),
         ("P", "Map of the planet"),
-        ("Esc", "Stop"),
+        ("Esc", "Menu"),
         ("I", "Debug"),
         ("H", "Close"),
     ];

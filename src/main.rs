@@ -10,6 +10,7 @@ mod growth;
 mod hud;
 mod layers;
 mod mapgen;
+mod menu;
 mod overview;
 mod picker;
 mod plans;
@@ -29,6 +30,7 @@ use macroquad::prelude::{
     next_frame, screen_height, screen_width,
 };
 use mapgen::{Atlas, Planet};
+use menu::{Choice, Menu};
 use overview::Overview;
 use picker::{Picker, Ready, Wish};
 use plans::Plan;
@@ -230,6 +232,12 @@ impl Game {
         self.atlas.whereabouts(self.world.anchor.at(x, y))
     }
 
+    /// Closes what lies over the game. Gives false if there is nothing.
+    fn close(&mut self) -> bool {
+        let help = std::mem::take(&mut self.view.hud.help);
+        self.view.overview.take().is_some() || help
+    }
+
     fn frame(&mut self, dt: f32, last_mouse: (f32, f32)) {
         self.explore();
         self.grow();
@@ -269,11 +277,6 @@ impl Game {
         }
         if is_key_pressed(KeyCode::Space) {
             view.follow = true;
-        }
-        if is_key_pressed(KeyCode::Escape) {
-            player.stop();
-            view.hud.help = false;
-            view.overview = None;
         }
         let mouse = mouse_position();
         if !view.hud.help && view.overview.is_none() {
@@ -347,13 +350,32 @@ async fn main() {
     let mut last_mouse = mouse_position();
     // Debugging stays on from the map to the game and back.
     let mut debug = false;
+    let mut menu = Menu::default();
     loop {
         let dt = get_frame_time().min(0.1);
         let mouse = mouse_position();
         if is_key_pressed(KeyCode::I) || is_key_pressed(KeyCode::F3) {
             debug = !debug;
         }
-        if let Some(choice) = &mut picker {
+        if menu.shown() {
+            if let Some(choice) = &mut picker {
+                choice.draw(&planet, debug);
+            } else if let Some(played) = &game {
+                played.view.draw(&played.world, &played.player, mouse);
+            }
+            menu.draw();
+            if let Some(choice) = menu.steer() {
+                menu.close();
+                match (choice, &mut game) {
+                    (Choice::Quit, _) => break,
+                    (Choice::Controls, Some(played)) => played.view.hud.help = true,
+                    (Choice::Place, Some(played)) => {
+                        picker = Some(Picker::of(&planet, Some(played.place())));
+                    }
+                    _ => {}
+                }
+            }
+        } else if let Some(choice) = &mut picker {
             let held = direction(is_key_down);
             let keys = f32::from(u8::from(is_key_pressed(KeyCode::Equal)))
                 - f32::from(u8::from(is_key_pressed(KeyCode::Minus)));
@@ -370,6 +392,7 @@ async fn main() {
                 match wish {
                     Some(Wish::Debug) => debug = false,
                     Some(Wish::Back) if game.is_some() => picker = None,
+                    Some(Wish::Back) => menu.open(false),
                     Some(wish @ (Wish::Planet | Wish::Earth)) => {
                         next_frame().await;
                         announce("Creating the planet...").await;
@@ -383,6 +406,9 @@ async fn main() {
             }
         } else if let Some(played) = &mut game {
             played.view.hud.debug = debug;
+            if is_key_pressed(KeyCode::Escape) && !played.close() {
+                menu.open(true);
+            }
             played.frame(dt, last_mouse);
             if is_key_pressed(KeyCode::P) {
                 picker = Some(Picker::of(&planet, Some(played.place())));
