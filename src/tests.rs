@@ -7,8 +7,8 @@ use crate::{
     growth::{BESIDE, Growth, Life, PACE, Site as Kind, Spot, TRUNK, stunted},
     keys::{Action, Keys, Layout},
     mapgen::{
-        AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Summer, TILE, Tile,
-        WIDE, Year, column, columns, length,
+        AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Stream, Summer,
+        TILE, Tile, WIDE, Year, column, columns, length,
     },
     plans::{Key, Plan},
     plants::{Habitat, Home, Layer, Look, Plant, homes, lands},
@@ -197,7 +197,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 2_348_942_626_226_339_597);
+    assert_eq!(print_of(&again), 4_950_333_342_905_431_082);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -316,7 +316,7 @@ fn water_never_stands_above_its_banks() {
             for (dx, dy) in SIDES {
                 let next = world.top(cell.0.saturating_add(dx), cell.1.saturating_add(dy), TOP);
                 if let Some((other, Block::Floor(kind))) = next {
-                    let wet = matches!(kind, Terrain::Water | Terrain::Ford);
+                    let wet = kind == Terrain::Water;
                     assert!(
                         wet || other.2 >= cell.2,
                         "seed {}: {cell:?}",
@@ -528,10 +528,7 @@ fn marshes_are_low_and_flat_and_next_to_water() {
             );
             let wet = around(24)
                 .filter_map(|(x, y)| world.top(x, y, TOP))
-                .any(|(c, b)| {
-                    matches!(b, Block::Floor(Terrain::Water | Terrain::Ford))
-                        && c.2.saturating_add(4) > cell.2
-                });
+                .any(|(c, b)| b == Block::Floor(Terrain::Water) && c.2.saturating_add(4) > cell.2);
             assert!(
                 wet,
                 "seed {} {:?}: {cell:?}",
@@ -954,7 +951,7 @@ fn the_player_can_start_in_every_kind_of_region() {
 }
 
 #[test]
-fn the_sea_lies_at_level_zero_and_has_no_fords() {
+fn the_sea_lies_at_level_zero() {
     let mut coast = 0_u32;
     for planet in planets() {
         // A shore, seen closer and closer.
@@ -1227,7 +1224,7 @@ fn the_suggested_area_has_slopes_and_water() {
     for world in worlds() {
         let count =
             |test: &dyn Fn(Cell, Block) -> bool| tops(world).filter(|(c, b)| test(*c, *b)).count();
-        let water = count(&|_, b| matches!(b, Block::Floor(Terrain::Water | Terrain::Ford)));
+        let water = count(&|_, b| b == Block::Floor(Terrain::Water));
         assert!(water > 300, "{}: {water}", world.anchor.seed);
         let highest = tops(world).map(|(c, _)| c.2).max().unwrap_or(0);
         assert!(highest >= 8, "{}: {highest}", world.anchor.seed);
@@ -1759,13 +1756,26 @@ fn ice_carries_the_player_until_it_melts() {
         }
     }
     let lake = Cell(6, 0, 0);
-    assert!(!world.open(lake));
+    if let Some(column) = world.column(6, 0) {
+        world.set_column(
+            6,
+            0,
+            Column {
+                bank: 4.0,
+                ..column
+            },
+        );
+    }
     world.sky = sky(-20.0, 5.0, (40.0, 40.0), false);
-    assert!(world.open(lake) && world.path(HOME, lake).is_some());
+    assert!(!world.wet(lake) && !world.afloat(lake) && world.path(HOME, lake).is_some());
     let mut player = Player::at(lake);
     world.sky = Sky::over(Site::default(), 0);
     player.tick(&world, 0.1, None, None);
-    assert!(world.open(player.cell) && player.cell != lake);
+    // Then they swim where they are, and can get out.
+    assert!(player.cell == lake && world.afloat(lake));
+    assert!(player.go_to(&world, HOME));
+    live(&world, &mut player, 20, None, |p| p.cell == HOME);
+    assert_eq!(player.cell, HOME);
 }
 
 /// The state of the plants and of the ground at the start of each month.
@@ -2314,14 +2324,13 @@ fn floods_only_spread_over_ground_as_low_as_the_river() {
     assert!(floods > 1_000, "{floods}");
 }
 
-/// A river, a ford and the low ground next to them, over a year of monsoon.
+/// A river and the low ground next to it, over a year of monsoon.
 #[test]
 fn a_river_floods_its_banks_and_runs_dry() {
     let mut world = World::empty(0);
-    let (river, ford, bank, tree) = (Cell(0, 0, 0), Cell(0, 1, 0), Cell(1, 0, 0), Cell(1, 1, 0));
+    let (river, bank, tree) = (Cell(0, 0, 0), Cell(1, 0, 0), Cell(1, 1, 0));
     let covers = [
         (river, Terrain::Water, -1.5),
-        (ford, Terrain::Ford, -1.5),
         (bank, Terrain::Ground, 0.8),
         (tree, plant("Oak"), 0.8),
     ];
@@ -2339,16 +2348,16 @@ fn a_river_floods_its_banks_and_runs_dry() {
     for _ in 0..2_304 {
         world.sky.tick(50.0);
         let stage = world.sky.stage(1.0);
-        assert_eq!(world.open(river), stage < -1.5);
-        assert_eq!(world.open(ford), stage < 1.6);
+        assert_eq!(world.wet(river), stage >= -1.5);
+        assert!(world.open(river) && world.open(bank));
         assert!(!world.open(tree));
         assert_eq!(world.flooded(tree), stage >= 0.8);
         if stage > 1.5 {
             high = true;
             assert_eq!(today(&world, bank), Some(Block::Floor(Terrain::Water)));
-            assert!(!world.open(bank));
+            assert!(world.depth(bank) > 1.1);
         } else if stage > 0.8 {
-            assert!(world.open(bank) && world.flooded(bank));
+            assert!(world.wet(bank) && world.flooded(bank) && !world.afloat(bank));
         }
         if stage < -1.5 {
             low = true;
@@ -3457,51 +3466,221 @@ fn mud_and_snow_slow_the_player_down() {
     assert!(seen.iter().any(|s| s.1 < 20.5) && seen.iter().any(|s| s.1 > 30.0));
 }
 
-/// Goes back in time to the last hour before a ford closes, with the player on the way to it.
-fn closing(detour: bool) -> (World, Player) {
-    let ford = |x| {
-        if x == 12 {
-            (Terrain::Ford, -1.5)
-        } else {
-            (Terrain::Ground, 2.8)
-        }
-    };
-    let mut world = valley(ford, detour);
-    let mut player = Player::at(Cell(4, 0, 0));
-    for _ in 0..2_304 {
-        world.sky.tick(50.0);
-        if !world.open(Cell(12, 0, 0)) {
-            break;
-        }
-        player = Player::at(Cell(4, 0, 0));
-        assert!(player.go_to(&world, Cell(20, 0, 0)));
-        for _ in 0..4 {
-            player.tick(&world, 0.1, None, None);
+/// A river that goes east between two meadows, 9 columns wide, and falls two levels at column 60.
+fn river(flow: f32) -> World {
+    let mut world = World::empty(0);
+    for x in -60..=90_i16 {
+        for y in -8..=8_i16 {
+            let level = if x < 60 { 0 } else { -2 };
+            let far = f32::from(y.abs());
+            let (kind, stream) = if y.abs() <= 4 {
+                let middle = 1.0 - far / 5.0;
+                let way = (1.0, 0.0);
+                (Terrain::Water, Some(Stream { flow, middle, way }))
+            } else {
+                (Terrain::Ground, None)
+            };
+            world.set(Cell(x, y, level), Block::Floor(kind));
+            if let Some(column) = world.column(x, y) {
+                let column = Column {
+                    ground: level,
+                    stream,
+                    ..column
+                };
+                world.set_column(x, y, column);
+            }
         }
     }
-    assert!(!world.open(Cell(12, 0, 0)) && player.cell.0 > 4);
-    (world, player)
+    world
+}
+
+/// Lets some seconds go by, as long as something holds.
+fn live(
+    world: &World,
+    player: &mut Player,
+    seconds: u16,
+    held: Option<(i16, i16)>,
+    until: impl Fn(&Player) -> bool,
+) -> f32 {
+    let mut time = 0.0;
+    for _ in 0..seconds.saturating_mul(50) {
+        if until(player) {
+            break;
+        }
+        player.tick(world, 0.02, held, None);
+        time += 0.02;
+        assert!(world.open(player.cell));
+    }
+    time
 }
 
 #[test]
-fn a_ford_that_closes_sends_the_player_around() {
-    let (world, mut player) = closing(true);
-    let mut south = false;
-    for _ in 0..400 {
-        player.tick(&world, 0.1, None, None);
-        south |= player.cell.1 == 2;
-        assert!(world.open(player.cell));
+fn rivers_are_as_deep_and_as_fast_as_real_ones() {
+    let middle = Cell(0, 0, 0);
+    let speed = |world: &World| length(world.current(middle).0, world.current(middle).1);
+    // Cubic meters in a second, then the depth and the speed of the middle.
+    for (flow, deep, fast) in [
+        (1.0, 0.2..0.6, 0.4..0.9),
+        (30.0, 1.2..2.5, 0.7..1.3),
+        (1_000.0, 4.0..9.0, 1.0..1.8),
+    ] {
+        let world = river(flow);
+        let (depth, speed) = (world.depth(middle), speed(&world));
+        assert!(deep.contains(&depth), "{flow}: {depth}");
+        assert!(fast.contains(&speed), "{flow}: {speed}");
+        // The banks are shallower and slower.
+        let bank = Cell(0, 4, 0);
+        assert!(world.depth(bank) < depth && world.current(bank).0 < speed);
     }
-    assert_eq!(player.cell, Cell(20, 0, 0));
-    assert!(south && player.halt.is_none());
-    // Without another way, they stop at once, and say why.
-    let (world, mut player) = closing(false);
-    let stop = player.cell.0;
-    for _ in 0..40 {
-        player.tick(&world, 0.1, None, None);
+    // A brook is waded, and a river is swum.
+    assert!(!river(1.0).afloat(middle) && river(100.0).afloat(middle));
+}
+
+#[test]
+fn the_current_carries_the_swimmer_and_nobody_else() {
+    let world = river(100.0);
+    let mut player = Player::at(HOME);
+    live(&world, &mut player, 4, None, |_| false);
+    assert!(player.cell.0 > 8 && player.cell.1 == 0, "{:?}", player.cell);
+    // In a brook, the feet hold.
+    let brook = river(1.0);
+    let mut still = Player::at(HOME);
+    live(&brook, &mut still, 4, None, |_| false);
+    assert_eq!(still.cell, HOME);
+    // Who swims straight across lands further down.
+    let mut player = Player::at(Cell(0, 5, 0));
+    live(&world, &mut player, 20, Some((0, -1)), |p| p.cell.1 <= -5);
+    assert!(
+        player.cell.1 == -5 && player.cell.0 > 4,
+        "{:?}",
+        player.cell
+    );
+    // Against the current of the middle, they still lose ground.
+    let mut player = Player::at(HOME);
+    live(&world, &mut player, 4, Some((-1, 0)), |_| false);
+    assert!(player.cell.0 > 1, "{:?}", player.cell);
+}
+
+/// A key is both pressed and held in the first image of a tap.
+#[test]
+fn a_tap_swims_one_tile() {
+    let world = river(100.0);
+    let mut player = Player::at(HOME);
+    player.tick(&world, 0.02, Some((0, -1)), Some((0, -1)));
+    live(&world, &mut player, 2, None, |_| false);
+    let (_, south, _) = player.position(&world);
+    assert!((south + 1.0).abs() < 0.15, "{south}");
+}
+
+#[test]
+fn a_flood_makes_the_current_stronger() {
+    let mut world = river(8.0);
+    for y in -4..=4 {
+        if let Some(column) = world.column(0, y) {
+            let turn = Some(Turn {
+                stage: -3.0,
+                flow: 8.0,
+            });
+            world.set_column(0, y, Column { turn, ..column });
+        }
     }
-    assert!(player.cell.0 <= stop.saturating_add(1) && player.path.is_empty());
-    assert_eq!(player.halt, Some("The way has closed"));
+    world.sky = stormy(26.0, 4.0, (250.0, 8.0), [0.0; 2], None);
+    let mut seen = Vec::new();
+    for _ in 0..2_304 {
+        world.sky.tick(50.0);
+        let east = world.current(HOME).0;
+        seen.push((world.sky.stage(8.0), east, world.afloat(HOME)));
+    }
+    seen.sort_by(|a, b| a.0.total_cmp(&b.0));
+    assert!(
+        seen.iter()
+            .zip(seen.iter().skip(1))
+            .all(|(a, b)| a.1 <= b.1)
+    );
+    let (low, high) = (seen.first(), seen.last());
+    assert!(
+        low.is_some_and(|s| !s.2) && high.is_some_and(|s| s.2),
+        "{low:?} {high:?}"
+    );
+}
+
+#[test]
+fn a_waterfall_carries_the_swimmer_down() {
+    let world = river(100.0);
+    let mut player = Player::at(Cell(50, 0, 0));
+    live(&world, &mut player, 10, None, |p| p.cell.0 > 66);
+    assert!(
+        player.cell.0 > 66 && player.cell.2 == -2,
+        "{:?}",
+        player.cell
+    );
+    let height = player.position(&world).2;
+    assert!((height + 2.0).abs() < 0.1, "{height}");
+    // No route leads over it, in either direction.
+    assert!(world.path(Cell(50, 0, 0), Cell(70, 0, -2)).is_none());
+}
+
+#[test]
+fn a_route_crosses_a_river_with_its_current() {
+    // From a stream to a river faster than any swimmer.
+    for flow in [1.0, 30.0, 100.0, 1_000.0, 10_000.0] {
+        let world = river(flow);
+        let goal = Cell(0, -7, 0);
+        let mut player = Player::at(Cell(0, 7, 0));
+        assert!(player.go_to(&world, goal), "{flow}");
+        let time = live(&world, &mut player, 60, None, |p| p.cell == goal);
+        assert_eq!(player.cell, goal, "{flow}: {:?}", player.halt);
+        assert!(time > 2.0 && time < 40.0, "{flow}: {time}");
+    }
+    // Nobody stays in the middle of a torrent, and the player is told so.
+    let world = river(10_000.0);
+    let mut player = Player::at(Cell(0, 7, 0));
+    let sent = player.go_to(&world, Cell(-30, 0, 0));
+    live(&world, &mut player, 120, None, |p| p.path.is_empty());
+    assert!(!sent || player.path.is_empty());
+}
+
+/// Whoever falls into the water gets out of it again, on foot or down the current.
+#[test]
+fn all_waters_have_a_way_out() {
+    for world in worlds() {
+        let near = |cell: &Cell| cell.0.abs() < 150 && cell.1.abs() < 150;
+        let waters: Vec<_> = tops(world)
+            .filter(|(cell, block)| near(cell) && *block == Block::Floor(Terrain::Water))
+            .map(|(cell, _)| cell)
+            .collect();
+        let mut known: HashMap<Cell, bool> = HashMap::new();
+        for from in &waters {
+            if known.contains_key(from) {
+                continue;
+            }
+            let mut seen = HashSet::from([*from]);
+            let mut frontier = vec![*from];
+            let mut out = false;
+            while let Some(cell) = frontier.pop() {
+                let steps = world.neighbors(cell).map(|(next, _)| next);
+                let falls = SIDES.iter().filter_map(|way| world.falls(cell, *way));
+                for next in steps.chain(falls) {
+                    let wet = world.block(next) == Some(Block::Floor(Terrain::Water));
+                    // The edge leads to the next plot.
+                    out |= !wet || !near(&next) || known.get(&next) == Some(&true);
+                    if wet && near(&next) && seen.insert(next) {
+                        frontier.push(next);
+                    }
+                }
+            }
+            known.extend(seen.into_iter().map(|cell| (cell, out)));
+        }
+        let shut: Vec<_> = known.iter().filter(|(_, out)| !**out).collect();
+        assert!(
+            shut.is_empty(),
+            "{}: {} of {}, {:?}",
+            world.anchor.seed,
+            shut.len(),
+            waters.len(),
+            shut.first()
+        );
+    }
 }
 
 /// The speed of the time changes nothing in what it leaves behind.

@@ -267,7 +267,7 @@ fn dry_and_flat(world: &World, cell: Cell, radius: i16) -> bool {
     disk(cell.0, cell.1, radius).all(|(x, y, _)| {
         world.top(x, y, TOP).is_some_and(|(c, b)| {
             c.2 == cell.2
-                && matches!(b, Block::Floor(kind) if !matches!(kind, Terrain::Water | Terrain::Ford | Terrain::Ice))
+                && matches!(b, Block::Floor(kind) if !matches!(kind, Terrain::Water | Terrain::Ice))
         })
     })
 }
@@ -290,16 +290,13 @@ pub fn bury(world: &mut World, shore: &Grid<Shore>) {
 /// Replaces what covers dry ground. Water, ramps and tunnels stay.
 fn cover(world: &mut World, x: i16, y: i16, kind: Terrain) {
     if let Some((cell, Block::Floor(old))) = world.top(x, y, TOP) {
-        if !matches!(
-            old,
-            Terrain::Water | Terrain::Ford | Terrain::Ice | Terrain::Stone
-        ) {
+        if !matches!(old, Terrain::Water | Terrain::Ice | Terrain::Stone) {
             world.set(cell, Block::Floor(kind));
         }
     }
 }
 
-/// Number of steps from a place to every cell within a walking distance.
+/// Number of steps from a place to every cell within a walking distance, with dry feet.
 fn walk(world: &World, start: Cell, limit: u16) -> HashMap<Cell, u16> {
     let mut steps = HashMap::from([(start, 0)]);
     let mut frontier = VecDeque::from([start]);
@@ -309,6 +306,9 @@ fn walk(world: &World, start: Cell, limit: u16) -> HashMap<Cell, u16> {
             continue;
         }
         for (other, _) in world.neighbors(cell) {
+            if world.block(other) == Some(Block::Floor(Terrain::Water)) {
+                continue;
+            }
             if let Entry::Vacant(slot) = steps.entry(other) {
                 slot.insert(next);
                 frontier.push_back(other);

@@ -8,6 +8,7 @@ use crate::{
     plants::Plant,
     region::{Salt, Zone},
     sky::{self, Site, Sky},
+    swim::STROKE,
     tide::Ledger,
 };
 use std::{
@@ -41,8 +42,7 @@ const CHUNK_AREA: usize = 1024;
 const CHUNKS_PER_SIDE: usize = 30;
 const CHUNKS: usize = 900;
 
-/// Stage at which a ford gets too deep, and how far above the ground a flood can be waded.
-const CLOSED: f32 = 1.6;
+/// How far above the ground the water of a flood hides it.
 const WADE: f32 = 0.7;
 
 /// Travel costs of a straight and a diagonal step, in thousandths of a tile of firm ground.
@@ -160,9 +160,8 @@ pub enum Terrain {
     Trunk(Plant, Direction),
     Boulder,
     Clay,
+    /// Crossed on foot where it is shallow, and by swimming elsewhere.
     Water,
-    /// Shallow water that can be crossed on foot.
-    Ford,
     /// The frozen sea.
     Ice,
     /// A river that has spread over its banks, low enough to wade. It is never stored: the height of
@@ -182,7 +181,6 @@ impl Terrain {
             Self::Boulder => "Boulder",
             Self::Clay => "Clay",
             Self::Water => "Water",
-            Self::Ford => "Ford",
             Self::Ice => "Ice",
             Self::Flood => "Flood water",
             Self::Bed => "Dry river bed",
@@ -192,7 +190,7 @@ impl Terrain {
     }
 
     pub fn open(self) -> bool {
-        !self.tree() && !matches!(self, Self::Boulder | Self::Water)
+        !self.tree() && self != Self::Boulder
     }
 
     /// Whether plants may grow on it.
@@ -844,14 +842,12 @@ impl World {
         growth
     }
 
-    /// Whether a cell leads to a ramp or to a ford. No tree grows there, or it would close the way.
+    /// Whether a cell leads to a ramp. No tree grows there, or it would close the way.
     fn trail(&self, cell: Cell) -> bool {
         SIDES.iter().any(|way| {
             let other = cell.offset(*way, 0);
-            matches!(
-                self.block(other),
-                Some(Block::Ramp(_) | Block::Floor(Terrain::Ford))
-            ) || matches!(self.block(other.offset((0, 0), -1)), Some(Block::Ramp(_)))
+            matches!(self.block(other), Some(Block::Ramp(_)))
+                || matches!(self.block(other.offset((0, 0), -1)), Some(Block::Ramp(_)))
         })
     }
 
@@ -1076,11 +1072,7 @@ impl World {
     }
 
     pub fn open(&self, cell: Cell) -> bool {
-        let block = self.block(cell).map(|block| self.today(cell, block));
-        match block {
-            Some(Block::Floor(Terrain::Water)) => self.frozen(cell),
-            block => block.is_some_and(Block::open),
-        }
+        self.block(cell).is_some_and(Block::open)
     }
 
     /// What the height of the river makes of the floor of a cell on the present day.
@@ -1091,10 +1083,9 @@ impl World {
             return kind;
         };
         let stage = self.sky.stage(turn.flow);
-        let wet = matches!(kind, Terrain::Water | Terrain::Ford);
+        let wet = kind == Terrain::Water;
         match stage - turn.stage {
             over if wet && over < 0.0 => Terrain::Bed,
-            _ if kind == Terrain::Ford && stage >= CLOSED => Terrain::Water,
             over if !wet && over >= WADE => Terrain::Water,
             over if !wet && over >= 0.0 => Terrain::Flood,
             _ => kind,
@@ -1157,18 +1148,19 @@ impl World {
         } else {
             1.0
         };
-        let Some(block) = block.filter(|_| self.under_sky(cell)) else {
+        if !self.under_sky(cell) {
             return climb;
-        };
-        let wading = matches!(
-            self.today(cell, block),
-            Block::Floor(Terrain::Ford | Terrain::Flood)
-        );
-        let wet = if wading && !self.frozen(cell) {
+        }
+        let wet = if self.afloat(cell) {
+            STROKE
+        } else if self.wet(cell) {
             WATER
         } else {
             self.mud(cell).mul_add(MUD - 1.0, 1.0)
         };
+        if self.wet(cell) {
+            return wet;
+        }
         let log = if self.log(cell).is_some() { LOG } else { 1.0 };
         wet.max(self.drift_toll(cell)).max(log) * climb
     }
@@ -1191,11 +1183,13 @@ impl World {
         }
     }
 
-    /// The same as a whole number, in hundredths.
-    fn price(&self, cell: Cell) -> u32 {
-        let toll = mapgen::column((self.toll(cell) * 100.0).ceil());
-        toll.and_then(|toll| u32::try_from(toll).ok())
-            .unwrap_or(100)
+    /// The same for a step of a route, as a whole number in hundredths.
+    fn price(&self, from: Cell, to: Cell) -> Option<u32> {
+        let effort = self.effort(from, to)?;
+        // Only small numbers can be made whole, and a slow swim needs less detail.
+        let (fine, size) = if effort < 2.5 { (100.0, 1) } else { (10.0, 10) };
+        let parts = u32::try_from(mapgen::column((effort * fine).ceil())?).ok()?;
+        Some(parts.saturating_mul(size))
     }
 
     /// How high the largest river close to a cell stands, if there is one in sight.
@@ -1219,23 +1213,11 @@ impl World {
         self.sky.frozen(cell.2, salty)
     }
 
-    /// The closest ground for somebody whose ice has melted.
-    pub fn ashore(&self, cell: Cell) -> Cell {
-        let mut seen = HashSet::from([cell]);
-        let mut frontier = VecDeque::from([cell]);
-        while let Some(next) = frontier.pop_front() {
-            if self.open(next) {
-                return next;
-            }
-            for way in SIDES {
-                let other = next.offset(way, 0);
-                let near = matches!(self.block(other), Some(block) if block.open() || self.today(other, block) == Block::Floor(Terrain::Water));
-                if near && seen.insert(other) {
-                    frontier.push_back(other);
-                }
-            }
-        }
-        cell
+    /// The closest free place for somebody on whose feet a tree has grown.
+    pub fn aside(&self, cell: Cell) -> Cell {
+        let ways = SIDES.into_iter().chain(CORNERS);
+        let mut places = ways.map(|way| cell.offset(way, 0));
+        places.find(|place| self.open(*place)).unwrap_or(cell)
     }
 
     /// The first thing met when looking straight down a column from a level.
@@ -1379,7 +1361,10 @@ impl World {
                 if cost.saturating_add(price) >= known {
                     continue;
                 }
-                let price = price.saturating_mul(self.price(other)).div_euclid(100);
+                let Some(toll) = self.price(cell, other) else {
+                    continue;
+                };
+                let price = price.saturating_mul(toll).div_euclid(100);
                 let total = cost.saturating_add(price);
                 if total < known {
                     best.insert(other, (total, cell));

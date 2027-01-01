@@ -1,13 +1,10 @@
 //! Makes sure that the player can walk from one place to another.
 
 use super::{kept, noise::columns};
-use crate::world::{Block, Cell, Direction, Region, SIDES, TOP, Terrain, World};
+use crate::world::{Block, Cell, Direction, SIDES, TOP, Terrain, World};
 use std::collections::HashMap;
 
-/// Widest water that a ford crosses.
-const FORD: i16 = 12;
-
-/// The parts of the map that can be walked without a break.
+/// The parts of the map that one can walk and swim through without a break.
 pub struct Zones {
     /// Number of the zone of each cell, or zero. Slices without any open cell stay empty.
     label: Vec<Vec<u32>>,
@@ -133,36 +130,31 @@ fn can_climb(world: &World, cell: Cell, way: Direction) -> bool {
         && world.open(cell.offset(back(way), 0))
 }
 
-/// The far bank of the river that starts next to a cell. The sea has no fords.
-fn far_bank(world: &World, cell: Cell, way: Direction) -> Option<Cell> {
-    let mut at = cell.offset(way, 0);
-    for _ in 0..=FORD {
-        if world.region(at.0, at.1).is_some_and(Region::ocean) {
-            return None;
-        }
-        match world.block(at)? {
-            Block::Floor(Terrain::Water) => at = at.offset(way, 0),
-            Block::Floor(kind) if kind.open() && at != cell.offset(way, 0) => return Some(at),
-            _ => return None,
-        }
-    }
-    None
+/// Whether a ramp can be dug into the bank that stands one level above some water.
+fn can_land(world: &World, water: Cell, way: Direction) -> bool {
+    let bank = water.offset(way, 0);
+    world.block(water) == Some(Block::Floor(Terrain::Water))
+        && world.block(bank).is_some_and(Block::solid)
+        && plain(world.block(bank.offset((0, 0), 1)))
+        && world.outdoors(bank.offset((0, 0), 1))
+        && world.open(bank.offset(way, 1))
+        // No other ramp may lose the ground that it leads to.
+        && SIDES.iter().all(|side| {
+            [0, 1]
+                .iter()
+                .all(|up| !matches!(world.block(bank.offset(*side, *up)), Some(Block::Ramp(_))))
+        })
 }
 
-/// Whether a line of water runs across a river rather than along its bank.
-fn crosses(world: &World, cell: Cell, way: Direction, bank: Cell) -> bool {
-    let width = cell.0.abs_diff(bank.0).max(cell.1.abs_diff(bank.1));
-    let half = i16::try_from(width).unwrap_or(0).div_euclid(2);
-    let middle = cell.offset((way.0.saturating_mul(half), way.1.saturating_mul(half)), 0);
-    let side = (way.1, way.0);
-    width < 4
-        || [side, back(side)]
-            .iter()
-            .all(|side| world.block(middle.offset(*side, 0)) == Some(Block::Floor(Terrain::Water)))
+/// Digs that ramp. The column keeps the height that its neighbors in the next plot know.
+fn land(world: &mut World, water: Cell, way: Direction) {
+    let bank = water.offset(way, 0);
+    world.set(bank.offset((0, 0), 1), Block::Air);
+    world.set(bank, Block::Ramp(way));
 }
 
-/// Adds ramps to slopes and fords to rivers. Some are scattered at random, and the others
-/// go wherever two places would stay apart.
+/// Adds ramps to slopes. Some are scattered at random, and the others go wherever two places would
+/// stay apart. In the same way, no water is left without a way out for a swimmer.
 pub fn join_surface(world: &mut World, zones: &mut Zones) {
     let anchor = world.anchor;
     let mut slopes = Vec::new();
@@ -175,16 +167,13 @@ pub fn join_surface(world: &mut World, zones: &mut Zones) {
             if plain(Some(block)) && can_climb(world, cell, way) {
                 slopes.push((cell, way));
             }
-            // Each crossing is found once, from its north or west bank.
-            if way == (1, 0) || way == (0, 1) {
-                if let Some(bank) = far_bank(world, cell, way).filter(|b| kept(b.0, b.1, 1)) {
-                    waters.push((cell, way, bank));
-                }
+            if can_land(world, cell, way) && kept(cell.0, cell.1, 3) {
+                waters.push((cell, way));
             }
         }
     }
     slopes.sort_by_key(|(c, _)| anchor.roll(c.0, c.1, 11));
-    waters.sort_by_key(|(c, _, _)| anchor.roll(c.0, c.1, 12));
+    waters.sort_by_key(|(c, _)| anchor.roll(c.0, c.1, 12));
     for scattered in [true, false] {
         for (cell, way) in &slopes {
             let up = cell.offset(*way, 1);
@@ -199,20 +188,12 @@ pub fn join_surface(world: &mut World, zones: &mut Zones) {
                 zones.join(*cell, up);
             }
         }
-        for (cell, way, bank) in &waters {
-            let wanted = if scattered {
-                anchor.chance(cell.0, cell.1, 14) < 0.015 && crosses(world, *cell, *way, *bank)
-            } else {
-                !zones.joined(*cell, *bank)
-            };
-            if wanted && far_bank(world, *cell, *way) == Some(*bank) {
-                let mut at = cell.offset(*way, 0);
-                while at != *bank {
-                    world.set(at, Block::Floor(Terrain::Ford));
-                    at = at.offset(*way, 0);
-                }
-                zones.join(*cell, *bank);
-            }
+    }
+    for (cell, way) in &waters {
+        let up = cell.offset(*way, 0).offset(*way, 1);
+        if !zones.joined(*cell, up) && can_land(world, *cell, *way) {
+            land(world, *cell, *way);
+            zones.join(*cell, up);
         }
     }
 }

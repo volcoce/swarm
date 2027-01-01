@@ -24,6 +24,7 @@ mod region;
 mod scape;
 mod sheets;
 mod sky;
+mod swim;
 mod tide;
 mod timber;
 mod view;
