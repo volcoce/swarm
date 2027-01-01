@@ -18,6 +18,7 @@ use super::{
     water::{self, SEA, Waters, settle, unsettle},
 };
 use crate::{
+    progress::{Progress, Step},
     region::{Region, Salt, Water, Zone},
     world::Province,
 };
@@ -205,16 +206,17 @@ impl Shape {
 }
 
 impl Planet {
-    pub fn new(seed: u16) -> Self {
-        Self::form(seed, Shape::draw(seed), false)
+    pub fn new(seed: u16, progress: &Progress) -> Self {
+        Self::form(seed, Shape::draw(seed), false, progress)
     }
 
     /// The real Earth, with the climate that our rules give it.
-    pub fn earth() -> Option<Self> {
-        Some(Self::form(0, earth::shape()?, true))
+    pub fn earth(progress: &Progress) -> Option<Self> {
+        Some(Self::form(0, earth::shape()?, true, progress))
     }
 
-    fn form(seed: u16, shape: Shape, real: bool) -> Self {
+    fn form(seed: u16, shape: Shape, real: bool, progress: &Progress) -> Self {
+        progress.tell(Step::Shape);
         let Shape {
             plates,
             bed,
@@ -224,7 +226,7 @@ impl Planet {
         } = shape;
         let is_sea = |x, y| sea.get(x, y) == Some(true);
         let inland = inland(&sea, &height);
-        let air = Air::over(&sea, &height, &inland, seed);
+        let air = Air::over(&sea, &height, &inland, seed, progress);
         let left = |weather: &Weather| {
             let [summer, winter] = &weather.rain;
             Grid::from_fn(|x, y| {
@@ -232,7 +234,7 @@ impl Planet {
                 runoff((get(summer) + get(winter)) * 6.0, get(&weather.warmth))
             })
         };
-        let first = air.weather(&height, seed);
+        let first = air.weather(&height, seed, progress);
         let before = left(&first);
         // Small bumps make the rivers wind instead of running side by side down even slopes.
         let bump = |x, y| rough(f32::from(x), f32::from(y), 9.0, 2, 34, seed) * 0.9;
@@ -256,11 +258,12 @@ impl Planet {
             (river, lake)
         });
         let salt = salinity(&sea, &waters);
+        progress.tell(Step::Rivers);
         let Waters {
             drain, river, lake, ..
         } = waters;
         // The wind meets the mountains as erosion left them.
-        let after = air.weather(&drain.filled, seed);
+        let after = air.weather(&drain.filled, seed, progress);
         let ground = Grid::from_fn(|x, y| {
             if is_sea(x, y) {
                 bed.get(x, y).unwrap_or(0.0).min(LEAST_DEPTH)
@@ -314,6 +317,7 @@ impl Planet {
         planet.climate = Grid::from_fn(|x, y| planet.year(x, y).climate());
         planet.region = Grid::from_fn(|x, y| planet.judge(x, y));
         planet.realm = realms::draw(&planet);
+        progress.tell(Step::Biomes);
         planet
     }
 
