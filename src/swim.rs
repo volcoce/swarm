@@ -31,7 +31,7 @@ impl World {
         let Some(column) = self.column(cell.0, cell.1).filter(|_| self.wet(cell)) else {
             return 0.0;
         };
-        let stage = column.turn.map_or(0.0, |turn| self.sky.stage(turn.flow));
+        let stage = column.turn.map_or(0.0, |turn| self.sky.height(turn));
         if self.block(cell) != Some(Block::Floor(Terrain::Water)) {
             return column
                 .turn
@@ -57,7 +57,7 @@ impl World {
         let Some((turn, stream)) = column.and_then(|c| Some((c.turn, c.stream?))) else {
             return (0.0, 0.0);
         };
-        let stage = turn.map_or(0.0, |turn| self.sky.stage(turn.flow));
+        let stage = turn.map_or(0.0, |turn| self.sky.height(turn));
         let speed = speed(stream.flow, stage, stream.middle);
         (stream.way.0 * speed, stream.way.1 * speed)
     }

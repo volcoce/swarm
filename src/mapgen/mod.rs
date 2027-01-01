@@ -23,6 +23,7 @@ mod relief;
 mod scene;
 mod sheet;
 mod soil;
+mod springs;
 mod survey;
 mod tables;
 mod water;

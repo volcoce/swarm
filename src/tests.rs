@@ -1,4 +1,5 @@
 use crate::{
+    basin::Basin,
     camera::Camera,
     chart::{Chart, SIDE},
     fallen::Log,
@@ -11,6 +12,7 @@ use crate::{
         AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Stream, Summer,
         TILE, Tile, WIDE, Year, column, columns, length, soak,
     },
+    moist::{Drains, Lie, Soils},
     plans::{Key, Plan},
     plants::{Habitat, Home, Layer, Look, Plant, homes, lands},
     player::Player,
@@ -199,7 +201,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 8_621_270_306_681_438_268);
+    assert_eq!(print_of(&again), 18_143_183_053_943_546_616);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -4401,4 +4403,131 @@ fn a_flood_breaks_the_ice_of_its_river() {
         bound > 1_000 && floods > 50 && icy > 0,
         "{bound} {floods} {icy}"
     );
+}
+
+/// Three weeks of rain, and then eight warm weeks without any.
+#[test]
+fn rock_slope_and_shade_decide_how_long_the_ground_stays_moist() {
+    let mut soils = Soils::default();
+    for day in 0..77_u8 {
+        let rain = if day < 21 { 12.0 } else { 0.0 };
+        soils.pass(20.0, rain, [0.6, 1.0, 1.3], 1.0);
+    }
+    let full = |facing, drains, leaves| soils.full().at(Lie::new(facing, drains, leaves));
+    let flat = full(0, Drains::Fair, 0.0);
+    // Clay keeps its water, and limestone lets it sink.
+    assert!(full(0, Drains::Slow, 0.0) > flat + 0.05);
+    assert!(full(0, Drains::Fast, 0.0) < flat);
+    // The sun dries the slopes that face it first, and the ground of a wood last.
+    assert!(full(1, Drains::Fair, 0.0) < flat && full(-1, Drains::Fair, 0.0) > flat);
+    assert!(full(0, Drains::Fair, 0.8) > flat + 0.03);
+    // Snow waits for the thaw, and then goes into the ground.
+    let before = soils.full().at(Lie::default());
+    for warmth in [-5.0, 6.0] {
+        for _ in 0..10 {
+            soils.pass(warmth, if warmth < 0.0 { 8.0 } else { 0.0 }, [1.0; 3], 1.0);
+        }
+        let after = soils.full().at(Lie::default());
+        assert!((after > before + 0.2) == (warmth > 0.0), "{before} {after}");
+    }
+}
+
+/// The same monsoon over granite and over limestone.
+#[test]
+fn rock_full_of_cracks_feeds_its_rivers_in_the_dry_season() {
+    let lowest = |rock: f32| {
+        let mut basin = Basin::default();
+        let (mut low, mut table) = (0.0_f32, 0.0_f32);
+        for day in 0..365 * 4_u16 {
+            let wet = day.rem_euclid(365) < 120;
+            basin.pass(24.0, if wet { 9.0 } else { 0.0 }, 1.0, rock);
+            if day > 365 * 3 {
+                low = low.min(basin.stage());
+                table = table.max(basin.table());
+            }
+        }
+        assert!(table > 0.2, "{table}");
+        low
+    };
+    let (granite, limestone) = (lowest(0.2), lowest(0.8));
+    assert!(limestone > granite + 0.3, "{granite} {limestone}");
+}
+
+#[test]
+fn a_spring_follows_the_water_table_and_never_freezes() {
+    let mut world = World::empty(0);
+    let turn = Turn {
+        stage: -0.4,
+        flow: 0.01,
+        spring: true,
+        ..Turn::default()
+    };
+    world.set(HOME, Block::Floor(Terrain::Water));
+    if let Some(column) = world.column(0, 0) {
+        let turn = Some(turn);
+        world.set_column(0, 0, Column { turn, ..column });
+    }
+    // It dries up at the end of a long dry season, later than the river.
+    world.sky = stormy(26.0, 4.0, (250.0, 2.0), [0.0; 2], None);
+    let (mut dry, mut wet, mut late) = (0_u32, 0_u32, 0_u32);
+    for _ in 0..2_304 * 2 {
+        world.sky.tick(50.0);
+        assert_eq!(world.wet(HOME), world.sky.table() >= -0.4);
+        if world.wet(HOME) {
+            wet += 1;
+            late += u32::from(world.sky.stage(1.0) < -0.4);
+        } else {
+            dry += 1;
+        }
+    }
+    assert!(dry > 100 && wet > 1_000 && late > 100, "{dry} {wet} {late}");
+    // In a hard winter, the ponds freeze around it.
+    world.sky = stormy(3.0, 15.0, (70.0, 40.0), [0.0; 2], None);
+    let mut ice = false;
+    for _ in 0..2_304 {
+        world.sky.tick(50.0);
+        ice |= world.sky.frozen(0, false);
+        assert!(!world.frozen(HOME));
+    }
+    assert!(ice);
+}
+
+/// Springs come out at the foot of higher ground, and their water never runs uphill.
+#[test]
+fn springs_rise_below_a_hill_and_run_down() {
+    let step = |way: f32| column(way.round()).unwrap_or(0);
+    let mut springs = 0_u32;
+    for world in worlds() {
+        for (x, y) in World::columns() {
+            let Some(column) = world.column(x, y) else {
+                continue;
+            };
+            let (Some(stream), true) = (column.stream, world.spring(Cell(x, y, column.ground)))
+            else {
+                continue;
+            };
+            springs = springs.saturating_add(1);
+            assert!(column.turn.is_some_and(|turn| turn.stage < 0.0));
+            let (u, v) = (
+                x.saturating_add(step(stream.way.0)),
+                y.saturating_add(step(stream.way.1)),
+            );
+            if let Some(next) = world.column(u, v) {
+                assert!(next.ground <= column.ground, "{x} {y}");
+            }
+        }
+    }
+    assert!(springs > 30, "{springs}");
+}
+
+/// A year of drought: plants over the water table drink as usual.
+#[test]
+fn the_water_table_helps_plants_through_a_drought() {
+    let lie = Lie::default();
+    let dry = Ledger::flood(0.0, 0.5);
+    assert!(dry.drink(lie, 0.0) < 0.51);
+    assert!(dry.drink(lie, 0.9) > 0.9);
+    // Its own water is never taken away.
+    let wet = Ledger::flood(0.0, 1.2);
+    assert!((wet.drink(lie, 0.9) - 1.2).abs() < 1e-3);
 }

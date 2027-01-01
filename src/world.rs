@@ -5,6 +5,7 @@ use crate::{
     fallen::Log,
     growth::{BESIDE, Growth, Humus, Life, PACE, Site as Soil, Spot, TRUNK},
     mapgen::{self, Anchor, Atlas, Place, Stream, hash},
+    moist::{Lie, fed},
     plants::Plant,
     region::{Salt, Zone},
     sky::{self, Band, Site, Sky},
@@ -333,6 +334,8 @@ pub struct Turn {
     /// How fast the water of a flood runs there, in meters in a second, and how salt it is.
     pub force: f32,
     pub salt: Salt,
+    /// Whether the water comes out of the ground there, and follows the water table.
+    pub spring: bool,
 }
 
 impl Default for Turn {
@@ -342,6 +345,7 @@ impl Default for Turn {
             flow: 1.0,
             force: 0.0,
             salt: Salt::Fresh,
+            spring: false,
         }
     }
 }
@@ -1115,7 +1119,7 @@ impl World {
         let Some(turn) = column.and_then(|column| column.turn) else {
             return kind;
         };
-        let stage = self.sky.stage(turn.flow);
+        let stage = self.sky.height(turn);
         let wet = kind == Terrain::Water;
         match stage - turn.stage {
             over if wet && over < 0.0 => Terrain::Bed,
@@ -1141,13 +1145,53 @@ impl World {
         self.column(cell.0, cell.1)
             .filter(|column| column.ground == cell.2)
             .and_then(|column| column.turn)
-            .is_some_and(|turn| turn.stage > 0.0 && self.sky.stage(turn.flow) >= turn.stage)
+            .is_some_and(|turn| turn.stage > 0.0 && self.sky.height(turn) >= turn.stage)
     }
 
     /// The snow, the leaves and the water of a cell, on its own slope.
     pub fn band(&self, cell: Cell) -> Band {
         let facing = self.column(cell.0, cell.1).map_or(0, |c| c.facing);
-        self.sky.band(cell.2).on(facing)
+        let band = self.sky.band(cell.2).on(facing);
+        match self.moisture(cell) {
+            Some((full, near)) => band.watered(full, near),
+            None => band,
+        }
+    }
+
+    /// Whether the water of a cell comes out of the ground close by.
+    pub fn spring(&self, cell: Cell) -> bool {
+        let turn = self.column(cell.0, cell.1).and_then(|column| column.turn);
+        turn.is_some_and(|turn| turn.spring)
+    }
+
+    /// What a column offers to its plants.
+    fn place_of(&self, x: i16, y: i16) -> Option<&Soil> {
+        let (slot, _) = locate(x, y)?;
+        let slot = self.slots.get(slot)?;
+        let sites = if slot.sites.is_empty() {
+            &self.sites
+        } else {
+            &slot.sites
+        };
+        let column = self.column(x, y)?;
+        sites.get(usize::try_from(column.site).ok()?)
+    }
+
+    /// The kind of ground of a cell, for the water in it.
+    pub fn lie(&self, cell: Cell) -> Option<(Lie, f32)> {
+        let column = self.column(cell.0, cell.1);
+        let column = column.filter(|column| column.ground == cell.2)?;
+        let site = self.place_of(cell.0, cell.1)?;
+        let lie = Lie::new(column.facing, site.drains, column.humus.leaves);
+        Some((lie, site.near))
+    }
+
+    /// How full of water the ground of a cell is, and how close the water table is to its roots, both
+    /// from 0 to 1.
+    pub fn moisture(&self, cell: Cell) -> Option<(f32, f32)> {
+        let (lie, near) = self.lie(cell)?;
+        let full = self.sky.moist(lie, cell.2);
+        Some((fed(full, near, self.sky.table()), near))
     }
 
     /// How soft the ground of a cell is, from 0 to 1. A flood leaves mud for some days, and so do
@@ -1173,7 +1217,8 @@ impl World {
             Region::Mountain | Region::Snow | Region::Glacier => soft * 0.3,
             _ => soft,
         };
-        let rain = band.mud() * soft * column.humus.leaves.mul_add(-0.6, 1.0);
+        let drains = self.lie(cell).map_or(1.0, |(lie, _)| lie.drains.soft());
+        let rain = band.mud() * soft * drains * column.humus.leaves.mul_add(-0.6, 1.0);
         let flood = column.turn.map_or(0.0, |turn| self.sky.silt(turn));
         rain.max(flood * silt).clamp(0.0, 1.0)
     }
@@ -1270,7 +1315,7 @@ impl World {
         places
             .filter_map(|way| {
                 let Cell(x, y, _) = cell.offset(way, 0);
-                self.column(x, y)?.turn
+                self.column(x, y)?.turn.filter(|turn| !turn.spring)
             })
             .max_by(|a, b| a.flow.total_cmp(&b.flow))
             .map(|turn| self.sky.stage(turn.flow))
@@ -1281,7 +1326,7 @@ impl World {
         let salty = self.salt(cell.0, cell.1) == Salt::Salty;
         // Water that runs holds its ice only as long as it does not rise.
         let turn = self.column(cell.0, cell.1).and_then(|c| c.turn);
-        let whole = turn.is_none_or(|turn| self.sky.icebound(turn.flow));
+        let whole = turn.is_none_or(|turn| self.sky.icebound(turn));
         whole && self.sky.frozen(cell.2, salty)
     }
 

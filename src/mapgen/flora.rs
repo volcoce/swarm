@@ -14,6 +14,7 @@ use super::{
 };
 use crate::{
     growth::{Growth, Site, Spot},
+    moist::Drains,
     plants::{Habitat, Home, Layer, Plant, homes, moisture},
     region::Region,
     tide::Ledger,
@@ -210,7 +211,14 @@ impl<'a> Flora<'a> {
         );
         let room = room(region, edge, damp, &year);
         let rich = rich(region, edge);
+        let near = match kind.damp {
+            _ if edge == Edge::Fresh => 0.9,
+            1 => 0.25,
+            2 => 0.6,
+            _ => 0.0,
+        };
         Site::new(found, room, rich, earth, burns && damp < 2.0)
+            .over(Drains::of(region, kind.rock), near)
     }
 
     /// Finds the kind of each column, and lets the plants settle there.

@@ -16,6 +16,7 @@ mod keys;
 mod layers;
 mod mapgen;
 mod menu;
+mod moist;
 mod overview;
 mod picker;
 mod plans;

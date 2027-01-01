@@ -8,6 +8,7 @@ use crate::{
     hud::{Hud, Sight},
     keys::Keys,
     mapgen::{Stream, column, hash, length},
+    moist,
     overview::Overview,
     plants::{Look, Plant},
     player::Player,
@@ -868,6 +869,21 @@ pub fn soil_of(world: &World, cell: Cell) -> String {
     format!("{name}, pH {acidity:.1}{litter}{ash}{mud}{brine}, {food:+.0} % food from rot")
 }
 
+/// How much water the soil of a cell holds.
+pub fn moisture_of(world: &World, cell: Cell) -> String {
+    let cell = world.foot(cell);
+    let (Some((full, near)), Some((lie, _))) = (world.moisture(cell), world.lie(cell)) else {
+        return String::new();
+    };
+    let table = if near > 0.5 {
+        ", water table close"
+    } else {
+        ""
+    };
+    let (words, drains) = (moist::words(full), lie.drains.words());
+    format!("{words} ({:.0} % full), {drains}{table}", full * 100.0)
+}
+
 /// What slows the player down on a cell.
 fn underfoot(world: &Scape, cell: Cell) -> &'static str {
     let snow = world.band(cell).snow;
@@ -909,6 +925,7 @@ fn describe(world: &Scape, cell: Cell, block: Block, light: f32) -> String {
         Block::Floor(Terrain::Water) => {
             let salt = match world.salt(cell.0, cell.1) {
                 _ if world.flooded(cell) => "Deep flood water",
+                _ if world.spring(cell) => "Spring water",
                 Salt::Fresh => "Fresh water",
                 Salt::Brackish => "Brackish water, not to drink",
                 Salt::Salty => "Salt water, not to drink",
@@ -1294,6 +1311,7 @@ pub fn surface_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 
         Block::Floor(Terrain::Water) => {
             let color = bare_color(world, cell, block, shade);
             let turn = world.column(cell.0, cell.1).and_then(|column| column.turn);
+            let turn = turn.filter(|turn| !turn.spring);
             let high = turn.map_or(0.0, |turn| world.sky.stage(turn.flow));
             // A river that swells carries the earth of its banks.
             mix(color, 0x8a_86_5c, ((high - 0.5) * 0.4).clamp(0.0, 0.5))

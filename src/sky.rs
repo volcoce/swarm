@@ -8,9 +8,10 @@ use crate::{
     mapgen::{
         AREA, Climate, Dry, LAPSE, LEVEL, Planet, Year, chance, column, cooled, gale, length,
     },
+    moist::{Kinds, Lie, Soils},
     sun,
     tide::{Ledger, Tally, Tide},
-    world::Turn,
+    world::{Province, Turn},
 };
 use std::f32::consts::TAU;
 
@@ -153,8 +154,13 @@ pub const fn great_one(flow: f32) -> bool {
     flow >= GREAT
 }
 
-/// Hours between two looks at the wind for the memory of the plants.
+/// Hours between two looks at the wind for the memory of the plants, and at the water of the ground.
 const LOOK: u32 = 4;
+/// Bands that share the water of their ground, and how many of these groups there are.
+const TIER: i16 = 4;
+const TIERS: usize = 120;
+/// How much of its water the country around a great river lets sink to the water table.
+const COUNTRY: f32 = 0.5;
 /// Hours of the afternoon in which thunder is heard.
 const THUNDER: std::ops::Range<u32> = 14..20;
 
@@ -206,9 +212,21 @@ pub struct Site {
     pub gales: [f32; 2],
     /// Temperature of the sea in its warm season, if it is close enough to send its storms.
     pub sea: Option<f32>,
+    /// How much of the water of the ground its rock lets sink to the water table, from 0 to 1.
+    pub rock: f32,
     /// The year over all the ground that the great river of the place comes from.
     pub upstream: Year,
     pub seed: u16,
+}
+
+/// How much of the water of the ground the rock of a province lets sink to the water table.
+pub const fn cracks(province: Province) -> f32 {
+    match province {
+        Province::Shield => 0.2,
+        Province::Belt => 0.4,
+        Province::Basin => 0.7,
+        Province::Lava => 0.8,
+    }
 }
 
 impl Site {
@@ -228,6 +246,7 @@ impl Site {
                 let wind = planet.air.winds.get(half);
                 wind.map_or((0.0, 0.0), |w| (w.east.at(u, v), w.south.at(u, v)))
             }),
+            rock: cracks(planet.province_at(u, v)),
             south: column(v).is_some_and(|y| y > 0),
             north: (v * -TAU / 1024.0).sin(),
             seed: planet.seed,
@@ -246,6 +265,7 @@ impl Default for Site {
         Self {
             year,
             upstream: year,
+            rock: 0.5,
             gales: [0.0; 2],
             sea: None,
             winds: [(0.0, 0.0); 2],
@@ -268,6 +288,11 @@ pub struct Sky {
     part: f32,
     speed: usize,
     bands: Vec<Band>,
+    /// The water of all kinds of ground, at the heights of the planet and at that of the place.
+    soils: Vec<Soils>,
+    home: Soils,
+    /// Millimeters that have fallen since somebody last looked at them.
+    fallen: f32,
     /// Centimeters of ice on the sea.
     pack: f32,
     /// What feeds the streams of the place, and its great river.
@@ -280,6 +305,8 @@ pub struct Sky {
     /// far.
     tally: Tally,
     mean: (f32, f32),
+    /// The same for each kind of ground, and the usual water below the table.
+    usual: (Kinds, f32),
     /// The nights of the last twelve months, and the mean temperature of the last days.
     nights: Nights,
     mild: f32,
@@ -327,6 +354,7 @@ impl Sky {
             hours: first,
             first,
             bands: vec![Band::default(); BANDS],
+            soils: vec![Soils::default(); TIERS],
             ..Self::idle(site)
         };
         sky.fill(start);
@@ -378,12 +406,16 @@ impl Sky {
             part: 0.0,
             speed: 0,
             bands: Vec::new(),
+            soils: Vec::new(),
+            home: Soils::default(),
+            fallen: 0.0,
             pack: 0.0,
             basins: [Basin::default(); 2],
             sheets: [0.0; 2],
             tides: [Tide::default(); 2],
             tally: Tally::default(),
             mean: (0.0, 0.0),
+            usual: (Kinds::all(0.0), 0.0),
             nights: Nights::default(),
             mild: 0.0,
             past: Vec::new(),
@@ -671,9 +703,26 @@ impl Sky {
             band.pass(warmth, (water, month), (cooling, summer), slopes, days);
         }
         self.bands = bands;
+        self.water(slopes, days);
         // Salt water freezes later, and the deep gives its heat back for a long time.
         self.pack = freeze(self.pack, self.mean(0) + 6.0, days);
         self.run(water);
+    }
+
+    /// Lets the rain of the last hours go into the ground at all heights.
+    fn water(&mut self, [shaded, sunny]: [f32; 2], days: f32) {
+        // The shower of this hour is not in the sum yet, and waits for the next time.
+        if self.hours.rem_euclid(LOOK) != 0 {
+            return;
+        }
+        let (fallen, days) = (self.fallen, days * real(LOOK));
+        let mut soils = std::mem::take(&mut self.soils);
+        for (index, soil) in soils.iter_mut().enumerate() {
+            let tier = i16::try_from(index).unwrap_or(0).saturating_mul(TIER);
+            let level = tier.saturating_add(TIER / 2).saturating_mul(BAND);
+            soil.pass(self.air(level), fallen, [shaded, 1.0, sunny], days);
+        }
+        self.soils = soils;
     }
 
     /// One hour of the rivers.
@@ -695,8 +744,9 @@ impl Sky {
         let air = self.air(self.base);
         let [near, great] = &mut self.basins;
         // A month of rain falls in the days of a short month.
-        near.pass(own, water, days);
-        great.pass(wave.mul_add(season, warmth), far * days / 30.4, days);
+        near.pass(own, water, days, self.site.rock);
+        let mild = wave.mul_add(season, warmth);
+        great.pass(mild, far * days / 30.4, days, COUNTRY);
         let stages = [near.stage(), great.stage()];
         for (tide, stage) in self.tides.iter_mut().zip(stages) {
             tide.pass(stage, own, days);
@@ -711,11 +761,17 @@ impl Sky {
         self.tally.water(own, near.store());
         // No storm is over sooner.
         if self.hours.rem_euclid(LOOK) == 0 {
-            let full = near.full();
+            let (full, deep) = (near.full(), near.deep());
             self.tally.air(self.wind(), own, full, days * real(LOOK));
             let dose = |facing| sun::dose(self.site.north, self.date(), facing);
             self.tally.sun(own, [-1, 0, 1].map(dose));
+            let days = days * real(LOOK);
+            let [shaded, sunny] = self.slopes();
+            let fallen = std::mem::take(&mut self.fallen);
+            self.home.pass(own, fallen, [shaded, 1.0, sunny], days);
+            self.tally.soils(own, self.home.full(), deep, days);
         }
+        self.fallen += water;
         let sea = self.air(0);
         self.mild = (sea - self.mild).mul_add((days / MEAN).min(1.0), self.mild);
         let fresh = self.hours.rem_euclid(HOURS) == 0;
@@ -736,9 +792,21 @@ impl Sky {
         let mean = (own - mean).mul_add(1.0 / years, mean);
         self.mean = (mean, years);
         let water = if mean > 0.0 { own / mean } else { 1.0 };
+        let (mut roots, deep) = self.tally.roots();
+        let (usual, level) = &mut self.usual;
+        usual.with(&roots, |mean, own| (own - mean).mul_add(1.0 / years, mean));
+        *level = (deep - *level).mul_add(1.0 / years, *level);
+        if years <= 1.0 {
+            // The water below was still filling up.
+            *level = self.basins.first().map_or(0.0, Basin::level);
+        }
+        let share = |own: f32, usual: f32| if usual > 0.0 { own / usual } else { 1.0 };
+        roots.with(usual, share);
+        let (dry, table) = (self.tally.dries(), share(deep, *level));
         let sun = self.tally.light();
         let air = self.tally.close();
         let year = Ledger::of(&mut self.tides, water).with(air);
+        let year = year.watered(roots, dry, table);
         self.past.push(year.under_sun(sun, self.nights.clone()));
     }
 
@@ -773,6 +841,31 @@ impl Sky {
         if great_one(flow) { great } else { near }.stage()
     }
 
+    /// How high the water that changes a column stands: that of its river, or the water table for a
+    /// spring.
+    pub fn height(&self, turn: Turn) -> f32 {
+        if turn.spring {
+            self.table()
+        } else {
+            self.stage(turn.flow)
+        }
+    }
+
+    /// How high the water table of the place stands: 0 as usual, and each step twice or half as much
+    /// water.
+    pub fn table(&self) -> f32 {
+        let [near, _] = &self.basins;
+        near.table()
+    }
+
+    /// How full of water a kind of ground is at a level, from 0 to 1.
+    pub fn moist(&self, lie: Lie, level: i16) -> f32 {
+        let level = level.saturating_add(self.base).max(0);
+        let index = level.div_euclid(BAND.saturating_mul(TIER));
+        let soil = usize::try_from(index).ok().and_then(|i| self.soils.get(i));
+        soil.map_or(0.5, |soil| soil.full().at(lie))
+    }
+
     /// The state of the ground at a level.
     pub fn band(&self, level: i16) -> Band {
         let level = level.saturating_add(self.base);
@@ -793,9 +886,13 @@ impl Sky {
 
     /// Whether the ice of a river is whole. Water that rises lifts it, breaks it and carries it away,
     /// and then the river has to freeze again.
-    pub fn icebound(&self, flow: f32) -> bool {
+    pub fn icebound(&self, turn: Turn) -> bool {
+        // Water from below is as warm as the year, and keeps its spring open.
+        if turn.spring {
+            return false;
+        }
         let [near, great] = self.sheets;
-        let ice = if great_one(flow) { great } else { near };
+        let ice = if turn.great() { great } else { near };
         ice >= FIRM
     }
 
@@ -974,6 +1071,16 @@ impl Band {
             _ => shaded,
         };
         Self { snow, damp, ..self }
+    }
+
+    /// The same place with its own water in the ground. Grass fades where it finds none, and stays
+    /// green where the water table feeds it.
+    pub fn watered(self, full: f32, near: f32) -> Self {
+        let warm = ((self.mild + 1.0) / 8.0).clamp(0.0, 1.0);
+        let short = full.mul_add(2.5, 0.35).min(1.0);
+        let fed = warm * self.peak * near * full;
+        let green = (self.green * short).max(fed);
+        Self { green, ..self }
     }
 
     /// How far the grass is from its best color, from 0 to 1.

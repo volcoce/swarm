@@ -10,6 +10,7 @@ use crate::{
     fallen::{self, Fall, Log},
     fire::Fire,
     mapgen::{Anchor, column, length},
+    moist::{Drains, Lie},
     plants::{Layer, Plant, Seeds, Species},
     region::Salt,
     sky::cooler,
@@ -175,6 +176,9 @@ pub struct Site {
     earth: (f32, f32),
     /// Whether it burns in the dry season.
     burns: bool,
+    /// How its ground lets the water go, and how close the water table is to the roots, from 0 to 1.
+    pub drains: Drains,
+    pub near: f32,
 }
 
 const LAYERS: [Layer; 3] = [Layer::Tree, Layer::Bush, Layer::Herb];
@@ -223,6 +227,16 @@ impl Site {
             rich,
             earth,
             burns,
+            ..Self::default()
+        }
+    }
+
+    /// The same place over a kind of ground, with the water table at a distance.
+    pub fn over(self, drains: Drains, near: f32) -> Self {
+        Self {
+            drains,
+            near,
+            ..self
         }
     }
 
@@ -971,13 +985,21 @@ impl Growth {
             .collect()
     }
 
+    /// The kind of ground of a column, for the water in it.
+    fn lie(&self, slot: usize, site: &Site) -> Lie {
+        let facing = self.faces.get(slot).copied().unwrap_or(0);
+        let leaves = self.humus.get(slot).map_or(0.0, |humus| humus.leaves);
+        Lie::new(facing, site.drains, leaves)
+    }
+
     /// How well a column burns, 1 for dry grass.
     fn fuel(&self, x: i16, y: i16) -> Option<f32> {
         let slot = self.slot(x, y)?;
         let Some(Spot::Soil { site, .. }) = self.spots.get(slot) else {
             return None;
         };
-        let burns = self.site(*site).is_some_and(|site| site.burns);
+        let site = self.site(*site)?;
+        let burns = site.burns;
         let leaves = self.humus.get(slot).map_or(0.0, |humus| humus.leaves);
         let grass = match self.lives.get(slot).copied().flatten() {
             _ if !burns => 0.0,
@@ -991,6 +1013,9 @@ impl Growth {
         let bank = self.banks.get(slot).copied().flatten();
         let wet = bank.is_some_and(|turn| self.year.under(turn) > 5.0);
         let fuel = if wet { fuel * 0.4 } else { fuel };
+        // So does shaded ground, and that which the water table feeds.
+        let dry = self.year.parched(self.lie(slot, site));
+        let fuel = fuel * dry.mul_add(0.5, 0.5) * site.near.mul_add(-0.5, 1.0);
         (fuel > 0.2).then_some(fuel.min(1.0))
     }
 
@@ -1123,7 +1148,10 @@ impl Growth {
                 ground: Ground {
                     site,
                     humus: self.humus.get(slot).copied().unwrap_or(Humus::BARE),
-                    water: self.year.water.clamp(0.4, 1.3),
+                    water: self
+                        .year
+                        .drink(self.lie(slot, site), site.near)
+                        .clamp(0.4, 1.3),
                     under: bank.map_or(0.0, |turn| self.year.under(turn)),
                 },
                 light: sun * light(shade.dim.get(slot).copied().unwrap_or(0.0)),

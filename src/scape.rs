@@ -249,6 +249,10 @@ impl<'a> Scape<'a> {
         self.facing.stream(current)
     }
 
+    pub fn spring(&self, cell: Cell) -> bool {
+        self.world.spring(self.facing.cell_back(cell))
+    }
+
     /// How wet the floods have left the floor of a cave.
     pub fn damp(&self, cell: Cell) -> f32 {
         self.world.damp(self.facing.cell_back(cell))

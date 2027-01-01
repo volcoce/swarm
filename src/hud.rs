@@ -7,7 +7,7 @@ use crate::{
     player::Player,
     scape::Facing,
     sky::{Fall, wind_name},
-    view::{GOLD, INK, WHITE, dpi, label, soil_of},
+    view::{GOLD, INK, WHITE, dpi, label, moisture_of, soil_of},
     world::{BOTTOM, Cell, Region, TOP, World},
 };
 use macroquad::prelude::{
@@ -215,12 +215,7 @@ impl Hud {
                 format!("{:.0} mm, ice {:.0} cm", band.snow, band.ice),
             ),
             ("Day", sun_of(world, player.cell)),
-            (
-                "River",
-                world
-                    .river(player.cell)
-                    .map_or_else(|| "none".to_owned(), |stage| format!("stage {stage:.1}")),
-            ),
+            ("River", river_of(world, player.cell)),
             ("Water", water_of(world, player.cell)),
             ("", String::new()),
             ("Mouse", pointed),
@@ -230,6 +225,12 @@ impl Hud {
                 sight
                     .cell
                     .map_or_else(String::new, |cell| soil_of(world, cell)),
+            ),
+            (
+                "Moisture",
+                sight
+                    .cell
+                    .map_or_else(String::new, |cell| moisture_of(world, cell)),
             ),
             (
                 "Step",
@@ -305,6 +306,13 @@ fn compass(facing: Facing) {
 fn frames(zoom: f32) -> String {
     let (count, time) = (get_fps(), get_frame_time() * 1_000.0);
     format!("{count} FPS, {time:.0} ms, zoom {:.0} %", zoom * 100.0)
+}
+
+/// How high the closest river stands, and the water below the ground.
+fn river_of(world: &World, cell: Cell) -> String {
+    let stage = world.river(cell);
+    let stage = stage.map_or_else(|| "none".to_owned(), |stage| format!("stage {stage:.1}"));
+    format!("{stage}, water table {:.1}", world.sky.table())
 }
 
 /// How much longer a step onto a cell takes, and how soft the ground is.

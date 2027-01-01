@@ -5,6 +5,7 @@
 use crate::{
     frost::Nights,
     mapgen::{column, length},
+    moist::{Kinds, Lie},
     world::Turn,
 };
 
@@ -116,6 +117,11 @@ pub struct Ledger {
     times: [[f32; MARKS]; 2],
     /// The water in the ground while the plants grew, 1 for a usual year.
     pub water: f32,
+    /// The same for each kind of ground, and how dry each one got, from 0 to 1.
+    roots: Kinds,
+    dry: Kinds,
+    /// How high the water table stood, 1 for a usual year.
+    pub table: f32,
     pub air: Air,
     /// The light of the days on which plants grow, 1 for all that they can use: on slopes that turn
     /// away from the sun, on flat ground, and on slopes that face it.
@@ -172,10 +178,16 @@ impl Air {
 }
 
 /// The weather of a year that is not over yet.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Tally {
     /// The water in the ground while the plants grow: its sum, and the hours.
     store: (f32, f32),
+    /// The same for each kind of ground, and how often it was looked at.
+    roots: (Kinds, f32),
+    /// How parched each kind is, and the most in the year.
+    dries: (Kinds, Kinds),
+    /// The water below the table: its sum, and the hours.
+    table: (f32, f32),
     gale: (f32, f32),
     soaked: f32,
     breeze: (f32, f32),
@@ -190,7 +202,59 @@ pub struct Tally {
     sun: ([f32; 3], f32),
 }
 
+/// How parched ground gets in some days of warm weather, from how full of water it is.
+fn parch(parched: f32, warmth: f32, full: f32, days: f32) -> f32 {
+    let now = ((warmth - AWAKE) / 15.0).clamp(0.0, 1.0) * full.mul_add(-1.6, 1.0).max(0.0);
+    (now - parched).mul_add((days / PARCH).min(1.0), parched)
+}
+
+impl Default for Tally {
+    fn default() -> Self {
+        let none = Kinds::all(0.0);
+        Self {
+            store: (0.0, 0.0),
+            roots: (none, 0.0),
+            dries: (none, none),
+            table: (0.0, 0.0),
+            gale: (0.0, 0.0),
+            soaked: 0.0,
+            breeze: (0.0, 0.0),
+            hours: (0.0, 0.0),
+            parched: 0.0,
+            dry: 0.0,
+            blaze: (0.0, 0.0, 0.0),
+            rot: 0.0,
+            sun: ([0.0; 3], 0.0),
+        }
+    }
+}
+
 impl Tally {
+    /// How full of water each kind of ground is, and how much lies below the table, for some days.
+    pub fn soils(&mut self, warmth: f32, full: &Kinds, deep: f32, days: f32) {
+        if warmth > AWAKE {
+            self.roots.0.with(full, |sum, full| sum + full);
+            self.roots.1 += 1.0;
+        }
+        let (now, most) = &mut self.dries;
+        now.with(full, |parched, full| parch(parched, warmth, full, days));
+        most.with(now, f32::max);
+        self.table.0 += deep;
+        self.table.1 += 1.0;
+    }
+
+    /// The mean water of each kind of ground while the plants grew, and that below the table.
+    pub fn roots(&self) -> (Kinds, f32) {
+        let (mut mean, hours) = self.roots;
+        mean.with(&Kinds::all(hours.max(1.0)), |sum, hours| sum / hours);
+        (mean, self.table.0 / self.table.1.max(1.0))
+    }
+
+    /// How dry each kind of ground got in the year, from 0 to 1.
+    pub const fn dries(&self) -> Kinds {
+        self.dries.1
+    }
+
     /// The water in the ground in an hour.
     pub fn water(&mut self, warmth: f32, store: f32) {
         if warmth > AWAKE {
@@ -209,8 +273,7 @@ impl Tally {
             self.breeze = (self.breeze.0 + wind.0, self.breeze.1 + wind.1);
             self.hours.1 += 1.0;
         }
-        let now = ((warmth - AWAKE) / 15.0).clamp(0.0, 1.0) * full.mul_add(-1.6, 1.0).max(0.0);
-        self.parched = (now - self.parched).mul_add((days / PARCH).min(1.0), self.parched);
+        self.parched = parch(self.parched, warmth, full, days);
         self.dry = self.dry.max(self.parched);
         // Most fires start in the driest days.
         let part = self.parched * self.parched * self.parched;
@@ -261,10 +324,12 @@ impl Tally {
             blaze,
             rot,
             parched,
+            dries,
             ..
         } = *self;
         *self = Self {
             parched,
+            dries: (dries.0, Kinds::all(0.0)),
             ..Self::default()
         };
         let all = hours.1.max(1.0);
@@ -286,6 +351,9 @@ impl Default for Ledger {
             floods: [[0.0; MARKS]; 2],
             times: [[0.0; MARKS]; 2],
             water: 1.0,
+            roots: Kinds::all(1.0),
+            dry: Kinds::all(1.0),
+            table: 1.0,
             air: Air::default(),
             sun: [1.0; 3],
             nights: Nights::default(),
@@ -300,6 +368,7 @@ impl Ledger {
             floods: [near, great],
             times: [few, many],
             water,
+            roots: Kinds::all(water),
             ..Self::default()
         }
     }
@@ -314,6 +383,33 @@ impl Ledger {
             nights,
             ..self
         }
+    }
+
+    /// The water of each kind of ground, how dry it got, and how high the water table stood.
+    pub fn watered(self, roots: Kinds, dry: Kinds, table: f32) -> Self {
+        Self {
+            roots,
+            dry,
+            table,
+            ..self
+        }
+    }
+
+    /// The water that the roots of a place found in the year, 1 for a usual one. Where the water
+    /// table is close, it makes up for the rain.
+    pub fn drink(&self, lie: Lie, near: f32) -> f32 {
+        let own = self.roots.at(lie);
+        (self.table.max(own) - own).mul_add(near, own)
+    }
+
+    /// How dry the ground of a place got, 1 for flat ground that drains as most does, with as many
+    /// trees over it.
+    pub fn parched(&self, lie: Lie) -> f32 {
+        let usual = self.dry.at(Lie {
+            shade: lie.shade,
+            ..Lie::default()
+        });
+        (self.dry.at(lie) / usual.max(0.05)).clamp(0.5, 1.5)
     }
 
     pub fn without_frost(self) -> Self {
@@ -340,6 +436,7 @@ impl Ledger {
             floods: [[days; MARKS]; 2],
             times: [[if days > 0.0 { 1.0 } else { 0.0 }; MARKS]; 2],
             water,
+            roots: Kinds::all(water),
             ..Self::default()
         }
     }
