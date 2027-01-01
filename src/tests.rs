@@ -1,15 +1,18 @@
 use crate::{
+    basin::Basin,
     camera::Camera,
     chart::{Chart, SIDE},
     fallen::Log,
     fire::Fire,
+    frost::Nights,
     ground::{ground_color, region_color},
     growth::{BESIDE, Growth, Life, PACE, Site as Kind, Spot, TRUNK, stunted},
     keys::{Action, Keys, Layout},
     mapgen::{
         AREA, Anchor, Atlas, Bed, Climate, Course, Dry, Ground, INNER, Knot, LIMIT, Planet, Scene,
-        Stream, Summer, TILE, Tile, WIDE, Year, column, columns, disk, length, wandering,
+        Stream, Summer, TILE, Tile, WIDE, Year, column, columns, disk, length, soak, wandering,
     },
+    moist::{Drains, Lie, Soils},
     plans::{Key, Plan},
     plants::{Habitat, Home, Layer, Look, Plant, homes, lands},
     player::Player,
@@ -18,6 +21,7 @@ use crate::{
     scape::{Facing, Scape},
     sheets::{district_of, region_of, settle},
     sky::{Fall, Site, Sky},
+    sun,
     tide::{Air, Ledger, Tide},
     timber::{self, DEPTH, SPREAD, Wood},
     view::{cell_at, flank_shows, veil},
@@ -204,7 +208,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 15_138_387_610_252_553_904);
+    assert_eq!(print_of(&again), 8_097_006_691_344_937_031);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -1083,7 +1087,7 @@ fn a_river_of_a_district_is_there_in_its_areas() {
 }
 
 /// Meters from a place to the middle of a river, less half its width.
-fn bank(scene: &Scene, bed: &Bed, at: &Knot) -> f32 {
+fn ashore(scene: &Scene, bed: &Bed, at: &Knot) -> f32 {
     let parts = bed.points.iter().zip(bed.points.iter().skip(1));
     let away = parts.map(|(a, b)| {
         let (east, south) = (b.x - a.x, b.y - a.y);
@@ -1115,7 +1119,7 @@ fn rivers_run_down_and_never_stop() {
                 !still(knot)
                     && !others
                         .into_iter()
-                        .any(|(_, b)| bank(&region, b, knot) < 5.0)
+                        .any(|(_, b)| ashore(&region, b, knot) < 5.0)
             };
             all = all.saturating_add(1);
             let end = bed.points.last().filter(inside).is_some();
@@ -1147,7 +1151,7 @@ fn streams_do_not_run_through_old_arms() {
             .filter(|b| !b.old && b.flow < large * 0.1)
         {
             for arm in &arms {
-                let inside = |knot: &Knot| bank(&region, arm, knot) < 0.0;
+                let inside = |knot: &Knot| ashore(&region, arm, knot) < 0.0;
                 let Some(last) = bed.points.iter().rposition(inside) else {
                     continue;
                 };
@@ -2520,7 +2524,10 @@ fn a_river_floods_its_banks_and_runs_dry() {
     for (cell, kind, stage) in covers {
         world.set(cell, Block::Floor(kind));
         let column = world.column(cell.0, cell.1);
-        let turn = Some(Turn { stage, flow: 1.0 });
+        let turn = Some(Turn {
+            stage,
+            ..Turn::default()
+        });
         if let Some(column) = column {
             world.set_column(cell.0, cell.1, Column { turn, ..column });
         }
@@ -2721,6 +2728,9 @@ fn the_plants_of_the_world_change_with_the_years_and_leave_the_ways_open() {
     let before = print_of(&world);
     let side = HIGH.saturating_sub(LOW).saturating_add(1);
     let mut growth = world.plants(LOW, side);
+    // Floods, and frosts while the trees are in flower.
+    let hard = Ledger::flood(4.0, 1.0).under_sun([0.8, 1.0, 1.1], frosty(0.3, -7.0));
+    growth.live(&hard);
     for _ in 0..3 {
         growth.step(PACE);
     }
@@ -2747,13 +2757,20 @@ fn the_plants_of_the_world_change_with_the_years_and_leave_the_ways_open() {
     }
     assert!(young > 100 && old > 1_000, "{young} {old}");
     // The ground that is made later has lived through the same years.
-    let plots = atlas.plots(std::iter::once((0, 0)), &vec![Ledger::default(); 3]);
+    let plots = atlas.plots(std::iter::once((0, 0)), &vec![hard; 3]);
     let mut later = World::new(&atlas);
     later.years = 3;
     assert!(later.gather(&atlas, (0, 0), &plots) == Cell(0, 0, 0));
     let middle = || columns().filter(|(x, y)| x.abs().max(y.abs()) <= 60);
     let same = middle().filter(|(x, y)| world.life(*x, *y) == later.life(*x, *y));
     assert!(share(same.count(), middle().count()) > 0.9);
+    // So has its soil, with the silt of each flood.
+    let silt = |world: &World, (x, y)| world.column(x, y).map_or(0.0, |c| c.humus.silt);
+    assert!(columns().any(|at| silt(&world, at) > 0.3));
+    for at in middle() {
+        let (here, there) = (silt(&world, at), silt(&later, at));
+        assert!((here - there).abs() < 1e-3, "{at:?}: {here} {there}");
+    }
     // All that could be reached still can, but for a few corners.
     let (now, then) = (reach(&world).len(), reach(&World::new(&atlas)).len());
     assert!(share(now, then) > 0.95, "{now} {then}");
@@ -3480,7 +3497,10 @@ fn a_long_game_counts_its_years() {
 /// A flood leaves wet ground, and the days under water start again from nothing after it.
 #[test]
 fn banks_stay_wet_after_a_flood_and_dry_in_the_end() {
-    let turn = |stage| Turn { stage, flow: 1.0 };
+    let turn = |stage| Turn {
+        stage,
+        ..Turn::default()
+    };
     let under = |hours: u8| {
         let mut tides = [Tide::default(); 2];
         let [near, _] = &mut tides;
@@ -3526,6 +3546,7 @@ fn drowned(name: &str, days: f32) -> f64 {
             Some(Turn {
                 stage: 1.0,
                 flow: 1.0,
+                ..Turn::default()
             }),
         );
     }
@@ -3581,7 +3602,13 @@ fn valley(strip: impl Fn(i16) -> (Terrain, f32), detour: bool) -> World {
             let (kind, turn) = match y {
                 0 => {
                     let (kind, stage) = strip(x);
-                    (kind, Some(Turn { stage, flow: 1.0 }))
+                    (
+                        kind,
+                        Some(Turn {
+                            stage,
+                            ..Turn::default()
+                        }),
+                    )
                 }
                 2 if detour => (Terrain::Ground, None),
                 1 if detour && (x == 0 || x == 20) => (Terrain::Ground, None),
@@ -3770,6 +3797,7 @@ fn a_flood_makes_the_current_stronger() {
             let turn = Some(Turn {
                 stage: -3.0,
                 flow: 8.0,
+                ..Turn::default()
             });
             world.set_column(0, y, Column { turn, ..column });
         }
@@ -3907,10 +3935,14 @@ fn the_side_of_a_ramp_is_closed() {
         for next in [(0, -1), (0, 1), (1, 0), (-1, 0)] {
             let (west, east) = ends(next);
             let hole = own.0 > west || own.1 > east;
-            assert_eq!(flank_shows(side, Some(Block::Ramp(next))), hole);
+            assert_eq!(flank_shows(side, Some(Block::Ramp(next)), false), hole);
+            assert!(flank_shows(side, Some(Block::Ramp(next)), true));
         }
-        assert!(flank_shows(side, None));
-        assert!(!flank_shows(side, Some(Block::Solid(Rock::Earth))));
+        assert!(flank_shows(side, None, false));
+        let ground = Some(Block::Solid(Rock::Earth));
+        assert!(!flank_shows(side, ground, false));
+        // High ground is transparent where it hides the player.
+        assert!(flank_shows(side, ground, true));
     }
 }
 
@@ -4112,6 +4144,7 @@ fn rivers(parent: bool) -> Growth {
             let turn = Turn {
                 stage: 1.0,
                 flow: 1.0,
+                ..Turn::default()
             };
             growth.bank((x, y), Some(turn));
         }
@@ -4157,6 +4190,7 @@ fn a_ridge_between_two_close_rivers_holds_the_seeds_back() {
             let turn = Turn {
                 stage: 1.0,
                 flow: 1.0,
+                ..Turn::default()
             };
             growth.bank((x, 5), Some(turn));
             if x < 0 {
@@ -4181,6 +4215,7 @@ fn flooded_trunks_last_longer() {
         let turn = Turn {
             stage: 1.0,
             flow: 1.0,
+            ..Turn::default()
         };
         for at in growth.columns() {
             growth.bank(at, Some(turn));
@@ -4209,6 +4244,7 @@ fn old_leaves_feed_the_soil_where_they_rot() {
             let turn = Turn {
                 stage: 1.0,
                 flow: 1.0,
+                ..Turn::default()
             };
             growth.bank(at, Some(turn));
         }
@@ -4297,11 +4333,260 @@ fn a_trunk_on_the_way_slows_the_steps() {
     assert_eq!(seen, Some(Facing::East.way((3, 1))));
 }
 
+/// Sines of the latitudes of the equator, of 49 and of 70 degrees, north and south.
+const PLACES: [f32; 5] = [0.0, 0.755, 0.94, -0.755, -0.94];
+const JUNE: f32 = 0.47;
+const DECEMBER: f32 = 0.97;
+
+#[test]
+fn the_sun_of_a_day_follows_the_latitude_and_the_season() {
+    let hours = |date| PLACES.map(|north| sun::hours(north, date));
+    let [equator, middle, far, south, deep] = hours(JUNE);
+    assert!((equator - 12.0).abs() < 0.1, "{equator}");
+    assert!((middle - 16.1).abs() < 0.4, "{middle}");
+    assert!(far >= 24.0 && deep <= 0.0, "{far} {deep}");
+    assert!((middle + south - 24.0).abs() < 0.1);
+    let dose = |date| PLACES.map(|north| sun::dose(north, date, 0));
+    let (june, december) = (dose(JUNE), dose(DECEMBER));
+    assert!(june[1] > december[1] * 3.0 && december[2] <= 0.0);
+    // The other half of the planet has the same seasons half a year later.
+    for (north, other) in [(1, 3), (2, 4)] {
+        let pair = june.get(north).zip(december.get(other));
+        assert!(pair.is_some_and(|(a, b)| (a - b).abs() < 1e-3));
+    }
+    // The sum over the hours gives the same as the day.
+    for (north, whole) in PLACES.into_iter().zip(june) {
+        let each = (0..240_u8).map(|n| sun::height(north, JUNE, f32::from(n) / 240.0).max(0.0));
+        let sum = each.sum::<f32>() / 240.0;
+        assert!((sum - whole).abs() < 2e-3, "{north}: {sum} {whole}");
+    }
+}
+
+#[test]
+fn slopes_share_the_sun_and_the_speed_of_time_changes_nothing() {
+    for north in PLACES.into_iter().filter(|north| north.abs() > 0.5) {
+        let march = [-1, 0, 1].map(|facing| sun::dose(north, 0.22, facing));
+        assert!(march[0] < march[1] && march[1] < march[2], "{march:?}");
+    }
+    let year = |presses: u8, seconds: f32| {
+        let mut sky = sky(9.0, 9.0, (70.0, 60.0), false);
+        for _ in 0..presses {
+            sky.hurry();
+        }
+        while sky.ledger(0).is_none() {
+            sky.tick(seconds);
+        }
+        sky.ledger(0).cloned()
+    };
+    let (slow, fast) = (year(0, 50.0), year(3, 0.5));
+    assert!(slow.is_some() && slow == fast);
+    let light = slow.map(|year| [-1, 0, 1].map(|facing| year.light(facing)));
+    assert!(
+        light.is_some_and(|[shaded, flat, sunny]| shaded < flat && flat <= sunny),
+        "{light:?}"
+    );
+}
+
+/// Plants that need light on two slopes, in the open and under old trees: how many there are.
+fn slope(facing: i8, trees: bool) -> usize {
+    let mut growth = field(-32, 64, [&[], &[], &["Fescue"]], [1.0, 0.0, 0.7]);
+    let beech = Plant::named("Beech").map(|plant| Life { plant, born: -90 });
+    for (x, y) in growth.columns() {
+        growth.lean((x, y), facing);
+        if trees && x.rem_euclid(7) == 0 && y.rem_euclid(7) == 3 {
+            growth.put((x, y), growth_spot(0), beech);
+        }
+    }
+    growth.live(&Ledger::default().under_sun([0.6, 1.0, 1.15], Nights::default()));
+    for _ in 0..12 {
+        growth.step(PACE);
+    }
+    count(&growth, "Fescue")
+}
+
+#[test]
+fn a_slope_in_the_shade_grows_less_and_even_less_under_trees() {
+    let [[open, wood], [bright, clear]] =
+        [-1, 1].map(|facing| [false, true].map(|trees| slope(facing, trees)));
+    assert!(
+        open <= bright && wood < clear,
+        "{open} {bright} {wood} {clear}"
+    );
+    assert!(
+        wood < open && clear < bright,
+        "{open} {bright} {wood} {clear}"
+    );
+}
+
+#[test]
+fn snow_melts_first_where_the_sun_shines() {
+    let mut sky = sky(3.0, 13.0, (60.0, 60.0), false);
+    let (mut fallen, mut melted) = (0.0_f32, [0.0_f32; 3]);
+    let mut last = [-1, 0, 1].map(|facing| sky.band(0).on(facing).snow);
+    let first = last;
+    let (mut less, mut days) = (0_u32, [0_u32; 3]);
+    for _ in 0..2_304 {
+        sky.tick(50.0);
+        if sky.fall(0) == Fall::Snow {
+            fallen += sky.shower();
+        }
+        let now = [-1, 0, 1].map(|facing| sky.band(0).on(facing).snow);
+        for ((now, last), (melted, days)) in
+            now.iter().zip(last).zip(melted.iter_mut().zip(&mut days))
+        {
+            assert!(*now >= 0.0);
+            *melted += (last - now).max(0.0);
+            *days = days.saturating_add(u32::from(*now > 1.0));
+        }
+        less = less.saturating_add(u32::from(now[2] > now[0] + 0.01));
+        last = now;
+    }
+    // No more water comes out of the snow than has fallen as snow.
+    for (melted, first) in melted.iter().zip(first) {
+        assert!(*melted <= fallen + first + 0.5, "{melted} {fallen} {first}");
+    }
+    assert_eq!(less, 0);
+    assert!(days[2] < days[1] && days[1] < days[0], "{days:?}");
+}
+
+/// A mild year with one frost of some degrees at a date.
+fn frosty(date: f32, cold: f32) -> Nights {
+    let mut nights = Nights::default();
+    for day in 0..96_u8 {
+        nights.pass((f32::from(day) + 0.5) / 96.0, true, 8.0, 10.0);
+    }
+    nights.pass(date, false, cold, 10.0);
+    nights
+}
+
+#[test]
+fn a_late_frost_takes_the_seeds_of_the_plants_in_flower() {
+    let apple = Plant::named("Apple");
+    let apple = apple.and_then(|plant| Some((plant, plant.species().flowers()?)));
+    assert!(apple.is_some());
+    let Some((plant, (from, long))) = apple else {
+        return;
+    };
+    let when = [from - 0.06, long.mul_add(0.5, from), from + long + 0.06];
+    let [before, during, after] = when.map(|date| frosty(date, -6.0).nipped(from, long, 0.0));
+    assert!(before <= 0.0 && after <= 0.0 && during > 0.15, "{during}");
+    // A light one does nothing, and the same is worse higher up.
+    let light = frosty(when[1], -1.0);
+    assert!(light.nipped(from, long, 0.0) <= 0.0 && light.nipped(from, long, 3.0) > 0.0);
+    // The same sum counts for the seeds.
+    let seeds = when.map(|date| {
+        let mut growth = field(-8, 16, [&["Apple"], &[], &[]], [1.0, 0.0, 0.0]);
+        let life = Some(Life { plant, born: -30 });
+        growth.put((2, 2), growth_spot(0), life);
+        growth.live(&Ledger::default().under_sun([1.0; 3], frosty(date, -6.0)));
+        growth.step(PACE);
+        growth.fruitful(plant, (2, 2))
+    });
+    assert!(seeds[0] >= 1.0 && seeds[2] >= 1.0);
+    assert!((1.0 - seeds[1] - during).abs() < 1e-3, "{seeds:?} {during}");
+}
+
+/// The soil of a bank after the floods of some years, by the salt and the speed of the river.
+fn bank(salt: Salt, force: f32, years: &[Ledger], pace: i16) -> (f32, f32) {
+    let mut growth = field(0, 16, [&[], &[], &[]], [0.0; 3]);
+    let turn = Turn {
+        stage: 1.0,
+        force,
+        salt,
+        ..Turn::default()
+    };
+    growth.bank((5, 5), Some(turn));
+    for year in years {
+        growth.live(year);
+        growth.step(pace);
+    }
+    let soil = growth.humus(5, 5);
+    (soil.silt, soil.salt)
+}
+
+#[test]
+fn floods_leave_silt_and_salt_once() {
+    let (dry, wet) = (Ledger::default(), Ledger::flood(3.0, 1.0));
+    let one = [wet.clone()];
+    let fresh = bank(Salt::Fresh, 0.0, &one, PACE);
+    let brackish = bank(Salt::Brackish, 0.0, &one, PACE);
+    assert!(fresh.0 > 0.2 && fresh.1 <= 0.0, "{fresh:?}");
+    assert!(brackish.1 > 0.15 && (brackish.0 - fresh.0).abs() < 1e-3);
+    // Strong water leaves less, and a step of more years does not count the flood again.
+    assert!(bank(Salt::Fresh, 1.5, &one, PACE).0 < fresh.0 * 0.5);
+    assert!((bank(Salt::Fresh, 0.0, &one, 10).0 - fresh.0).abs() < 1e-3);
+    // There is a most, and the rain and the roots take it all away again.
+    let many = vec![wet.clone(); 30];
+    assert!(bank(Salt::Brackish, 0.0, &many, PACE).0 <= 1.0);
+    let mut later = vec![wet];
+    later.resize(9, dry);
+    let later = bank(Salt::Brackish, 0.0, &later, PACE);
+    assert!(later.0 < 0.05 && later.1 < 0.01, "{later:?}");
+}
+
+#[test]
+fn a_flood_wets_only_the_cave_that_opens_on_its_bank() {
+    // A hill, and the bank of a river at its foot.
+    let mut world = World::empty(0);
+    let turn = Turn {
+        stage: 1.0,
+        ..Turn::default()
+    };
+    for (x, y) in World::columns().filter(|(x, y)| (-8..=30).contains(x) && (0..=12).contains(y)) {
+        let Some(column) = world.column(x, y) else {
+            continue;
+        };
+        let (ground, turn) = if x < 0 { (-3, Some(turn)) } else { (0, None) };
+        for z in -6..ground {
+            world.set(Cell(x, y, z), Block::Solid(Rock::Limestone));
+        }
+        world.set(Cell(x, y, ground), Block::Floor(Terrain::Ground));
+        let column = Column {
+            ground,
+            turn,
+            ..column
+        };
+        world.set_column(x, y, column);
+    }
+    // Two galleries side by side, and a wall of rock closes the second one.
+    for far in 0..=20_i16 {
+        world.set(Cell(far, 5, -3), Block::Floor(Terrain::Stone));
+        if far > 0 {
+            world.set(Cell(far, 7, -3), Block::Floor(Terrain::Stone));
+        }
+    }
+    soak(&mut world, Cell(6, 5, -3), Cell(-1, 5, -3));
+    soak(&mut world, Cell(6, 7, -3), Cell(-1, 7, -3));
+    let soaked = |world: &World, far: i16| world.damp(Cell(far, 5, -3));
+    world.sky = stormy(14.0, 6.0, (120.0, 30.0), [1.0; 2], None);
+    let (mut first, mut last, mut dried) = (0_u32, 0_u32, false);
+    for hour in 1..=4_608_u32 {
+        world.sky.tick(50.0);
+        let (near, far) = (soaked(&world, 0), soaked(&world, 20));
+        assert!(near >= far && world.damp(Cell(3, 7, -3)) <= 0.0);
+        if near > 0.0 && first == 0 {
+            first = hour;
+        }
+        if far > 0.0 && last == 0 {
+            last = hour;
+        }
+        dried |= last > 0 && near > 0.0 && far <= 0.0;
+        // The way out stays open, and only takes a little longer.
+        assert!(world.open(Cell(0, 5, -3)) && world.toll(Cell(0, 5, -3)) < 1.4);
+    }
+    assert!(first > 0 && last > first && dried, "{first} {last} {dried}");
+}
+
 /// The floods of a thaw come while there is still thick ice on the lakes, and not on the rivers.
 #[test]
 fn a_flood_breaks_the_ice_of_its_river() {
     let mut world = World::empty(0);
-    let turn = |stage| Some(Turn { stage, flow: 1.0 });
+    let turn = |stage| {
+        Some(Turn {
+            stage,
+            ..Turn::default()
+        })
+    };
     // A river, its bank and a pond.
     for (x, kind, turn) in [
         (0, Terrain::Water, turn(-2.0)),
@@ -4362,4 +4647,131 @@ fn islands_lie_where_rivers_leave_their_sand() {
     let (some, many) = (count(4_000.0, 4_000.0, 0.02), count(4_000.0, 4_000.0, 1.0));
     assert!(some > 0 && many > some.saturating_mul(2), "{some} {many}");
     assert!(count(4_000.0, 2_000.0, 0.0) > 0);
+}
+
+/// Three weeks of rain, and then eight warm weeks without any.
+#[test]
+fn rock_slope_and_shade_decide_how_long_the_ground_stays_moist() {
+    let mut soils = Soils::default();
+    for day in 0..77_u8 {
+        let rain = if day < 21 { 12.0 } else { 0.0 };
+        soils.pass(20.0, rain, [0.6, 1.0, 1.3], 1.0);
+    }
+    let full = |facing, drains, leaves| soils.full().at(Lie::new(facing, drains, leaves));
+    let flat = full(0, Drains::Fair, 0.0);
+    // Clay keeps its water, and limestone lets it sink.
+    assert!(full(0, Drains::Slow, 0.0) > flat + 0.05);
+    assert!(full(0, Drains::Fast, 0.0) < flat);
+    // The sun dries the slopes that face it first, and the ground of a wood last.
+    assert!(full(1, Drains::Fair, 0.0) < flat && full(-1, Drains::Fair, 0.0) > flat);
+    assert!(full(0, Drains::Fair, 0.8) > flat + 0.03);
+    // Snow waits for the thaw, and then goes into the ground.
+    let before = soils.full().at(Lie::default());
+    for warmth in [-5.0, 6.0] {
+        for _ in 0..10 {
+            soils.pass(warmth, if warmth < 0.0 { 8.0 } else { 0.0 }, [1.0; 3], 1.0);
+        }
+        let after = soils.full().at(Lie::default());
+        assert!((after > before + 0.2) == (warmth > 0.0), "{before} {after}");
+    }
+}
+
+/// The same monsoon over granite and over limestone.
+#[test]
+fn rock_full_of_cracks_feeds_its_rivers_in_the_dry_season() {
+    let lowest = |rock: f32| {
+        let mut basin = Basin::default();
+        let (mut low, mut table) = (0.0_f32, 0.0_f32);
+        for day in 0..365 * 4_u16 {
+            let wet = day.rem_euclid(365) < 120;
+            basin.pass(24.0, if wet { 9.0 } else { 0.0 }, 1.0, rock);
+            if day > 365 * 3 {
+                low = low.min(basin.stage());
+                table = table.max(basin.table());
+            }
+        }
+        assert!(table > 0.2, "{table}");
+        low
+    };
+    let (granite, limestone) = (lowest(0.2), lowest(0.8));
+    assert!(limestone > granite + 0.3, "{granite} {limestone}");
+}
+
+#[test]
+fn a_spring_follows_the_water_table_and_never_freezes() {
+    let mut world = World::empty(0);
+    let turn = Turn {
+        stage: -0.4,
+        flow: 0.01,
+        spring: true,
+        ..Turn::default()
+    };
+    world.set(HOME, Block::Floor(Terrain::Water));
+    if let Some(column) = world.column(0, 0) {
+        let turn = Some(turn);
+        world.set_column(0, 0, Column { turn, ..column });
+    }
+    // It dries up at the end of a long dry season, later than the river.
+    world.sky = stormy(26.0, 4.0, (250.0, 2.0), [0.0; 2], None);
+    let (mut dry, mut wet, mut late) = (0_u32, 0_u32, 0_u32);
+    for _ in 0..2_304 * 2 {
+        world.sky.tick(50.0);
+        assert_eq!(world.wet(HOME), world.sky.table() >= -0.4);
+        if world.wet(HOME) {
+            wet += 1;
+            late += u32::from(world.sky.stage(1.0) < -0.4);
+        } else {
+            dry += 1;
+        }
+    }
+    assert!(dry > 100 && wet > 1_000 && late > 100, "{dry} {wet} {late}");
+    // In a hard winter, the ponds freeze around it.
+    world.sky = stormy(3.0, 15.0, (70.0, 40.0), [0.0; 2], None);
+    let mut ice = false;
+    for _ in 0..2_304 {
+        world.sky.tick(50.0);
+        ice |= world.sky.frozen(0, false);
+        assert!(!world.frozen(HOME));
+    }
+    assert!(ice);
+}
+
+/// Springs come out at the foot of higher ground, and their water never runs uphill.
+#[test]
+fn springs_rise_below_a_hill_and_run_down() {
+    let step = |way: f32| column(way.round()).unwrap_or(0);
+    let mut springs = 0_u32;
+    for world in worlds() {
+        for (x, y) in World::columns() {
+            let Some(column) = world.column(x, y) else {
+                continue;
+            };
+            let (Some(stream), true) = (column.stream, world.spring(Cell(x, y, column.ground)))
+            else {
+                continue;
+            };
+            springs = springs.saturating_add(1);
+            assert!(column.turn.is_some_and(|turn| turn.stage < 0.0));
+            let (u, v) = (
+                x.saturating_add(step(stream.way.0)),
+                y.saturating_add(step(stream.way.1)),
+            );
+            if let Some(next) = world.column(u, v) {
+                assert!(next.ground <= column.ground, "{x} {y}");
+            }
+        }
+    }
+    assert!(springs > 30, "{springs}");
+}
+
+/// A year of drought: plants over the water table drink as usual.
+#[test]
+fn the_water_table_helps_plants_through_a_drought() {
+    let lie = Lie::default();
+    let dry = Ledger::flood(0.0, 0.5);
+    assert!(dry.drink(lie, 0.0) < 0.51);
+    assert!(dry.drink(lie, 0.9) > 0.9);
+    // Its own water is never taken away.
+    let wet = Ledger::flood(0.0, 1.2);
+    assert!((wet.drink(lie, 0.9) - 1.2).abs() < 1e-3);
 }

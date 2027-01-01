@@ -2,13 +2,16 @@
 //! above it, and which biome covers each column.
 
 use super::{
+    geology,
     noise::{Anchor, Grid, columns, disk},
     planet::Planet,
     scene::{AREA, Scene, Shore, Stream, shores},
+    springs,
     water::AROUND,
 };
 use crate::{
     region::{Region, Salt, Zone},
+    swim::speed,
     world::{Province, STEP, Turn},
 };
 
@@ -86,6 +89,14 @@ pub fn shape(planet: &Planet, scene: &Scene) -> Relief {
     lower_banks(&mut level, &water, scene.anchor);
     let region = regions(planet, scene, &level);
     add_pools(&mut water, &level, &region, scene.anchor);
+    let broad = Grid::from_fn(|x, y| level_of(get(&scene.broad, x, y)).saturating_sub(datum));
+    let mut stream = scene.stream.clone();
+    let fed = rills(planet, scene, (&level, &broad), (&mut water, &region));
+    for rill in &fed {
+        stream.set(rill.at.0, rill.at.1, Some(rill.stream()));
+    }
+    // The rills cut into ground that may lie lower beside them.
+    raise_banks(&mut level, &water);
     let ice = Grid::from_fn(|x, y| scene.ice(planet, x, y));
     for (x, y) in columns().filter(|(x, y)| is(&ice, *x, *y)) {
         water.set(x, y, false);
@@ -124,7 +135,8 @@ pub fn shape(planet: &Planet, scene: &Scene) -> Relief {
             own
         }
     });
-    let turn = turns(scene, &level, &water, &salt);
+    let mut turn = turns(scene, &level, &water, &salt);
+    sink(&mut turn, &fed, scene.anchor);
     Relief {
         turn,
         level,
@@ -134,13 +146,65 @@ pub fn shape(planet: &Planet, scene: &Scene) -> Relief {
         spray,
         bank,
         salt,
-        stream: scene.stream.clone(),
+        stream,
         province: scene.province.clone(),
         shallow: Grid::from_fn(|x, y| is(&scene.sea, x, y) && get(&scene.ground, x, y) > SHELF),
         ice,
-        broad: Grid::from_fn(|x, y| level_of(get(&scene.broad, x, y)).saturating_sub(datum)),
+        broad,
         datum,
     }
+}
+
+/// Ties the rills to the water table, below which they run dry.
+fn sink(turn: &mut Grid<Option<Turn>>, fed: &[springs::Trickle], anchor: Anchor) {
+    for rill in fed {
+        let (x, y) = rill.at;
+        // The lower end of a rill is the first to dry up, and some springs give out before others.
+        let luck = anchor.smooth(f32::from(x), f32::from(y), 40.0, 173) * 0.2;
+        let down = f32::from(rill.steps) * 0.02;
+        let stage = -0.75 + luck + down;
+        turn.set(
+            x,
+            y,
+            Some(Turn {
+                stage,
+                flow: rill.stream().flow,
+                spring: true,
+                ..Turn::default()
+            }),
+        );
+    }
+}
+
+/// Puts the springs of an area and their rills on the ground.
+fn rills(
+    planet: &Planet,
+    scene: &Scene,
+    (level, broad): (&Grid<i16>, &Grid<i16>),
+    (water, region): (&mut Grid<bool>, &Grid<Region>),
+) -> Vec<springs::Trickle> {
+    let wet = shores(|x, y| water.get(x, y) == Some(true), &scene.ground);
+    let far = Grid::from_fn(|x, y| wet.get(x, y).map_or(9_999.0, |shore| shore.far));
+    let rock = |x: i16, y: i16, z: i16| {
+        let own = level.get(x, y).unwrap_or(0);
+        let middle = broad.get(x, y).unwrap_or(own);
+        let province = scene.province.get(x, y).unwrap_or(Province::Basin);
+        geology::layer(province, geology::cover(x, y, own, middle, scene.anchor), z)
+    };
+    let ground = springs::Ground {
+        level,
+        water,
+        region,
+        far: &far,
+        rock: &rock,
+        year: scene.year(planet, 0, 0),
+        anchor: scene.anchor,
+    };
+    let found = ground.find();
+    for rill in &found {
+        water.set(rill.at.0, rill.at.1, true);
+    }
+    found
 }
 
 /// Which columns a river leaves when it is low and covers when it is high. A flood spreads over the
@@ -160,7 +224,13 @@ fn turns(
         // A large river is deep, and only leaves its banks.
         let deep = flow.max(0.01).sqrt().sqrt().mul_add(0.9, 1.0);
         let stage = middle.mul_add(-deep, -0.7);
-        Some(Turn { stage, flow })
+        Some(Turn {
+            stage,
+            flow,
+            force: speed(flow, 1.0, middle),
+            salt: salt.get(x, y).unwrap_or(Salt::Fresh),
+            spring: false,
+        })
     });
     let mut edge: Vec<_> = columns()
         .filter(|(x, y)| turns.get(*x, *y).flatten().is_some())
@@ -168,9 +238,10 @@ fn turns(
     for far in 1..=PLAIN {
         let mut next = Vec::new();
         for (x, y) in edge {
-            let Some(Turn { flow, .. }) = turns.get(x, y).flatten() else {
+            let Some(own) = turns.get(x, y).flatten() else {
                 continue;
             };
+            let Turn { flow, .. } = own;
             // Small rivers have little water to spread.
             let reach = flow.max(0.01).sqrt().mul_add(0.8, 3.0);
             let far = f32::from(far);
@@ -182,8 +253,18 @@ fn turns(
                 let free = turns.get(u, v).is_some_and(|turn| turn.is_none());
                 if free && water.get(u, v) == Some(false) && level.get(u, v) == level.get(x, y) {
                     let uneven = scene.anchor.smooth(f32::from(u), f32::from(v), 9.0, 46) * 0.4;
+                    // The water slows down as it spreads.
+                    let force = speed(flow, 1.0, 1.0) * (far / reach).mul_add(-0.8, 1.0);
                     let stage = (far / reach).mul_add(1.3, 1.1 + uneven);
-                    turns.set(u, v, Some(Turn { stage, flow }));
+                    turns.set(
+                        u,
+                        v,
+                        Some(Turn {
+                            stage,
+                            force,
+                            ..own
+                        }),
+                    );
                     next.push((u, v));
                 }
             }

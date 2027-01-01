@@ -3,13 +3,16 @@
 //! dissolves, close to the river that they once fed.
 
 use super::{
+    deposits::walk,
     geology::layer_at,
     kept,
     links::{Zones, plain},
     noise::{Grid, HIGH, LOW, columns, disk},
     scene::Shore,
 };
-use crate::world::{Block, Cell, DEEP, Direction, Province, Rock, SIDES, TOP, Terrain, World};
+use crate::world::{
+    Block, Cell, DEEP, Direction, Province, Rock, SEEPS, SIDES, TOP, Terrain, World,
+};
 use std::collections::HashSet;
 
 /// Levels from one floor to the next, and the height of the first one above the sea.
@@ -86,9 +89,12 @@ pub fn hollow(world: &mut World, floors: &[i16], everywhere: bool) {
             }
             let gallery = anchor.rough(u, v, 38.0, 2, purpose).abs() < 0.05 + ease;
             let hall = || {
-                let grain = anchor.smooth(u, v, 5.0, purpose);
+                // The grain never makes up for more than this.
                 let broad = anchor.smooth(u, v, 30.0, purpose.wrapping_add(100));
-                grain.mul_add(0.12, broad) > 0.55 - ease
+                broad > 0.3 - ease && {
+                    let grain = anchor.smooth(u, v, 5.0, purpose);
+                    grain.mul_add(0.12, broad) > 0.55 - ease
+                }
             };
             // A wall is left toward the slopes, which only the entrances go through.
             if (gallery || hall()) && buried(world, Cell(x, y, floor), 2) {
@@ -159,6 +165,10 @@ impl Opening {
         lay(world, blocks)
     }
 
+    pub fn seep(&self, world: &mut World) {
+        soak(world, self.foot, self.out);
+    }
+
     fn gate(&self, world: &World, way: Direction, far: i16) -> Vec<(Cell, Block)> {
         let mut blocks = Vec::new();
         for by in 1..far {
@@ -171,6 +181,26 @@ impl Opening {
             blocks.push((cell, Block::Floor(Terrain::Stone)));
         }
         blocks
+    }
+}
+
+/// Lets the floods into a cave, if its way out lies where a river comes. A cave behind a wall of rock
+/// stays dry, however close the river is.
+pub fn soak(world: &mut World, foot: Cell, out: Cell) {
+    let bank = world.column(out.0, out.1);
+    let bank = bank.filter(|column| column.ground == out.2);
+    let Some(turn) = bank.and_then(|c| c.turn).filter(|turn| turn.stage > 0.0) else {
+        return;
+    };
+    // No further than the edge of the plot, which the end of the cave is this far from.
+    let inside = walk(world, foot, GATE.unsigned_abs());
+    for (cell, far) in walk(world, out, SEEPS) {
+        let under = world
+            .column(cell.0, cell.1)
+            .is_some_and(|c| c.ground > cell.2);
+        if under && inside.contains_key(&cell) {
+            world.drench(cell, far, turn);
+        }
     }
 }
 
@@ -261,6 +291,7 @@ pub fn open(world: &mut World, openings: &[Opening]) {
         .filter(|o| luck < (o.score * OPEN).min(MOST))
     {
         best.dig(world);
+        best.seep(world);
     }
 }
 

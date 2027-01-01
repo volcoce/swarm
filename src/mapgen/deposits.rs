@@ -93,6 +93,7 @@ pub fn open_start(
     }
     if let Some((_, cell, opening)) = best {
         opening.dig(world);
+        opening.seep(world);
         return cell;
     }
     // A plot without caves, or without any good meadow.
@@ -302,7 +303,7 @@ fn cover(world: &mut World, x: i16, y: i16, kind: Terrain) {
 }
 
 /// Number of steps from a place to every cell within a walking distance, with dry feet.
-fn walk(world: &World, start: Cell, limit: u16) -> HashMap<Cell, u16> {
+pub fn walk(world: &World, start: Cell, limit: u16) -> HashMap<Cell, u16> {
     let mut steps = HashMap::from([(start, 0)]);
     let mut frontier = VecDeque::from([start]);
     while let Some(cell) = frontier.pop_front() {
