@@ -2,8 +2,10 @@
 //! they point at. Everything else only shows while debugging.
 
 use crate::{
+    keys::{Action, Keys},
     mapgen::AREA,
     player::Player,
+    scape::Facing,
     sky::{Fall, wind_name},
     view::{GOLD, INK, WHITE, dpi, label, soil_of},
     world::{BOTTOM, Cell, Region, TOP, World},
@@ -47,7 +49,6 @@ pub fn plate(text: &str, x: f32, y: f32, color: Color) {
 #[derive(Default)]
 pub struct Hud {
     pub debug: bool,
-    pub help: bool,
     /// What is being made on the side.
     pub busy: &'static str,
     /// Seconds since a way was found to be blocked.
@@ -74,6 +75,8 @@ pub struct Sight<'a> {
     /// The name of what is under the mouse, and its cell.
     pub words: &'a str,
     pub cell: Option<Cell>,
+    pub facing: Facing,
+    pub keys: &'a Keys,
 }
 
 impl Hud {
@@ -97,7 +100,12 @@ impl Hud {
     }
 
     pub fn draw(&self, world: &World, player: &Player, sight: &Sight) {
-        plate(&weather(world, player), MARGIN, MARGIN, WHITE);
+        let mut line = weather(world, player);
+        if sight.facing != Facing::North {
+            line.push_str("   Facing ");
+            line.push_str(sight.facing.name());
+        }
+        plate(&line, MARGIN, MARGIN, WHITE);
         if self.debug {
             self.report(world, player, sight);
         }
@@ -126,11 +134,9 @@ impl Hud {
             let x = (x + 18.0).min(wide - letters(text) - MARGIN);
             plate(text, x, (y + 16.0).min(high - 44.0), color);
         }
-        if self.help {
-            controls(wide, high);
-        } else if self.clock < WELCOME && !self.debug {
-            let text = "H  Controls";
-            plate(text, wide - letters(text) - MARGIN, high - 44.0, WHITE);
+        if self.clock < WELCOME && !self.debug {
+            let text = sight.keys.hint(Action::Controls, "Controls");
+            plate(&text, wide - letters(&text) - MARGIN, high - 44.0, WHITE);
         }
     }
 
@@ -212,10 +218,13 @@ impl Hud {
                 under.map_or_else(String::new, |column| format!("{:?}", column.province)),
             ),
             ("", String::new()),
-            ("T", "Time faster".to_owned()),
-            ("G", "Grid".to_owned()),
-            ("R / F", "Cut a level up / down".to_owned()),
-            ("I", "Close debug".to_owned()),
+            (sight.keys.name(Action::Faster), "Time faster".to_owned()),
+            (sight.keys.name(Action::Grid), "Grid".to_owned()),
+            (
+                sight.keys.name(Action::Higher),
+                "Cut a level higher".to_owned(),
+            ),
+            (sight.keys.name(Action::Debug), "Close debug".to_owned()),
         ];
         let count = f32::from(u8::try_from(rows.len()).unwrap_or(0));
         let widest = rows
@@ -288,34 +297,5 @@ fn ladder(world: &World, player: &Player, level: i16) {
             }
         }
         y += 24.0;
-    }
-}
-
-fn controls(wide: f32, high: f32) {
-    let rows = [
-        ("Arrows", "Walk, two at once for a diagonal"),
-        ("WASD/ZQSD", "The same as the arrows"),
-        ("Click", "Walk there"),
-        ("Scroll", "Zoom"),
-        ("Right drag", "Look around"),
-        ("Space", "Back to the player"),
-        ("R / F", "Cut the ground a level up / down"),
-        ("Tab", "Map around you, V for other maps"),
-        ("P", "Map of the planet"),
-        ("Esc", "Menu"),
-        ("I", "Debug"),
-        ("H", "Close"),
-    ];
-    let count = f32::from(u8::try_from(rows.len()).unwrap_or(0));
-    let (x, y) = (
-        wide.mul_add(0.5, -225.0),
-        count.mul_add(-15.0, high * 0.5) - 14.0,
-    );
-    panel(x, y, 450.0, count.mul_add(30.0, 28.0));
-    let mut line = y + 34.0;
-    for (key, text) in rows {
-        label(key, x + 18.0, line, GOLD);
-        label(text, x + 130.0, line, WHITE);
-        line += 30.0;
     }
 }

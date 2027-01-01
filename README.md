@@ -149,12 +149,12 @@ The planet is one map. Scroll to go closer, down to a few kilometers, and drag t
 | Input | Action |
 | --- | --- |
 | Scroll, or + / − | Zoom around the mouse |
-| Drag, arrow keys, or WASD / ZQSD | Move the map |
+| Drag, or WASD / ZQSD | Move the map |
 | Click / double click | Put the pin down / go closer |
 | Enter, or **Start here** | Start at the pin |
 | R | Show a random place where one can live |
 | V, or the list at the top right | Show another map: biomes, heights, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates |
-| N / E | Create another planet / open the real Earth. While a game waits, only the buttons do this, because it ends that game |
+| N / T | Create another planet / open the real Earth. While a game waits, only the buttons do this, because it ends that game |
 | Esc | Cancel, whole planet, back to the game, or the menu |
 
 ### In the game
@@ -163,19 +163,27 @@ Only the season, the temperature and the weather stay on the screen. The name of
 
 | Input | Action |
 | --- | --- |
-| Arrow keys, or WASD on a QWERTY keyboard and ZQSD on an AZERTY one | Tap for one step or hold to walk. Combine horizontal and vertical keys for diagonals. Walk up a ramp to climb. |
-| Left click | Walk to a tile along a shortest accessible path, on any level. An arrow takes over after the current step. |
-| R / F, or Page Up / Page Down | Cut the view one level up / down. Walking or Space returns to the player's view. |
+| WASD, which is ZQSD on an AZERTY keyboard | Tap for one step or hold to walk, toward the sides of the screen. Combine two keys for diagonals. Walk up a ramp to climb. |
+| Shift | Hold to run |
+| Q / E, which is A / E on an AZERTY keyboard | Turn the camera by a quarter to the left / to the right. The top left corner tells where it looks when this is not north |
+| Left click | Walk to a tile along a shortest accessible path, on any level. A key takes over after the current step. |
+| R / F | Cut the view one level up / down. Walking or Space returns to the player's view. |
 | Right drag | Pan |
 | Scroll or + / − | Zoom |
 | 0 / Space | Restore initial zoom / follow the player |
-| H | Pause and display the controls |
+| H | Show the controls, and change them |
 | Esc | Close what is open, or open the menu: resume, controls, choose another place, quit. The time stands still, and games are not saved yet |
 | Tab | Show or hide the map of the ground around the player. `V` goes from the ground to the biomes and to the heights |
 | P | Show the planet, to start somewhere else. This starts over there. Esc returns to the game. |
 | T | Make the time pass faster, then at its normal pace again |
-| I, or F3 | Show or hide the debug panel |
+| I | Show or hide the debug panel |
 | G | Show or hide the grid |
+
+### Changing the keys
+
+`H`, or **Controls** in the menu, lists the keys. Click on one, then press the key that it should have. An action whose key is taken gets the old one in exchange, or none if something else needs that one. Esc, Enter, the mouse, `+`, `-` and `0` stay as they are. The choices are kept in `Swarm/keys.txt`, in `~/Library/Application Support` on a Mac and in `~/.config` on Linux.
+
+On a Mac and on Windows, the keys go by their place, so that WASD is ZQSD on an AZERTY keyboard. The names on the screen follow the keyboard: the game guesses it from the language of the computer, then checks it with the first letters that are typed. On Linux the keys go by their letter, so an AZERTY keyboard needs its own choice.
 
 ### Debugging
 

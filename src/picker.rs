@@ -5,6 +5,7 @@ use crate::{
     camera::{Camera, Point, within},
     flow::Flow,
     hud::{letters, panel, plate},
+    keys::{Action, Keys},
     layers::{Layer, Legend, along},
     mapgen::{
         Atlas, Climate, HALF, INNER, LEVEL, Planet, Scene, TILE, Tile, Year, column, columns, hash,
@@ -16,8 +17,8 @@ use crate::{
 };
 use macroquad::prelude::{
     Color, KeyCode, MouseButton, Texture2D, clear_background, draw_circle, draw_line,
-    draw_rectangle, draw_triangle, is_key_pressed, is_mouse_button_down, is_mouse_button_pressed,
-    is_mouse_button_released, screen_height, screen_width, vec2,
+    draw_rectangle, draw_triangle, is_key_down, is_key_pressed, is_mouse_button_down,
+    is_mouse_button_pressed, is_mouse_button_released, screen_height, screen_width, vec2,
 };
 use std::{
     sync::{
@@ -336,30 +337,33 @@ impl Picker {
     pub fn steer(
         &mut self,
         planet: &Arc<Planet>,
-        held: Option<Direction>,
+        keys: &Keys,
         (notches, mouse): (f32, Point),
         dt: f32,
     ) -> Option<Wish> {
         let moved = (mouse.0 - self.mouse.0, mouse.1 - self.mouse.1);
         self.mouse = mouse;
         self.since += dt;
-        let mut wish = [
+        let held = keys.way(is_key_down);
+        let waits = self.home.is_some();
+        let fixed = [
             (KeyCode::Enter, Wish::Start),
             (KeyCode::KpEnter, Wish::Start),
-            (KeyCode::R, Wish::Random),
-            (KeyCode::N, Wish::Planet),
-            (KeyCode::E, Wish::Earth),
             (KeyCode::Escape, Wish::Back),
-            (KeyCode::P, Wish::Back),
         ]
-        .into_iter()
-        // N and E would lose the game that waits, and E lies next to the keys that move the map.
-        .filter(|(key, _)| match key {
-            KeyCode::P => self.home.is_some(),
-            KeyCode::N | KeyCode::E => self.home.is_none(),
-            _ => true,
-        })
-        .find_map(|(key, wish)| is_key_pressed(key).then_some(wish));
+        .map(|(key, wish)| (is_key_pressed(key), wish));
+        // A key must not lose the game that waits.
+        let chosen = [
+            (true, Action::Random, Wish::Random),
+            (!waits, Action::NewPlanet, Wish::Planet),
+            (!waits, Action::Earth, Wish::Earth),
+            (waits, Action::Planet, Wish::Back),
+        ]
+        .map(|(can, action, wish)| (can && keys.pressed(action), wish));
+        let mut wish = fixed
+            .into_iter()
+            .chain(chosen)
+            .find_map(|(asked, wish)| asked.then_some(wish));
         if is_mouse_button_pressed(MouseButton::Left) {
             if let Some(button) = self.button(mouse) {
                 wish = Some(button);
@@ -377,7 +381,7 @@ impl Picker {
                 self.camera.drag(planet, way);
             }
             self.grab(planet, mouse, moved);
-            if is_key_pressed(KeyCode::V) {
+            if keys.pressed(Action::Next) {
                 self.turn(planet, self.layer.next());
             }
         }
@@ -452,7 +456,7 @@ impl Picker {
         listed || (x < CARD && y < self.card)
     }
 
-    pub fn draw(&mut self, planet: &Planet, debug: bool) {
+    pub fn draw(&mut self, planet: &Planet, debug: bool, keys: &Keys) {
         clear_background(INK);
         self.sheets.draw(planet, &self.camera);
         let whole = [-256.5, -256.5, 255.5, 255.5];
@@ -474,12 +478,12 @@ impl Picker {
         }
         self.buttons.clear();
         self.card(planet);
-        self.keys(planet, debug);
+        self.keys(planet, debug, keys);
         self.ruler();
         self.filters = 0.0;
         // The ground that is being made needs the attention, and the cores.
         if self.starting.is_none() {
-            self.filters();
+            self.filters(keys.name(Action::Next));
         }
         if debug {
             self.causes();
@@ -566,35 +570,41 @@ impl Picker {
     }
 
     /// The other things that the player can do, along the bottom.
-    fn keys(&mut self, planet: &Planet, debug: bool) {
+    fn keys(&mut self, planet: &Planet, debug: bool, own: &Keys) {
         let y = screen_height() / dpi() - MARGIN - 32.0;
         let mut x = MARGIN;
-        let waits = self.home.is_some();
+        // While a game waits, only the mouse can leave it for another planet.
+        let planet_hint = |action, text: &str| {
+            if self.home.is_some() {
+                text.to_owned()
+            } else {
+                own.hint(action, text)
+            }
+        };
         let mut keys = vec![
-            (Wish::Random, "R  Random place"),
-            (
-                Wish::Planet,
-                if waits { "New planet" } else { "N  New planet" },
-            ),
+            (Wish::Random, own.hint(Action::Random, "Random place")),
+            (Wish::Planet, planet_hint(Action::NewPlanet, "New planet")),
         ];
         if !planet.real {
-            keys.push((Wish::Earth, if waits { "Earth" } else { "E  Earth" }));
+            keys.push((Wish::Earth, planet_hint(Action::Earth, "Earth")));
         }
-        if self.starting.is_some() {
-            keys = vec![(Wish::Back, "Esc  Cancel")];
+        let back = if self.starting.is_some() {
+            keys.clear();
+            "Esc  Cancel"
         } else if self.home.is_some() {
-            keys.push((Wish::Back, "Esc  Back to the game"));
-        } else if !self.camera.whole(planet) {
-            keys.push((Wish::Back, "Esc  Whole planet"));
+            "Esc  Back to the game"
+        } else if self.camera.whole(planet) {
+            "Esc  Menu"
         } else {
-            keys.push((Wish::Back, "Esc  Menu"));
-        }
+            "Esc  Whole planet"
+        };
+        keys.push((Wish::Back, back.to_owned()));
         if debug {
-            keys.push((Wish::Debug, "I  Close debug"));
+            keys.push((Wish::Debug, own.hint(Action::Debug, "Close debug")));
         }
         for (wish, text) in keys {
-            let wide = letters(text);
-            self.press(wish, text, [x, y, wide, 32.0]);
+            let wide = letters(&text);
+            self.press(wish, &text, [x, y, wide, 32.0]);
             x += wide + 8.0;
         }
         if self.camera.whole(planet) && self.starting.is_none() {
@@ -681,7 +691,7 @@ impl Picker {
     }
 
     /// The maps to choose from, and how to read the one that shows.
-    fn filters(&mut self) {
+    fn filters(&mut self, turn: &str) {
         let d = dpi();
         let x = screen_width() / d - MARGIN - FILTERS;
         let note = match self.layer.legend() {
@@ -697,7 +707,11 @@ impl Picker {
         panel(x, MARGIN, FILTERS, self.filters);
         let mut y = MARGIN + 6.0;
         for layer in Layer::ALL {
-            let key = if layer == self.layer.next() { "V" } else { " " };
+            let key = if layer == self.layer.next() {
+                turn
+            } else {
+                " "
+            };
             let text = format!("{key}  {}", layer.name());
             self.press(Wish::Show(layer), &text, [x + 2.0, y, FILTERS - 4.0, ROW]);
             y += ROW;

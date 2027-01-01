@@ -2,12 +2,14 @@ mod basin;
 mod camera;
 mod canopy;
 mod chart;
+mod controls;
 mod flora;
 mod flow;
 mod foliage;
 mod ground;
 mod growth;
 mod hud;
+mod keys;
 mod layers;
 mod mapgen;
 mod menu;
@@ -17,13 +19,16 @@ mod plans;
 mod plants;
 mod player;
 mod region;
+mod scape;
 mod sheets;
 mod sky;
 mod timber;
 mod view;
 mod world;
 
+use controls::Controls;
 use growth::{Growth, PACE};
+use keys::{Action, Keys};
 use macroquad::prelude::{
     Conf, KeyCode, MouseButton, clear_background, draw_text, get_char_pressed, get_frame_time,
     is_key_down, is_key_pressed, is_mouse_button_down, is_mouse_button_pressed, mouse_position,
@@ -59,19 +64,11 @@ fn window() -> Conf {
     }
 }
 
-/// The way asked for with the arrows or the letters. A Mac names a key after its place on a QWERTY
-/// keyboard, so that W, A, S and D are Z, Q, S and D on an AZERTY one.
-fn direction(active: impl Fn(KeyCode) -> bool) -> Option<Direction> {
-    let either = |arrow, letter| i16::from(active(arrow) || active(letter));
-    let x = either(KeyCode::Right, KeyCode::D).saturating_sub(either(KeyCode::Left, KeyCode::A));
-    let y = either(KeyCode::Down, KeyCode::S).saturating_sub(either(KeyCode::Up, KeyCode::W));
-    (x != 0 || y != 0).then_some((x, y))
-}
-
 /// The zoom asked for with + and −. These signs have another place on each keyboard, so what is
 /// typed counts, and not the key.
-fn typed_zoom() -> f32 {
-    std::iter::from_fn(get_char_pressed)
+fn typed_zoom(typed: &[char]) -> f32 {
+    typed
+        .iter()
         .map(|sign| match sign {
             '+' | '=' => 1.0,
             '-' => -1.0,
@@ -250,11 +247,10 @@ impl Game {
 
     /// Closes what lies over the game. Gives false if there is nothing.
     fn close(&mut self) -> bool {
-        let help = std::mem::take(&mut self.view.hud.help);
-        self.view.overview.take().is_some() || help
+        self.view.overview.take().is_some()
     }
 
-    fn frame(&mut self, dt: f32, typed: f32, last_mouse: (f32, f32)) {
+    fn frame(&mut self, dt: f32, typed: f32, last_mouse: (f32, f32), keys: &Keys) {
         self.explore();
         self.grow();
         self.view.hud.busy = match (&self.ahead, &self.spring) {
@@ -268,15 +264,10 @@ impl Game {
             view,
             ..
         } = self;
-        if is_key_pressed(KeyCode::G) {
+        if keys.pressed(Action::Grid) {
             view.grid = !view.grid;
         }
-        if is_key_pressed(KeyCode::H) {
-            view.hud.help = !view.hud.help;
-            view.overview = None;
-        }
-        if is_key_pressed(KeyCode::Tab) {
-            view.hud.help = false;
+        if keys.pressed(Action::Around) {
             view.overview = if view.overview.is_none() {
                 Some(Overview::of(world, Plan::default()))
             } else {
@@ -284,37 +275,46 @@ impl Game {
             };
         }
         if let Some(plan) = view.overview.as_ref().map(Overview::plan) {
-            if is_key_pressed(KeyCode::V) {
+            if keys.pressed(Action::Next) {
                 view.overview = Some(Overview::of(world, plan.next()));
             }
         }
-        if is_key_pressed(KeyCode::T) {
+        if keys.pressed(Action::Faster) {
             world.sky.hurry();
         }
-        if is_key_pressed(KeyCode::Space) {
+        if keys.pressed(Action::Follow) {
             view.follow = true;
         }
         let mouse = mouse_position();
-        if !view.hud.help && view.overview.is_none() {
+        if view.overview.is_none() {
             let wheel = notches();
             view.zoom = (view.zoom * 1.2_f32.powf(wheel + typed)).clamp(0.3, 3.6);
             if is_key_pressed(KeyCode::Key0) {
                 view.zoom = 1.0;
             }
-            // R and F sit in the same place on QWERTY and AZERTY keyboards.
-            if is_key_pressed(KeyCode::R) || is_key_pressed(KeyCode::PageUp) {
+            if keys.pressed(Action::TurnLeft) {
+                view.turn(view.facing.left());
+            }
+            if keys.pressed(Action::TurnRight) {
+                view.turn(view.facing.right());
+            }
+            if keys.pressed(Action::Higher) {
                 view.change_level(1);
             }
-            if is_key_pressed(KeyCode::F) || is_key_pressed(KeyCode::PageDown) {
+            if keys.pressed(Action::Lower) {
                 view.change_level(-1);
             }
             if is_mouse_button_down(MouseButton::Right) {
                 view.pan(last_mouse.0 - mouse.0, last_mouse.1 - mouse.1);
             }
-            let held = direction(is_key_down);
-            let pressed = direction(is_key_pressed).map(|d| held.unwrap_or(d));
+            // Up means away from the eye, whatever way the camera looks.
+            let way = |seen| view.facing.way_back(seen);
+            let held = keys.way(is_key_down).map(way);
+            let pressed = keys.way(is_key_pressed).map(way);
+            let pressed = pressed.map(|way| held.unwrap_or(way));
+            player.runs = keys.down(Action::Run);
             if is_mouse_button_pressed(MouseButton::Left) {
-                if let Some((cell, _)) = view.pick(world, player, mouse) {
+                if let Some(cell) = view.pick(world, player, mouse) {
                     if player.go_to(world, cell) {
                         view.follow = true;
                     } else {
@@ -339,7 +339,160 @@ impl Game {
                 view.overview = Some(Overview::of(world, plan));
             }
         }
-        view.draw(world, player, mouse);
+        view.draw(world, player, mouse, keys);
+    }
+}
+
+/// What the next image needs.
+enum Step {
+    Go,
+    Quit,
+    /// Another planet, from a seed, or the Earth.
+    Planet(Option<u16>),
+}
+
+/// Everything that is open.
+struct App {
+    planet: Arc<Planet>,
+    game: Option<Game>,
+    /// The map of the planet, which lies over the game.
+    picker: Option<Picker>,
+    menu: Menu,
+    controls: Controls,
+    keys: Keys,
+    /// Debugging stays on from the map to the game and back.
+    debug: bool,
+    smoke: bool,
+    mouse: (f32, f32),
+}
+
+impl App {
+    fn new(planet: Arc<Planet>, smoke: bool) -> Self {
+        let area = chosen_area();
+        let chosen = area.first().filter(|spot| planet.habitable(**spot));
+        let game = chosen.map(|tile| {
+            let planet = Arc::clone(&planet);
+            Game::new(Atlas::found(planet, *tile, area.get(1), area.get(2)))
+        });
+        Self {
+            picker: game.is_none().then(|| Picker::of(&planet, None)),
+            game,
+            planet,
+            menu: Menu::default(),
+            controls: Controls::default(),
+            keys: Keys::load(),
+            debug: false,
+            smoke,
+            mouse: mouse_position(),
+        }
+    }
+
+    /// Shows one image.
+    fn frame(&mut self) -> Step {
+        let dt = get_frame_time().min(0.1);
+        let typed: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
+        self.keys.learn(&typed);
+        let typed = typed_zoom(&typed);
+        if self.controls.shown() {
+            self.behind();
+            self.controls.steer(&mut self.keys);
+            self.controls.draw(&self.keys);
+            return Step::Go;
+        }
+        if self.keys.pressed(Action::Debug) {
+            self.debug = !self.debug;
+        }
+        if self.menu.shown() {
+            self.behind();
+            return self.choose();
+        }
+        let step = if self.picker.is_some() {
+            self.look(dt, typed)
+        } else {
+            self.play(dt, typed)
+        };
+        if self.keys.pressed(Action::Controls) {
+            self.controls.open();
+        }
+        step
+    }
+
+    /// What the menus lie over, where the time stands still.
+    fn behind(&mut self) {
+        if let Some(picker) = &mut self.picker {
+            picker.draw(&self.planet, self.debug, &self.keys);
+        } else if let Some(Game {
+            world,
+            player,
+            view,
+            ..
+        }) = &self.game
+        {
+            view.draw(world, player, mouse_position(), &self.keys);
+        }
+    }
+
+    fn choose(&mut self) -> Step {
+        self.menu.draw();
+        match self.menu.steer(&self.keys) {
+            None => return Step::Go,
+            Some(Choice::Quit) => return Step::Quit,
+            Some(Choice::Controls) => {
+                self.controls.open();
+                return Step::Go;
+            }
+            Some(Choice::Place) => self.leave(),
+            Some(Choice::Resume) => {}
+        }
+        self.menu.close();
+        Step::Go
+    }
+
+    /// Goes from the game to the map of the planet.
+    fn leave(&mut self) {
+        let place = self.game.as_ref().map(Game::place);
+        self.picker = Some(Picker::of(&self.planet, place));
+    }
+
+    fn look(&mut self, dt: f32, typed: f32) -> Step {
+        let Some(picker) = &mut self.picker else {
+            return Step::Go;
+        };
+        let wheel = (notches() + typed, mouse_position());
+        let wish = picker.steer(&self.planet, &self.keys, wheel, dt);
+        if self.smoke {
+            picker.hurry(&self.planet);
+        }
+        picker.draw(&self.planet, self.debug, &self.keys);
+        if let Some(ready) = picker.ready() {
+            self.game = Some(Game::on(ready));
+            self.picker = None;
+            return Step::Go;
+        }
+        match wish {
+            Some(Wish::Debug) => self.debug = false,
+            Some(Wish::Back) if self.game.is_some() => self.picker = None,
+            Some(Wish::Back) => self.menu.open(false),
+            Some(Wish::Planet) => return Step::Planet(Some(self.planet.seed.wrapping_add(1))),
+            Some(Wish::Earth) => return Step::Planet(None),
+            _ => {}
+        }
+        Step::Go
+    }
+
+    fn play(&mut self, dt: f32, typed: f32) -> Step {
+        let Some(game) = &mut self.game else {
+            return Step::Go;
+        };
+        game.view.hud.debug = self.debug;
+        if is_key_pressed(KeyCode::Escape) && !game.close() {
+            self.menu.open(true);
+        }
+        game.frame(dt, typed, self.mouse, &self.keys);
+        if self.keys.pressed(Action::Planet) {
+            self.leave();
+        }
+        if self.smoke { Step::Quit } else { Step::Go }
     }
 }
 
@@ -349,90 +502,22 @@ async fn main() {
     announce("Creating the planet...").await;
     let seed = option("--seed").and_then(|seed| seed.parse().ok());
     let real = std::env::args_os().any(|arg| arg == "--earth");
-    let mut planet = make(seed.or_else(|| (!real).then(random_seed)));
-    let mut game = None;
-    let mut picker = None;
-    let area = chosen_area();
-    match area.first().filter(|spot| planet.habitable(**spot)) {
-        Some(tile) => {
-            let planet = Arc::clone(&planet);
-            let atlas = Atlas::found(planet, *tile, area.get(1), area.get(2));
-            game = Some(Game::new(atlas));
-        }
-        None => picker = Some(Picker::of(&planet, None)),
-    }
-    let mut last_mouse = mouse_position();
-    // Debugging stays on from the map to the game and back.
-    let mut debug = false;
-    let mut menu = Menu::default();
+    let planet = make(seed.or_else(|| (!real).then(random_seed)));
+    let mut app = App::new(planet, smoke);
     loop {
-        let dt = get_frame_time().min(0.1);
-        let mouse = mouse_position();
-        let typed = typed_zoom();
-        if is_key_pressed(KeyCode::I) || is_key_pressed(KeyCode::F3) {
-            debug = !debug;
-        }
-        if menu.shown() {
-            if let Some(choice) = &mut picker {
-                choice.draw(&planet, debug);
-            } else if let Some(played) = &game {
-                played.view.draw(&played.world, &played.player, mouse);
-            }
-            menu.draw();
-            if let Some(choice) = menu.steer() {
-                menu.close();
-                match (choice, &mut game) {
-                    (Choice::Quit, _) => break,
-                    (Choice::Controls, Some(played)) => played.view.hud.help = true,
-                    (Choice::Place, Some(played)) => {
-                        picker = Some(Picker::of(&planet, Some(played.place())));
-                    }
-                    _ => {}
-                }
-            }
-        } else if let Some(choice) = &mut picker {
-            let held = direction(is_key_down);
-            let wheel = (notches() + typed, mouse);
-            let wish = choice.steer(&planet, held, wheel, dt);
-            if smoke {
-                choice.hurry(&planet);
-            }
-            choice.draw(&planet, debug);
-            if let Some(ready) = choice.ready() {
-                game = Some(Game::on(ready));
-                picker = None;
-            } else {
-                match wish {
-                    Some(Wish::Debug) => debug = false,
-                    Some(Wish::Back) if game.is_some() => picker = None,
-                    Some(Wish::Back) => menu.open(false),
-                    Some(wish @ (Wish::Planet | Wish::Earth)) => {
-                        next_frame().await;
-                        announce("Creating the planet...").await;
-                        let next = planet.seed.wrapping_add(1);
-                        planet = make((wish == Wish::Planet).then_some(next));
-                        game = None;
-                        picker = Some(Picker::of(&planet, None));
-                    }
-                    _ => {}
-                }
-            }
-        } else if let Some(played) = &mut game {
-            played.view.hud.debug = debug;
-            if is_key_pressed(KeyCode::Escape) && !played.close() {
-                menu.open(true);
-            }
-            played.frame(dt, typed, last_mouse);
-            if is_key_pressed(KeyCode::P) {
-                picker = Some(Picker::of(&planet, Some(played.place())));
-            }
-            if smoke {
-                next_frame().await;
-                break;
-            }
-        }
-        last_mouse = mouse;
+        let step = app.frame();
+        app.mouse = mouse_position();
         next_frame().await;
+        match step {
+            Step::Go => {}
+            Step::Quit => break,
+            Step::Planet(seed) => {
+                announce("Creating the planet...").await;
+                app.planet = make(seed);
+                app.game = None;
+                app.picker = Some(Picker::of(&app.planet, None));
+            }
+        }
     }
 }
 
