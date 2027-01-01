@@ -3930,6 +3930,61 @@ fn floods_carry_seeds_down_their_own_river() {
 }
 
 #[test]
+fn a_ridge_between_two_close_rivers_holds_the_seeds_back() {
+    // Alders stand on the bank of the other river, further up.
+    let grown = |parents: bool| {
+        let mut growth = field(-40, 80, [&["Alder"], &[], &[]], [1.2, 0.0, 0.0]);
+        let alder = Plant::named("Alder").map(|plant| Life { plant, born: -30 });
+        for x in -40..40_i16 {
+            for y in [0, 6] {
+                growth.put((x, y), Spot::Barred, None);
+                growth.flow((x, y), (1.0, 0.0));
+            }
+            let turn = Turn {
+                stage: 1.0,
+                flow: 1.0,
+            };
+            growth.bank((x, 5), Some(turn));
+            if x < 0 {
+                growth.put((x, 2), growth_spot(0), alder.filter(|_| parents));
+            }
+        }
+        growth.live(&Ledger::flood(3.0, 1.0));
+        growth.step(PACE);
+        growth
+    };
+    let (with, without) = (grown(true), grown(false));
+    // Out of reach of seeds that fall.
+    for x in 8..40 {
+        assert_eq!(with.get(x, 5), without.get(x, 5), "{x}");
+    }
+}
+
+#[test]
+fn flooded_trunks_last_longer() {
+    let left = |flood: f32| {
+        let mut growth = stormed((7.0, 0.0), 1.0);
+        let turn = Turn {
+            stage: 1.0,
+            flow: 1.0,
+        };
+        for at in growth.columns() {
+            growth.bank(at, Some(turn));
+        }
+        let first: Vec<_> = trunks(&growth).into_iter().map(|t| t.0).collect();
+        let calm = Air {
+            gale: (0.0, 0.0),
+            ..Air::default()
+        };
+        growth.live(&Ledger::flood(flood, 1.0).with(calm));
+        growth.step(PACE);
+        let log = first.first().and_then(|(x, y)| growth.log(*x, *y));
+        log.map_or(0.0, |log| log.left)
+    };
+    assert!(left(60.0) > left(0.0) + 0.02);
+}
+
+#[test]
 fn old_leaves_feed_the_soil_where_they_rot() {
     // The same leaves in a dry, a damp and a flooded place.
     let after = |rot: f32, flood: f32| {

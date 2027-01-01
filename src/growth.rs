@@ -15,7 +15,7 @@ use crate::{
     world::{Direction, Turn},
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -338,6 +338,12 @@ impl Ground<'_> {
     }
 }
 
+/// How fast leaves and wood rot on a column in a year. Ground without air keeps them.
+fn rotting(year: &Ledger, bank: Option<Turn>) -> f32 {
+    let under = bank.map_or(0.0, |turn| year.under(turn));
+    year.air.rot.clamp(0.1, 4.0) * (under / 30.0).min(1.0).mul_add(-0.6, 1.0)
+}
+
 /// Chance that a flood kills a plant, from how much longer it lasted than the plant stands.
 fn drowns(spell: f32) -> f32 {
     ((spell - 1.0) * 0.35).clamp(0.0, 0.8)
@@ -566,7 +572,6 @@ impl Growth {
             }
         }
         let gone = |long: f32| 1.0 - (-years / long).exp();
-        let warm = self.year.air.rot.clamp(0.1, 4.0);
         for (slot, (all, acidity, thick)) in fallen.into_iter().enumerate() {
             let Some(Spot::Soil { site, .. }) = self.spots.get(slot) else {
                 continue;
@@ -575,12 +580,10 @@ impl Growth {
                 continue;
             };
             let bank = self.banks.get(slot).copied().flatten();
-            let under = bank.map_or(0.0, |turn| self.year.under(turn));
             let Some(own) = self.humus.get_mut(slot) else {
                 continue;
             };
-            // Ground without air keeps its leaves.
-            let fast = warm * (under / 30.0).min(1.0).mul_add(-0.6, 1.0);
+            let fast = rotting(&self.year, bank);
             // Crowns above each other do not count twice.
             let most = all.max(1.0);
             let end = earth.mul_add(hold, acidity / most) / (hold + all / most);
@@ -600,10 +603,10 @@ impl Growth {
 
     /// Lets the old trunks rot, and lays down the new ones. They crush what grows below.
     fn litter(&mut self, falls: &[Fall], years: f32, next: &mut [Option<Life>]) {
-        let fast = years * self.year.air.rot.clamp(0.1, 4.0);
-        for (log, humus) in self.logs.iter_mut().zip(&mut self.humus) {
+        let pieces = self.logs.iter_mut().zip(&mut self.humus);
+        for ((log, humus), bank) in pieces.zip(&self.banks) {
             if let Some(old) = *log {
-                *log = old.rotten(fast);
+                *log = old.rotten(years * rotting(&self.year, *bank));
                 let gone = old.left - log.map_or(0.0, |log| log.left);
                 humus.feed(gone * old.wide.min(1.0) * 0.15);
             }
@@ -1260,28 +1263,57 @@ impl Growth {
             let sends = species.seeds == Seeds::Water && species.layer() == layer;
             (sends && species.ripe(life.age(now))).then_some(life.plant)
         };
-        let found: Vec<_> = crate::mapgen::disk(x, y, SHORE).filter_map(sends).collect();
+        let mut found: Vec<_> = crate::mapgen::disk(x, y, SHORE)
+            .filter_map(|at| Some(((at.0, at.1), sends(at)?)))
+            .collect();
+        if found.is_empty() {
+            return None;
+        }
+        // Another river may run close by, behind a ridge.
+        let bed = self.bed((x, y));
+        found.retain(|(at, _)| {
+            let water = self.water_by(*at, SHORE);
+            water.is_some_and(|water| bed.contains(&water))
+        });
         let pick = usize::from(pick).checked_rem(found.len())?;
-        found.get(pick).copied()
+        found.get(pick).map(|(_, plant)| *plant)
+    }
+
+    /// The closest running water to a column.
+    fn water_by(&self, (x, y): (i16, i16), reach: i16) -> Option<(i16, i16)> {
+        crate::mapgen::disk(x, y, reach)
+            .filter(|(u, v, _)| self.flows.contains_key(&(*u, *v)))
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(u, v, _)| (u, v))
+    }
+
+    /// The water of the same river around a part of its bed.
+    fn bed(&self, from: (i16, i16)) -> BTreeSet<(i16, i16)> {
+        let most = SHORE.unsigned_abs().saturating_mul(2);
+        let mut bed = BTreeSet::from([from]);
+        let mut open = vec![from];
+        while let Some((x, y)) = open.pop() {
+            for (u, v, _) in crate::mapgen::disk(x, y, 1) {
+                let close = u.abs_diff(from.0).max(v.abs_diff(from.1)) <= most;
+                if close && self.flows.contains_key(&(u, v)) && bed.insert((u, v)) {
+                    open.push((u, v));
+                }
+            }
+        }
+        bed
     }
 
     /// The water some columns up the river from a bank. It only follows the bed, so that no hill is
     /// ever crossed.
     fn upstream(&self, (x, y): (i16, i16), long: u8) -> Option<(i16, i16)> {
-        let nearest = |x: i16, y: i16, reach: i16| {
-            crate::mapgen::disk(x, y, reach)
-                .filter(|(u, v, _)| self.flows.contains_key(&(*u, *v)))
-                .min_by(|a, b| a.2.total_cmp(&b.2))
-                .map(|(u, v, _)| (u, v))
-        };
-        let mut at = nearest(x, y, SHORE)?;
+        let mut at = self.water_by((x, y), SHORE)?;
         let mut exact = (f32::from(at.0), f32::from(at.1));
         for _ in 0..long {
             let (east, south) = *self.flows.get(&at)?;
             let force = length(east, south).max(1e-3);
             exact = (exact.0 - east / force, exact.1 - south / force);
             let near = (column(exact.0.round())?, column(exact.1.round())?);
-            let next = nearest(near.0, near.1, 1)?;
+            let next = self.water_by(near, 1)?;
             if next != near {
                 exact = (f32::from(next.0), f32::from(next.1));
             }
