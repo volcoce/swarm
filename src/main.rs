@@ -22,12 +22,14 @@ mod region;
 mod scape;
 mod sheets;
 mod sky;
+mod tide;
 mod timber;
 mod view;
 mod world;
 
 use controls::Controls;
 use growth::{Growth, PACE};
+use hud::TOLD;
 use keys::{Action, Keys};
 use macroquad::prelude::{
     Conf, KeyCode, MouseButton, clear_background, draw_text, get_char_pressed, get_frame_time,
@@ -194,8 +196,8 @@ impl Game {
         let missing = self.world.missing(middle);
         let (send, ready) = channel();
         let atlas = Arc::clone(&self.atlas);
-        let years = self.world.years;
-        std::thread::spawn(move || send.send(atlas.plots(missing.into_iter(), years)));
+        let past = self.world.past();
+        std::thread::spawn(move || send.send(atlas.plots(missing.into_iter(), &past)));
         self.ahead = Some((middle, ready));
     }
 
@@ -218,6 +220,9 @@ impl Game {
         }
         let side = world::HIGH.saturating_sub(world::LOW).saturating_add(1);
         let mut growth = self.world.plants(world::LOW, side);
+        if let Some(year) = self.world.sky.ledger(self.world.years) {
+            growth.live(year);
+        }
         let (send, ready) = channel();
         std::thread::spawn(move || {
             growth.step(PACE);
@@ -327,6 +332,9 @@ impl Game {
             }
             world.sky.tick(dt);
             player.tick(world, dt, held, pressed);
+            if let Some(why) = player.halt.take() {
+                view.hud.notice = Some((why, TOLD));
+            }
             view.track(world, player, dt);
             view.hud.tick(world, player, mouse, dt);
         }
