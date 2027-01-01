@@ -11,7 +11,8 @@ use crate::{
     world::{BOTTOM, Cell, Region, TOP, World},
 };
 use macroquad::prelude::{
-    Color, draw_circle, draw_rectangle, get_fps, get_frame_time, screen_height, screen_width,
+    Color, draw_circle, draw_rectangle, draw_triangle, get_fps, get_frame_time, screen_height,
+    screen_width, vec2,
 };
 
 /// Levels listed above and below the viewed one.
@@ -25,6 +26,8 @@ const ENTER: f32 = 1.5;
 const BANNER: f32 = 4.0;
 /// Seconds that the way to the controls shows when a game starts.
 const WELCOME: f32 = 12.0;
+/// Half the width of the compass.
+const ROSE: f32 = 33.0;
 const DIM: Color = Color::from_hex(0x9d_b4_b2);
 
 /// Width of a line of text with the space around it.
@@ -100,12 +103,8 @@ impl Hud {
     }
 
     pub fn draw(&self, world: &World, player: &Player, sight: &Sight) {
-        let mut line = weather(world, player);
-        if sight.facing != Facing::North {
-            line.push_str("   Facing ");
-            line.push_str(sight.facing.name());
-        }
-        plate(&line, MARGIN, MARGIN, WHITE);
+        plate(&weather(world, player), MARGIN, MARGIN, WHITE);
+        compass(sight.facing);
         if self.debug {
             self.report(world, player, sight);
         }
@@ -241,6 +240,39 @@ impl Hud {
     }
 }
 
+/// Where the north is, in the upper right corner.
+fn compass(facing: Facing) {
+    let scale = dpi();
+    let (x, y) = (screen_width() / scale - MARGIN - ROSE, MARGIN + ROSE);
+    let back = Color::new(INK.r, INK.g, INK.b, 0.82);
+    draw_circle(x * scale, y * scale, ROSE * scale, back);
+    for (name, way) in [
+        ("N", (0.0, -1.0)),
+        ("E", (1.0, 0.0)),
+        ("S", (0.0, 1.0)),
+        ("W", (-1.0, 0.0)),
+    ] {
+        let (u, v) = facing.stream(way);
+        let ink = if name == "N" { GOLD } else { DIM };
+        let (left, base) = (u.mul_add(23.0, x) - 4.0, v.mul_add(23.0, y) + 6.0);
+        label(name, left, base, ink);
+    }
+    let (u, v) = facing.stream((0.0, -1.0));
+    let at = |along: f32, aside: f32| {
+        vec2(
+            u.mul_add(along, v.mul_add(-aside, x)) * scale,
+            v.mul_add(along, u.mul_add(aside, y)) * scale,
+        )
+    };
+    draw_triangle(
+        at(14.0, 0.0),
+        at(0.0, 4.5),
+        at(0.0, -4.5),
+        Color::from_hex(0xf4_81_62),
+    );
+    draw_triangle(at(-14.0, 0.0), at(0.0, 4.5), at(0.0, -4.5), WHITE);
+}
+
 /// The season, the temperature and what falls from the sky, in a few words.
 fn weather(world: &World, player: &Player) -> String {
     let (sky, level) = (&world.sky, player.cell.2);
@@ -282,8 +314,9 @@ fn ladder(world: &World, player: &Player, level: i16) {
     let d = dpi();
     let x = screen_width() / d - 80.0;
     let rows = f32::from(RUNGS).mul_add(2.0, 1.0);
-    panel(x, MARGIN, 66.0, 24.0f32.mul_add(rows, 12.0));
-    let mut y = MARGIN + 6.0;
+    let top = ROSE.mul_add(2.0, MARGIN * 2.0);
+    panel(x, top, 66.0, 24.0f32.mul_add(rows, 12.0));
+    let mut y = top + 6.0;
     for z in (level.saturating_sub(RUNGS)..=level.saturating_add(RUNGS)).rev() {
         if (BOTTOM..=TOP).contains(&z) {
             let viewed = z == level;

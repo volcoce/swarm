@@ -29,15 +29,6 @@ const fn mirror(v: i16) -> i16 {
 }
 
 impl Facing {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::North => "north",
-            Self::East => "east",
-            Self::South => "south",
-            Self::West => "west",
-        }
-    }
-
     pub const fn right(self) -> Self {
         match self {
             Self::North => Self::East,
