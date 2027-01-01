@@ -55,6 +55,8 @@ const BAND: i16 = 10;
 const BANDS: usize = 480;
 /// Ice thick enough to walk on, in centimeters.
 const FIRM: f32 = 8.0;
+/// The stage of a river at which its ice breaks, a little below the first floods.
+const BREAKS: f32 = 0.7;
 /// Snow that hides all of the ground, in millimeters of water.
 const DEEP: f32 = 25.0;
 /// Rain of a month at which half of the days are wet.
@@ -256,6 +258,8 @@ pub struct Sky {
     pack: f32,
     /// What feeds the streams of the place, and its great river.
     basins: [Basin; 2],
+    /// Centimeters of ice on these rivers, which a flood breaks and takes away.
+    sheets: [f32; 2],
     /// What the floods of these rivers leave on their banks.
     tides: [Tide; 2],
     /// What the plants will remember of this year, and the mean water in the ground of the years so
@@ -358,6 +362,7 @@ impl Sky {
             bands: Vec::new(),
             pack: 0.0,
             basins: [Basin::default(); 2],
+            sheets: [0.0; 2],
             tides: [Tide::default(); 2],
             tally: Tally::default(),
             mean: (0.0, 0.0),
@@ -653,6 +658,7 @@ impl Sky {
         let far = (summer - winter)
             .mul_add(wave.mul_add(0.5, 0.5), winter)
             .max(0.0);
+        let air = self.air(self.base);
         let [near, great] = &mut self.basins;
         // A month of rain falls in the days of a short month.
         near.pass(own, water, days);
@@ -660,6 +666,13 @@ impl Sky {
         let stages = [near.stage(), great.stage()];
         for (tide, stage) in self.tides.iter_mut().zip(stages) {
             tide.pass(stage, own, days);
+        }
+        for (ice, stage) in self.sheets.iter_mut().zip(stages) {
+            *ice = if stage >= BREAKS {
+                0.0
+            } else {
+                freeze(*ice, air, days)
+            };
         }
         self.tally.water(own, near.store());
         // No storm is over sooner.
@@ -718,6 +731,14 @@ impl Sky {
         } else {
             self.band(level).ice
         };
+        ice >= FIRM
+    }
+
+    /// Whether the ice of a river is whole. Water that rises lifts it, breaks it and carries it away,
+    /// and then the river has to freeze again.
+    pub fn icebound(&self, flow: f32) -> bool {
+        let [near, great] = self.sheets;
+        let ice = if great_one(flow) { great } else { near };
         ice >= FIRM
     }
 

@@ -4082,3 +4082,44 @@ fn a_trunk_on_the_way_slows_the_steps() {
     let seen = east.log(Facing::East.cell(cell)).map(|log| log.tip);
     assert_eq!(seen, Some(Facing::East.way((3, 1))));
 }
+
+/// The floods of a thaw come while there is still thick ice on the lakes, and not on the rivers.
+#[test]
+fn a_flood_breaks_the_ice_of_its_river() {
+    let mut world = World::empty(0);
+    let turn = |stage| Some(Turn { stage, flow: 1.0 });
+    // A river, its bank and a pond.
+    for (x, kind, turn) in [
+        (0, Terrain::Water, turn(-2.0)),
+        (1, Terrain::Ground, turn(1.1)),
+        (5, Terrain::Water, None),
+    ] {
+        let cell = Cell(x, 0, 0);
+        world.set(cell, Block::Floor(kind));
+        if let Some(column) = world.column(x, 0) {
+            let column = Column {
+                ground: 0,
+                turn,
+                ..column
+            };
+            world.set_column(x, 0, column);
+        }
+    }
+    world.sky = sky(3.0, 15.0, (60.0, 60.0), false);
+    let [river, bank, pond] = [0, 1, 5].map(|x| Cell(x, 0, 0));
+    let (mut bound, mut floods, mut icy) = (0_u32, 0_u32, 0_u32);
+    for _ in 0..2_304 * 3 {
+        world.sky.tick(50.0);
+        bound = bound.saturating_add(u32::from(world.frozen(river)));
+        if world.flooded(bank) {
+            floods = floods.saturating_add(1);
+            icy = icy.saturating_add(u32::from(world.frozen(pond)));
+            assert!(!world.frozen(river) && !world.frozen(bank));
+            assert!(world.wet(river) && world.wet(bank));
+        }
+    }
+    assert!(
+        bound > 1_000 && floods > 50 && icy > 0,
+        "{bound} {floods} {icy}"
+    );
+}

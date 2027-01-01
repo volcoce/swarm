@@ -1210,7 +1210,10 @@ impl World {
     /// Whether the water of a cell is hard enough to walk on.
     pub fn frozen(&self, cell: Cell) -> bool {
         let salty = self.salt(cell.0, cell.1) == Salt::Salty;
-        self.sky.frozen(cell.2, salty)
+        // Water that runs holds its ice only as long as it does not rise.
+        let turn = self.column(cell.0, cell.1).and_then(|c| c.turn);
+        let whole = turn.is_none_or(|turn| self.sky.icebound(turn.flow));
+        whole && self.sky.frozen(cell.2, salty)
     }
 
     /// The closest free place for somebody on whose feet a tree has grown.
