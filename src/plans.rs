@@ -50,7 +50,7 @@ fn spot(world: &World, x: i16, y: i16) -> Option<Spot> {
     let (cell, block) = world.top(x, y, TOP)?;
     let wet = matches!(
         world.today(cell, block),
-        Block::Floor(Terrain::Water | Terrain::Ford | Terrain::Ice)
+        Block::Floor(Terrain::Water | Terrain::Ice)
     );
     Some(Spot {
         height: f32::from(column.ground.saturating_add(world.datum)) * AREA,

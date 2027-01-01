@@ -79,10 +79,7 @@ pub fn pixels(world: &World) -> Vec<u8> {
             };
             let block = world.today(cell, block);
             let [shade, ..] = world.luck(x, y);
-            let wet = matches!(
-                block,
-                Block::Floor(Terrain::Water | Terrain::Ford | Terrain::Ice)
-            );
+            let wet = matches!(block, Block::Floor(Terrain::Water | Terrain::Ice));
             let color = match block {
                 // The ground shows a little between the crowns.
                 _ if tall > 0.0 => mix(

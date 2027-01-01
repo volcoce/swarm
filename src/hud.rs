@@ -3,7 +3,7 @@
 
 use crate::{
     keys::{Action, Keys},
-    mapgen::AREA,
+    mapgen::{AREA, length},
     player::Player,
     scape::Facing,
     sky::{Fall, wind_name},
@@ -49,6 +49,14 @@ pub fn panel(x: f32, y: f32, wide: f32, high: f32) {
 pub fn plate(text: &str, x: f32, y: f32, color: Color) {
     panel(x, y, letters(text), 30.0);
     label(text, x + 11.0, y + 20.0, color);
+}
+
+/// How deep and how fast the water of a cell is, and whether the player swims there.
+fn water_of(world: &World, cell: Cell) -> String {
+    let (east, south) = world.current(cell);
+    let swims = if world.afloat(cell) { ", swims" } else { "" };
+    let (depth, speed) = (world.depth(cell), length(east, south));
+    format!("{depth:.1} m deep, {speed:.1} m/s{swims}")
 }
 
 #[derive(Default)]
@@ -202,6 +210,7 @@ impl Hud {
                     .river(player.cell)
                     .map_or_else(|| "none".to_owned(), |stage| format!("stage {stage:.1}")),
             ),
+            ("Water", water_of(world, player.cell)),
             ("", String::new()),
             ("Mouse", pointed),
             ("Ground", sight.words.to_owned()),
