@@ -4,6 +4,7 @@ use crate::{
     canopy::{Canopy, Frame, part_at},
     foliage::{self, stature},
     ground::{SNOW, ground_color, mix, pick, shallow_color, water_color},
+    growth::Humus,
     mapgen::{AREA, Stream, column, hash},
     overview::Overview,
     plants::{Look, Plant},
@@ -883,6 +884,27 @@ fn size_of(plant: Plant, age: f32, light: f32) -> String {
     }
 }
 
+/// What the rock and the plants have made of the soil of a cell.
+fn soil_of(world: &World, cell: Cell, block: Block) -> String {
+    let soil = matches!(block, Block::Floor(kind) if kind.soil());
+    let Some(column) = world.column(cell.0, cell.1).filter(|_| soil) else {
+        return String::new();
+    };
+    let Humus { acidity, leaves } = column.humus;
+    let name = match acidity {
+        v if v < 5.5 => "acid",
+        v if v < 6.5 => "slightly acid",
+        v if v < 7.4 => "neutral",
+        _ => "limy",
+    };
+    let litter = match leaves {
+        v if v > 0.55 => ", thick litter",
+        v if v > 0.3 => ", thin litter",
+        _ => "",
+    };
+    format!("  ·  {name} soil, pH {acidity:.1}{litter}")
+}
+
 /// The words for the block under the mouse, on the present day.
 fn describe(world: &World, cell: Cell, block: Block, light: f32) -> String {
     let foot = world.foot(cell);
@@ -921,7 +943,7 @@ fn describe(world: &World, cell: Cell, block: Block, light: f32) -> String {
     } else {
         ", in flood water"
     };
-    format!("{name}{state}{flood}")
+    format!("{name}{state}{flood}{}", soil_of(world, cell, block))
 }
 
 /// What the season does to a tile.

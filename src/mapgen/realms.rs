@@ -6,7 +6,7 @@ use super::{
     noise::{Grid, columns, disk},
     planet::Planet,
 };
-use crate::plants::{Habitat, Layer, Plant, Soil, homes, lands};
+use crate::plants::{Habitat, Layer, Plant, homes, lands};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 /// Where the plants of the Earth come from. This is its history, as its relief is.
@@ -86,7 +86,7 @@ fn promise(planet: &Planet, (x, y): (i16, i16), lands: u8) -> f32 {
         year: planet.year(x, y),
         homes: homes(tile.region),
         lands,
-        soil: Soil::Plain,
+        acidity: 6.0,
     };
     [Layer::Tree, Layer::Bush, Layer::Herb]
         .into_iter()

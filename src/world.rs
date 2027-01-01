@@ -2,7 +2,7 @@
 
 pub use crate::region::Region;
 use crate::{
-    growth::{BESIDE, Growth, Life, PACE, Site as Soil, Spot, TRUNK},
+    growth::{BESIDE, Growth, Humus, Life, PACE, Site as Soil, Spot, TRUNK},
     mapgen::{self, Anchor, Atlas, Place, Stream, hash},
     plants::Plant,
     region::{Salt, Zone},
@@ -87,7 +87,7 @@ impl Ore {
 }
 
 /// How much a deposit holds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Grade {
     Poor,
     Fair,
@@ -118,7 +118,7 @@ pub enum Province {
 }
 
 /// What solid ground is made of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Rock {
     Earth,
     Sand,
@@ -306,6 +306,8 @@ pub struct Column {
     /// The number of its kind of place for the plants, and the year when its plant came up.
     pub site: u32,
     pub born: i16,
+    /// What the plants have made of its soil.
+    pub humus: Humus,
 }
 
 /// How a column answers to the height of a river.
@@ -329,6 +331,7 @@ const BARE: Column = Column {
     turn: None,
     site: 0,
     born: 0,
+    humus: Humus::BARE,
 };
 
 /// A piece in its place, and how many levels its own level 0 lies above that of the world.
@@ -700,9 +703,21 @@ impl World {
         }
     }
 
+    /// Notes what the plants have made of the soil of a column.
+    fn lay(&mut self, (x, y): (i16, i16), humus: Humus) {
+        if let Some((slot, place)) = locate(x, y) {
+            let chunk = self.slots.get_mut(slot);
+            let chunk = chunk.map(|slot| Arc::make_mut(&mut slot.chunk));
+            if let Some(column) = chunk.and_then(|c| c.columns.get_mut(place)) {
+                column.humus = humus;
+            }
+        }
+    }
+
     /// Puts what has grown on a column there.
     pub fn raise(&mut self, place: (i16, i16), grown: &Growth) {
         let (x, y) = place;
+        self.lay(place, grown.humus(x, y));
         let Some((plant, way)) = grown.trunk(x, y) else {
             self.sow(place, grown.get(x, y), grown.now());
             return;
@@ -782,6 +797,7 @@ impl World {
                 let trail = self.trail(Cell(x, y, level));
                 let ground = Spot::Soil { site, trail, level };
                 growth.put((x, y), ground, self.life(x, y));
+                growth.lay((x, y), column.humus);
                 let block = self.block(Cell(x, y, level));
                 if let Some(Block::Floor(Terrain::Trunk(plant, way))) = block {
                     growth.fill((x, y), plant, way);
@@ -807,6 +823,7 @@ impl World {
         self.years = grown.now().div_euclid(PACE);
         for (x, y) in grown.columns() {
             let (old, new) = (self.life(x, y), grown.get(x, y));
+            self.lay((x, y), grown.humus(x, y));
             let ground = self.column(x, y).map_or(0, |c| c.ground);
             let block = self.block(Cell(x, y, ground));
             let young = old.is_some_and(|life| {

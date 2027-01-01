@@ -87,8 +87,7 @@ struct Piece {
 #[derive(Clone, Copy, Default)]
 struct Under {
     shade: bool,
-    /// How much of the light the crowns take over the years, and what their old leaves make of the
-    /// ground. Snow covers it.
+    /// How much of the light the crowns take over the years, and the color of their old leaves.
     dim: f32,
     mould: Option<u32>,
     litter: Option<u32>,
@@ -306,18 +305,16 @@ impl Grove {
     }
 
     /// The light that a tree takes from the ground, and the old leaves that lie there.
-    fn dim(&mut self, stand: &Stand, white: bool) {
+    fn dim(&mut self, stand: &Stand) {
         let species = stand.plant.species();
         let crown = species.crown(stand.height);
         let needles = matches!(species.form, Form::Cone | Form::Pine);
         let mould = if needles { 0x7c_5c_40 } else { 0x6e_5a_3c };
-        // Snow covers them.
-        let mould = Some(mould).filter(|_| !white);
         for (x, y, far) in crate::mapgen::disk(stand.foot.0, stand.foot.1, CROWN) {
             if far < crown + 0.7 {
                 let under = self.under.entry((x, y)).or_default();
                 under.dim += taken(far, crown);
-                under.mould = under.mould.or(mould);
+                under.mould = under.mould.or(Some(mould));
             }
         }
     }
@@ -329,7 +326,7 @@ impl Grove {
         let white = world.sky.band(foot.2).snow > 6.0;
         let paint = Paint::of(stand, &look, (white, luck[1]));
         let tree = stand.cells(luck);
-        self.dim(stand, white);
+        self.dim(stand);
         let shown = |z: i16| foot.2.saturating_add(z) <= frame.ceiling;
         let leaves = |at: (i16, i16, i16)| {
             !look.bare && shown(at.0) && tree.get(&at).is_some_and(|bit| bit.leafy)
@@ -439,8 +436,14 @@ impl Canopy {
         (alpha, soil): (f32, bool),
     ) {
         let under = self.under((x, y));
-        if let Some(hex) = under.mould.filter(|_| soil) {
-            let bare = ((0.62 - light(under.dim)) / 0.38).clamp(0.0, 1.0);
+        let column = world
+            .column(x, y)
+            .filter(|c| soil && world.sky.band(c.ground).snow <= 6.0);
+        if let Some(column) = column {
+            let dark = ((0.62 - light(under.dim)) / 0.38).clamp(0.0, 1.0);
+            // The leaves lie there for some years after the tree is gone.
+            let bare = dark.max((column.humus.leaves - 0.15) * 1.3).min(1.0);
+            let hex = under.mould.unwrap_or(0x6e_5a_3c);
             let [luck, ..] = world.luck(x, y);
             // No two tiles hold as much.
             let part = bare * f32::from(luck).mul_add(0.001, 0.62) * alpha;
