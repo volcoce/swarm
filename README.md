@@ -159,13 +159,13 @@ The planet is one map. Scroll to go closer, down to a few kilometers, and drag t
 
 ### In the game
 
-Only the season, the temperature and the weather stay on the screen. The name of what the mouse points at shows when the mouse rests, and the name of a biome when the player enters it.
+Only the season, the temperature, the weather and a compass stay on the screen. The name of what the mouse points at shows when the mouse rests, and the name of a biome when the player enters it.
 
 | Input | Action |
 | --- | --- |
 | WASD, which is ZQSD on an AZERTY keyboard | Tap for one step or hold to walk, toward the sides of the screen. Combine two keys for diagonals. Walk up a ramp to climb. |
 | Shift | Hold to run |
-| Q / E, which is A / E on an AZERTY keyboard | Turn the camera by a quarter to the left / to the right. The top left corner tells where it looks when this is not north |
+| Q / E, which is A / E on an AZERTY keyboard | Turn the camera by a quarter to the left / to the right. The compass at the top right shows the north |
 | Left click | Walk to a tile along a shortest accessible path, on any level. A key takes over after the current step. |
 | R / F | Cut the view one level up / down. Walking or Space returns to the player's view. |
 | Right drag | Pan |
