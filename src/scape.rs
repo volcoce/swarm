@@ -2,6 +2,7 @@
 //! under it, so that whatever draws only knows one direction: away from the eye is up the screen.
 
 use crate::{
+    fallen::Log,
     mapgen::Stream,
     player::Player,
     region::Salt,
@@ -254,6 +255,16 @@ impl<'a> Scape<'a> {
     /// The ramps and the trunks keep the way that they have on the screen.
     pub fn today(&self, cell: Cell, block: Block) -> Block {
         self.world.today(self.facing.cell_back(cell), block)
+    }
+
+    /// The piece of a fallen trunk on a cell, as it lies on the screen.
+    pub fn log(&self, cell: Cell) -> Option<Log> {
+        let log = self.world.log(self.facing.cell_back(cell))?;
+        Some(Log {
+            foot: self.facing.way(log.foot),
+            tip: self.facing.way(log.tip),
+            ..log
+        })
     }
 
     pub fn step(&self, from: Cell, way: Direction) -> Option<Cell> {

@@ -672,6 +672,10 @@ impl View {
         }
         if let Block::Floor(kind) = block {
             let at = canvas.middle(world, cell);
+            if let Some(log) = world.log(cell).filter(|_| kind.soil()) {
+                let white = world.sky.band(cell.2).white(0.5);
+                log.draw(at, scale, white, &|hex| canvas.tone(hex, cell.2));
+            }
             let mut dress = Dress::of(world, cell, kind, shade, self.time);
             if let Some((plant, height, _)) = &mut dress.look {
                 *height *= crate::growth::stunted(plant.species(), light);
@@ -805,7 +809,12 @@ pub fn soil_of(world: &World, cell: Cell) -> String {
     let Some(column) = world.column(cell.0, cell.1).filter(|_| soil) else {
         return String::new();
     };
-    let Humus { acidity, leaves } = column.humus;
+    let Humus {
+        acidity,
+        leaves,
+        ash,
+        food,
+    } = column.humus;
     let name = match acidity {
         v if v < 5.5 => "acid",
         v if v < 6.5 => "slightly acid",
@@ -817,7 +826,9 @@ pub fn soil_of(world: &World, cell: Cell) -> String {
         v if v > 0.3 => ", thin litter",
         _ => "",
     };
-    format!("{name}, pH {acidity:.1}{litter}")
+    let ash = if ash > 0.1 { ", ash" } else { "" };
+    let food = (food - 0.1) * 100.0;
+    format!("{name}, pH {acidity:.1}{litter}{ash}, {food:+.0} % food from rot")
 }
 
 /// What slows the player down on a cell.
@@ -849,7 +860,12 @@ fn describe(world: &Scape, cell: Cell, block: Block, light: f32) -> String {
     } else {
         String::new()
     };
+    let log = world.log(cell).map(|log| {
+        let name = log.plant.name();
+        format!("Fallen trunk, {name}{}", log.state())
+    });
     let name = match block {
+        Block::Floor(kind) if log.is_some() && kind.soil() => log.unwrap_or_default(),
         Block::Floor(kind @ (Terrain::Water | Terrain::Ford)) => {
             let salt = match world.salt(cell.0, cell.1) {
                 _ if world.flooded(cell) => "Deep flood water",

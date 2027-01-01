@@ -7,7 +7,7 @@ use crate::{
     mapgen::{
         AREA, Climate, Dry, LAPSE, LEVEL, Planet, Year, chance, column, cooled, gale, length,
     },
-    tide::{Ledger, Tide},
+    tide::{Ledger, Tally, Tide},
     world::Turn,
 };
 use std::f32::consts::TAU;
@@ -139,6 +139,8 @@ pub const fn great_one(flow: f32) -> bool {
     flow >= GREAT
 }
 
+/// Hours between two looks at the wind for the memory of the plants.
+const LOOK: u32 = 4;
 /// Hours of the afternoon in which thunder is heard.
 const THUNDER: std::ops::Range<u32> = 14..20;
 
@@ -256,9 +258,9 @@ pub struct Sky {
     basins: [Basin; 2],
     /// What the floods of these rivers leave on their banks.
     tides: [Tide; 2],
-    /// The water in the ground while the plants grow: its sum over the hours of this year, and the
-    /// mean of the years so far.
-    store: (f32, f32),
+    /// What the plants will remember of this year, and the mean water in the ground of the years so
+    /// far.
+    tally: Tally,
     mean: (f32, f32),
     /// Each year of the game that is over.
     past: Vec<Ledger>,
@@ -357,7 +359,7 @@ impl Sky {
             pack: 0.0,
             basins: [Basin::default(); 2],
             tides: [Tide::default(); 2],
-            store: (0.0, 0.0),
+            tally: Tally::default(),
             mean: (0.0, 0.0),
             past: Vec::new(),
         }
@@ -659,9 +661,11 @@ impl Sky {
         for (tide, stage) in self.tides.iter_mut().zip(stages) {
             tide.pass(stage, own, days);
         }
-        if own > 5.0 {
-            self.store.0 += near.store();
-            self.store.1 += 1.0;
+        self.tally.water(own, near.store());
+        // No storm is over sooner.
+        if self.hours.rem_euclid(LOOK) == 0 {
+            let full = near.full();
+            self.tally.air(self.wind(), own, full, days * real(LOOK));
         }
         let since = self.hours.saturating_sub(self.first);
         if since > 0 && since.rem_euclid(YEAR) == 0 {
@@ -671,14 +675,14 @@ impl Sky {
 
     /// Writes down the year that has passed.
     fn close(&mut self) {
-        let (sum, hours) = std::mem::take(&mut self.store);
-        let own = sum / hours.max(1.0);
+        let own = self.tally.store();
         let (mean, years) = self.mean;
         let years = (years + 1.0).min(LONG);
         let mean = (own - mean).mul_add(1.0 / years, mean);
         self.mean = (mean, years);
         let water = if mean > 0.0 { own / mean } else { 1.0 };
-        self.past.push(Ledger::of(&mut self.tides, water));
+        let air = self.tally.close();
+        self.past.push(Ledger::of(&mut self.tides, water).with(air));
     }
 
     /// What the plants remember of a year of the game, once it is over.

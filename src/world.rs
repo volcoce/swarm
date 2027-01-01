@@ -2,6 +2,7 @@
 
 pub use crate::region::Region;
 use crate::{
+    fallen::Log,
     growth::{BESIDE, Growth, Humus, Life, PACE, Site as Soil, Spot, TRUNK},
     mapgen::{self, Anchor, Atlas, Place, Stream, hash},
     plants::Plant,
@@ -51,6 +52,8 @@ const DIAGONAL: u32 = 1_414;
 const WATER: f32 = 1.7;
 const MUD: f32 = 1.6;
 const CLIMB: f32 = 1.3;
+/// The same over a fallen trunk.
+const LOG: f32 = 1.5;
 
 pub type Direction = (i16, i16);
 
@@ -313,6 +316,8 @@ pub struct Column {
     pub born: i16,
     /// What the plants have made of its soil.
     pub humus: Humus,
+    /// The piece of a fallen trunk that lies there.
+    pub log: Option<Log>,
 }
 
 /// How a column answers to the height of a river.
@@ -344,6 +349,7 @@ const BARE: Column = Column {
     site: 0,
     born: 0,
     humus: Humus::BARE,
+    log: None,
 };
 
 /// A piece in its place, and how many levels its own level 0 lies above that of the world.
@@ -718,13 +724,24 @@ impl World {
         }
     }
 
-    /// Notes what the plants have made of the soil of a column.
-    fn lay(&mut self, (x, y): (i16, i16), humus: Humus) {
+    /// The piece of a fallen trunk that lies on a cell, unless something else has taken its place.
+    pub fn log(&self, cell: Cell) -> Option<Log> {
+        let column = self.column(cell.0, cell.1)?;
+        let log = column.log.filter(|_| column.ground == cell.2)?;
+        match self.block(cell)? {
+            Block::Floor(kind) if kind.soil() && !kind.tree() => Some(log),
+            _ => None,
+        }
+    }
+
+    /// Notes what the plants have made of the soil of a column, and the trunk that lies there.
+    fn lay(&mut self, (x, y): (i16, i16), (humus, log): (Humus, Option<Log>)) {
         if let Some((slot, place)) = locate(x, y) {
             let chunk = self.slots.get_mut(slot);
             let chunk = chunk.map(|slot| Arc::make_mut(&mut slot.chunk));
             if let Some(column) = chunk.and_then(|c| c.columns.get_mut(place)) {
                 column.humus = humus;
+                column.log = log;
             }
         }
     }
@@ -732,7 +749,7 @@ impl World {
     /// Puts what has grown on a column there.
     pub fn raise(&mut self, place: (i16, i16), grown: &Growth) {
         let (x, y) = place;
-        self.lay(place, grown.humus(x, y));
+        self.lay(place, (grown.humus(x, y), grown.log(x, y)));
         let Some((plant, way)) = grown.trunk(x, y) else {
             self.sow(place, grown.get(x, y), grown.now());
             return;
@@ -801,6 +818,9 @@ impl World {
             } else {
                 &slot.sites
             };
+            if let Some(stream) = column.stream {
+                growth.flow((x, y), stream.way);
+            }
             let level = column.ground.saturating_add(slot.lift);
             let soft = match self.block(Cell(x, y, level)) {
                 Some(Block::Floor(terrain)) => terrain.soil(),
@@ -814,6 +834,7 @@ impl World {
                 growth.put((x, y), ground, self.life(x, y));
                 growth.lay((x, y), column.humus);
                 growth.bank((x, y), column.turn);
+                growth.drop((x, y), column.log);
                 let block = self.block(Cell(x, y, level));
                 if let Some(Block::Floor(Terrain::Trunk(plant, way))) = block {
                     growth.fill((x, y), plant, way);
@@ -839,7 +860,7 @@ impl World {
         self.years = grown.now().div_euclid(PACE);
         for (x, y) in grown.columns() {
             let (old, new) = (self.life(x, y), grown.get(x, y));
-            self.lay((x, y), grown.humus(x, y));
+            self.lay((x, y), (grown.humus(x, y), grown.log(x, y)));
             let ground = self.column(x, y).map_or(0, |c| c.ground);
             let block = self.block(Cell(x, y, ground));
             let young = old.is_some_and(|life| {
@@ -1148,7 +1169,8 @@ impl World {
         } else {
             self.mud(cell).mul_add(MUD - 1.0, 1.0)
         };
-        wet.max(self.drift_toll(cell)) * climb
+        let log = if self.log(cell).is_some() { LOG } else { 1.0 };
+        wet.max(self.drift_toll(cell)).max(log) * climb
     }
 
     /// Whether rain and snow reach a cell, and not only the ground above its cave.
