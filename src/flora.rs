@@ -4,8 +4,8 @@
 use crate::plants::{
     Form::{
         Baobab, Birch, Bush, Candelabra, Cane, Column, Cone, Eucalypt, Fern, Flower, Fronds, Giant,
-        Globe, Heath, Joshua, Moss, Mushroom, Pads, Palm, Pine, Reed, Rosette, Round, Stilts, Tuft,
-        Umbrella, Weeping,
+        Globe, Grain, Heath, Joshua, Moss, Mushroom, Pads, Palm, Pine, Reed, Rosette, Round,
+        Stilts, Tuft, Umbrella, Vine, Weeping,
     },
     Home::{
         Alpine, Bank, Beach, Conifer, DryWoods, Dunes, Grass, Leafy, Marsh, Rain, Salt, Savanna,
@@ -16,7 +16,7 @@ use crate::plants::{
 };
 
 /// The order matters: a plant is known by its place in this list.
-pub static SPECIES: [Species; 220] = [
+pub static SPECIES: [Species; 340] = [
     Species::new("Oak", Round, &[Leafy, Grass, Savanna, Swamp], 0x4a_7a_34)
         .climate((-12.0, 7.0), (17.0, 27.0), (1.1, 4.0))
         .common(1.2)
@@ -131,7 +131,7 @@ pub static SPECIES: [Species; 220] = [
         .sheds(Sheds::Winter)
         .autumn(0xdc_b4_3a)
         .blooms(5, 6, 0xe8_c8_60),
-    Species::new("Wild cherry", Round, &[Leafy, Grass], 0x5c_8a_42)
+    Species::new("Cherry", Round, &[Leafy, Grass], 0x5c_8a_42)
         .climate((-10.0, 6.0), (16.0, 25.0), (1.3, 4.0))
         .common(0.4)
         .grows(20.0, 90, 0.35)
@@ -176,6 +176,7 @@ pub static SPECIES: [Species; 220] = [
     Species::new("Alder", Round, &[Swamp, Bank, Marsh], 0x4c_7a_40)
         .climate((-14.0, 5.0), (15.0, 23.0), (1.3, 6.0))
         .common(1.0)
+        .feeds()
         .grows(20.0, 90, 0.45)
         .sows(Seeds::Water)
         .native(NORTH | EURASIA)
@@ -436,7 +437,7 @@ pub static SPECIES: [Species; 220] = [
         .grows(30.0, 100, 0.2)
         .sows(Seeds::Fall)
         .native(SOUTH),
-    Species::new("Cacao", Round, &[Rain], 0x44_7a_34)
+    Species::new("Cacao tree", Round, &[Rain], 0x44_7a_34)
         .climate((19.0, 30.0), (23.0, 31.0), (1.9, 9.0))
         .common(0.4)
         .grows(7.0, 80, 0.05)
@@ -544,6 +545,7 @@ pub static SPECIES: [Species; 220] = [
     Species::new("Rosewood", Round, &[DryWoods, Savanna], 0x5c_88_40)
         .climate((14.0, 27.0), (24.0, 35.0), (0.9, 2.4))
         .common(0.5)
+        .feeds()
         .grows(22.0, 200, 0.35)
         .sows(Seeds::Wind)
         .native(SOUTH | AFRICA | INDIES)
@@ -588,6 +590,7 @@ pub static SPECIES: [Species; 220] = [
     )
     .climate((13.0, 27.0), (23.0, 36.0), (0.35, 1.4))
     .common(1.6)
+    .feeds()
     .grows(12.0, 150, 0.55)
     .sows(Seeds::Beasts)
     .native(AFRICA)
@@ -630,6 +633,7 @@ pub static SPECIES: [Species; 220] = [
     )
     .climate((3.0, 18.0), (24.0, 36.0), (0.2, 0.9))
     .common(0.8)
+    .feeds()
     .grows(8.0, 120, 0.5)
     .sows(Seeds::Beasts)
     .native(NORTH | SOUTH)
@@ -935,6 +939,7 @@ pub static SPECIES: [Species; 220] = [
     Species::new("Gorse", Bush, &[Scrub, Beach], 0x4e_72_40)
         .climate((1.0, 9.0), (13.0, 23.0), (1.1, 4.0))
         .common(0.8)
+        .feeds()
         .grows(2.0, 25, 0.5)
         .sows(Seeds::Fall)
         .native(EURASIA)
@@ -943,6 +948,7 @@ pub static SPECIES: [Species; 220] = [
     Species::new("Broom", Bush, &[Scrub, Savanna], 0x60_84_48)
         .climate((-3.0, 10.0), (16.0, 27.0), (0.7, 2.0))
         .common(0.8)
+        .feeds()
         .grows(2.0, 15, 0.5)
         .sows(Seeds::Fall)
         .native(EURASIA)
@@ -1040,6 +1046,7 @@ pub static SPECIES: [Species; 220] = [
     )
     .climate((-26.0, 2.0), (16.0, 26.0), (0.3, 1.4))
     .common(0.7)
+    .feeds()
     .grows(2.5, 40, 0.4)
     .sows(Seeds::Beasts)
     .native(NORTH)
@@ -1054,6 +1061,7 @@ pub static SPECIES: [Species; 220] = [
     )
     .climate((-26.0, 5.0), (14.0, 27.0), (0.2, 1.6))
     .common(0.6)
+    .feeds()
     .grows(3.0, 40, 0.55)
     .sows(Seeds::Beasts)
     .native(EURASIA)
@@ -1090,6 +1098,7 @@ pub static SPECIES: [Species; 220] = [
     Species::new("Camel thorn", Heath, &[Dunes, Stony], 0x90_98_5c)
         .climate((-8.0, 16.0), (26.0, 40.0), (0.0, 0.3))
         .common(1.0)
+        .feeds()
         .grows(0.6, 25, 0.55)
         .sows(Seeds::Runners)
         .native(EURASIA | AFRICA | INDIES)
@@ -1164,6 +1173,7 @@ pub static SPECIES: [Species; 220] = [
     )
     .climate((13.0, 25.0), (22.0, 35.0), (0.35, 1.2))
     .common(1.0)
+    .feeds()
     .grows(3.5, 50, 0.5)
     .sows(Seeds::Beasts)
     .native(AFRICA)
@@ -1221,7 +1231,7 @@ pub static SPECIES: [Species; 220] = [
     .blooms(4, 5, 0xf4_f4_ec)
     .fruits(6, 10, 0xdc_d4_54)
     .food(),
-    Species::new("Wild coffee", Bush, &[Rain, TropPine], 0x2f_6c_36)
+    Species::new("Coffee", Bush, &[Rain, TropPine], 0x2f_6c_36)
         .climate((13.0, 27.0), (18.0, 30.0), (1.5, 6.0))
         .common(0.7)
         .grows(3.5, 70, 0.06)
@@ -1430,6 +1440,7 @@ pub static SPECIES: [Species; 220] = [
     Species::new("Mountain avens", Flower, &[Tundra, Alpine], 0x54_78_4a)
         .climate((-36.0, -2.0), (4.0, 14.0), (0.6, 7.0))
         .common(0.8)
+        .feeds()
         .grows(0.12, 60, 0.55)
         .sows(Seeds::Wind)
         .native(NORTH | EURASIA)
@@ -1473,6 +1484,7 @@ pub static SPECIES: [Species; 220] = [
     Species::new("Red clover", Flower, &[Grass, Savanna], 0x5c_94_46)
         .climate((-16.0, 7.0), (14.0, 24.0), (1.0, 4.0))
         .common(1.0)
+        .feeds()
         .grows(0.3, 4, 0.5)
         .sows(Seeds::Fall)
         .native(EURASIA)
@@ -1534,6 +1546,7 @@ pub static SPECIES: [Species; 220] = [
     Species::new("Lupine", Flower, &[Grass, Conifer, Scrub], 0x5e_90_58)
         .climate((-10.0, 9.0), (14.0, 25.0), (0.8, 3.0))
         .common(0.6)
+        .feeds()
         .grows(0.9, 8, 0.5)
         .sows(Seeds::Fall)
         .native(NORTH | SOUTH)
@@ -1877,7 +1890,7 @@ pub static SPECIES: [Species; 220] = [
         .sows(Seeds::Runners)
         .native(ALL)
         .heads(0x8a_6a_40),
-    Species::new("Papyrus", Reed, &[Marsh, Bank, Swamp], 0x6c_a0_48)
+    Species::new("Papyrus sedge", Reed, &[Marsh, Bank, Swamp], 0x6c_a0_48)
         .climate((13.0, 30.0), (23.0, 36.0), (0.0, 6.0))
         .common(1.6)
         .grows(3.5, 15, 0.45)
@@ -1898,4 +1911,1200 @@ pub static SPECIES: [Species; 220] = [
         .sows(Seeds::Runners)
         .native(NORTH)
         .heads(0xc4_b0_88),
+    // The ancestors of crops, vegetables and fruit trees. Those that only farmers made
+    // grow where their wild parents do.
+    Species::new("Alfalfa", Flower, &[Grass, Scrub, Savanna], 0x5f_94_4a)
+        .climate((-14.0, 6.0), (18.0, 30.0), (0.4, 1.5))
+        .common(0.5)
+        .feeds()
+        .grows(0.8, 12, 0.5)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .soil(Soil::Lime)
+        .blooms(6, 8, 0x7a_5a_b8),
+    Species::new("Barley", Grain, &[Grass, Scrub, Savanna], 0x9c_ac_5c)
+        .climate((-4.0, 11.0), (21.0, 34.0), (0.35, 1.2))
+        .common(0.6)
+        .grows(0.9, 1, 0.55)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .soil(Soil::Lime)
+        .fruits(5, 7, 0xd8_c0_6c),
+    Species::new("Bitter vetch", Flower, &[Scrub, Savanna, Grass], 0x72_9a_58)
+        .climate((0.0, 11.0), (22.0, 33.0), (0.4, 1.2))
+        .common(0.35)
+        .feeds()
+        .grows(0.4, 1, 0.5)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .soil(Soil::Lime)
+        .blooms(4, 5, 0xe4_c8_dc),
+    Species::new(
+        "Blood amaranth",
+        Flower,
+        &[Savanna, DryWoods, Scrub, Bank],
+        0x8a_4a_48,
+    )
+    .climate((10.0, 22.0), (20.0, 30.0), (0.7, 2.2))
+    .common(0.5)
+    .grows(1.6, 1, 0.55)
+    .sows(Seeds::Wind)
+    .native(NORTH | SOUTH)
+    .blooms(7, 10, 0xb0_28_48),
+    Species::new(
+        "Buckwheat",
+        Flower,
+        &[Grass, Conifer, Leafy, Scrub],
+        0x6c_9c_50,
+    )
+    .climate((-8.0, 10.0), (14.0, 25.0), (0.9, 3.5))
+    .common(0.4)
+    .grows(0.8, 1, 0.5)
+    .sows(Seeds::Fall)
+    .native(EURASIA | INDIES)
+    .soil(Soil::Acid)
+    .blooms(7, 9, 0xf2_e4_e4),
+    Species::new(
+        "Cotton",
+        Bush,
+        &[Scrub, Savanna, DryWoods, Beach],
+        0x6a_90_4c,
+    )
+    .climate((11.0, 26.0), (23.0, 35.0), (0.3, 1.6))
+    .common(0.5)
+    .grows(1.6, 8, 0.5)
+    .sows(Seeds::Wind)
+    .native(NORTH | SOUTH | AFRICA | INDIES | OCEANIA)
+    .blooms(6, 8, 0xf0_e4_90)
+    .fruits(10, 2, 0xf4_f4_ee),
+    Species::new(
+        "Elephant-head amaranth",
+        Flower,
+        &[DryWoods, Savanna, Bank, Scrub],
+        0x9a_48_58,
+    )
+    .climate((12.0, 26.0), (23.0, 34.0), (0.8, 2.8))
+    .common(0.45)
+    .grows(1.0, 1, 0.5)
+    .sows(Seeds::Wind)
+    .native(INDIES)
+    .blooms(7, 10, 0xc8_34_50),
+    Species::new(
+        "Finger millet",
+        Grain,
+        &[Savanna, Grass, DryWoods],
+        0x7c_a0_4c,
+    )
+    .climate((11.0, 23.0), (18.0, 29.0), (0.6, 2.0))
+    .common(0.5)
+    .grows(1.0, 1, 0.5)
+    .sows(Seeds::Fall)
+    .native(AFRICA)
+    .fruits(9, 12, 0x9a_5c_38),
+    Species::new("Flax", Flower, &[Grass, Scrub, Leafy], 0x74_9c_68)
+        .climate((-6.0, 10.0), (15.0, 28.0), (0.7, 2.5))
+        .common(0.45)
+        .grows(0.7, 2, 0.5)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .blooms(5, 7, 0x7c_a8_e0),
+    Species::new("Fonio", Grain, &[Savanna], 0x8c_aa_58)
+        .climate((18.0, 27.0), (26.0, 35.0), (0.6, 2.2))
+        .common(0.5)
+        .grows(0.6, 1, 0.55)
+        .sows(Seeds::Fall)
+        .native(AFRICA)
+        .fruits(9, 11, 0xc8_b8_74),
+    Species::new(
+        "Foxtail millet",
+        Grain,
+        &[Grass, Savanna, Scrub, Bank],
+        0x84_a4_50,
+    )
+    .climate((-16.0, 6.0), (20.0, 29.0), (0.6, 2.0))
+    .common(0.5)
+    .grows(1.1, 1, 0.55)
+    .sows(Seeds::Fall)
+    .native(EURASIA)
+    .fruits(8, 10, 0xc8_a8_48),
+    Species::new("Hard wheat", Grain, &[Scrub, Savanna, Grass], 0x9c_ac_60)
+        .climate((2.0, 12.0), (22.0, 33.0), (0.4, 1.2))
+        .common(0.45)
+        .grows(1.1, 1, 0.55)
+        .sows(Seeds::Fall)
+        .native(EURASIA | AFRICA)
+        .soil(Soil::Lime)
+        .fruits(5, 7, 0xdc_bc_60),
+    Species::new("Hemp", Flower, &[Grass, Bank, Scrub], 0x5c_8c_44)
+        .climate((-18.0, 4.0), (18.0, 28.0), (0.5, 1.8))
+        .common(0.45)
+        .grows(2.8, 1, 0.5)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .blooms(7, 8, 0xb8_c0_70),
+    Species::new("Jute", Flower, &[DryWoods, Bank, Swamp, Marsh], 0x64_9c_48)
+        .climate((12.0, 24.0), (26.0, 34.0), (1.3, 4.0))
+        .common(0.5)
+        .grows(3.0, 1, 0.4)
+        .sows(Seeds::Fall)
+        .native(INDIES)
+        .blooms(7, 9, 0xec_d0_4c),
+    Species::new("Kaniwa", Flower, &[Alpine, Grass, Stony, Scrub], 0x9a_7c_68)
+        .climate((-2.0, 9.0), (6.0, 15.0), (0.5, 2.2))
+        .common(0.6)
+        .grows(0.4, 1, 0.6)
+        .sows(Seeds::Fall)
+        .native(SOUTH)
+        .blooms(1, 3, 0xb8_58_60),
+    Species::new(
+        "Kenaf",
+        Flower,
+        &[Savanna, Bank, Scrub, DryWoods],
+        0x68_98_4c,
+    )
+    .climate((14.0, 26.0), (24.0, 34.0), (0.6, 2.0))
+    .common(0.45)
+    .grows(3.0, 1, 0.5)
+    .sows(Seeds::Fall)
+    .native(AFRICA)
+    .blooms(8, 10, 0xee_e0_a8),
+    Species::new(
+        "Maize",
+        Grain,
+        &[DryWoods, Savanna, Scrub, Grass],
+        0x6c_9c_40,
+    )
+    .climate((9.0, 21.0), (20.0, 30.0), (0.7, 2.2))
+    .common(0.5)
+    .grows(2.4, 1, 0.6)
+    .sows(Seeds::Fall)
+    .native(NORTH | SOUTH)
+    .fruits(9, 11, 0xe4_b8_38),
+    Species::new("Oats", Grain, &[Grass, Scrub, Savanna, Leafy], 0x8c_a8_5c)
+        .climate((-4.0, 11.0), (15.0, 29.0), (0.6, 2.2))
+        .common(0.45)
+        .grows(1.1, 1, 0.5)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .fruits(6, 8, 0xd4_c4_84),
+    Species::new(
+        "Pearl millet",
+        Grain,
+        &[Savanna, Scrub, Dunes, Stony],
+        0x84_a0_50,
+    )
+    .climate((15.0, 26.0), (28.0, 38.0), (0.1, 0.8))
+    .common(0.6)
+    .grows(1.8, 1, 0.6)
+    .sows(Seeds::Fall)
+    .native(AFRICA)
+    .fruits(8, 10, 0xa8_98_78),
+    Species::new(
+        "Pendant amaranth",
+        Flower,
+        &[Scrub, Grass, Savanna, Bank],
+        0x88_60_48,
+    )
+    .climate((6.0, 17.0), (13.0, 23.0), (0.6, 2.2))
+    .common(0.5)
+    .grows(1.5, 1, 0.55)
+    .sows(Seeds::Wind)
+    .native(SOUTH)
+    .blooms(12, 4, 0xb8_30_50),
+    Species::new(
+        "Purple amaranth",
+        Flower,
+        &[Scrub, Savanna, Bank, Grass],
+        0x7a_58_60,
+    )
+    .climate((3.0, 13.0), (21.0, 32.0), (0.4, 1.5))
+    .common(0.4)
+    .grows(0.6, 1, 0.5)
+    .sows(Seeds::Wind)
+    .native(EURASIA | AFRICA)
+    .blooms(6, 9, 0x8c_50_70),
+    Species::new("Quinoa", Flower, &[Grass, Alpine, Scrub, Stony], 0x98_80_54)
+        .climate((0.0, 12.0), (9.0, 20.0), (0.4, 1.8))
+        .common(0.6)
+        .grows(1.4, 1, 0.6)
+        .sows(Seeds::Fall)
+        .native(SOUTH)
+        .blooms(1, 3, 0xd0_88_48),
+    Species::new("Ramie", Flower, &[Leafy, DryWoods, Rain, Bank], 0x5c_94_58)
+        .climate((4.0, 20.0), (24.0, 33.0), (1.5, 5.0))
+        .common(0.4)
+        .grows(1.7, 15, 0.2)
+        .sows(Seeds::Runners)
+        .native(EURASIA | INDIES)
+        .blooms(8, 9, 0xc8_d0_98),
+    Species::new(
+        "Red spinach",
+        Flower,
+        &[DryWoods, Savanna, Bank, Rain, Beach],
+        0x84_54_44,
+    )
+    .climate((15.0, 28.0), (23.0, 32.0), (0.9, 4.0))
+    .common(0.45)
+    .grows(0.9, 1, 0.45)
+    .sows(Seeds::Wind)
+    .native(SOUTH)
+    .blooms(1, 12, 0xa8_44_50),
+    Species::new("Rice", Grain, &[Marsh, Swamp, Bank], 0x84_b4_50)
+        .climate((8.0, 27.0), (24.0, 34.0), (1.1, 7.0))
+        .common(0.7)
+        .grows(1.3, 3, 0.5)
+        .sows(Seeds::Water)
+        .native(EURASIA | INDIES)
+        .fruits(9, 11, 0xd8_c0_60),
+    Species::new("Rye", Grain, &[Grass, Scrub, Savanna], 0x88_a8_78)
+        .climate((-12.0, 4.0), (17.0, 28.0), (0.5, 1.6))
+        .common(0.45)
+        .grows(1.4, 1, 0.55)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .soil(Soil::Acid)
+        .fruits(6, 8, 0xcc_b4_74),
+    Species::new(
+        "Single-grain wheat",
+        Grain,
+        &[Scrub, Savanna, Grass],
+        0x94_a8_5c,
+    )
+    .climate((-3.0, 10.0), (22.0, 33.0), (0.45, 1.3))
+    .common(0.4)
+    .grows(0.8, 1, 0.55)
+    .sows(Seeds::Fall)
+    .native(EURASIA)
+    .soil(Soil::Lime)
+    .fruits(6, 7, 0xd0_a8_54),
+    Species::new("Soft wheat", Grain, &[Grass, Savanna, Scrub], 0x98_ac_58)
+        .climate((-9.0, 7.0), (19.0, 29.0), (0.5, 1.6))
+        .common(0.5)
+        .grows(1.1, 1, 0.55)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .fruits(6, 8, 0xe0_bc_58),
+    Species::new("Sorghum", Grain, &[Savanna, Grass], 0x78_9c_48)
+        .climate((14.0, 26.0), (25.0, 36.0), (0.4, 1.5))
+        .common(0.6)
+        .grows(2.4, 2, 0.55)
+        .sows(Seeds::Fall)
+        .native(AFRICA)
+        .fruits(9, 11, 0x98_44_30),
+    Species::new("Spelt", Grain, &[Grass, Scrub, Leafy], 0x90_a8_60)
+        .climate((-11.0, 4.0), (16.0, 26.0), (0.8, 2.2))
+        .common(0.35)
+        .grows(1.3, 1, 0.5)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .fruits(7, 8, 0xc8_98_58),
+    Species::new("Teff", Grain, &[Grass, Savanna, Alpine, Scrub], 0x90_ac_5c)
+        .climate((8.0, 19.0), (14.0, 25.0), (0.7, 2.5))
+        .common(0.55)
+        .grows(0.8, 1, 0.55)
+        .sows(Seeds::Fall)
+        .native(AFRICA)
+        .fruits(10, 12, 0xb8_90_70),
+    Species::new(
+        "Two-grain wheat",
+        Grain,
+        &[Scrub, Savanna, Grass],
+        0x9a_aa_5c,
+    )
+    .climate((2.0, 12.0), (22.0, 34.0), (0.35, 1.1))
+    .common(0.45)
+    .grows(1.0, 1, 0.55)
+    .sows(Seeds::Fall)
+    .native(EURASIA)
+    .soil(Soil::Lime)
+    .fruits(5, 6, 0xd4_b0_60),
+    Species::new(
+        "White millet",
+        Grain,
+        &[Grass, Savanna, Scrub, Stony],
+        0x88_a8_54,
+    )
+    .climate((-18.0, 3.0), (21.0, 31.0), (0.3, 1.2))
+    .common(0.5)
+    .grows(0.9, 1, 0.6)
+    .sows(Seeds::Fall)
+    .native(EURASIA)
+    .fruits(8, 9, 0xe4_d8_a0),
+    Species::new("Artichoke", Flower, &[Scrub, Savanna, Grass], 0x94_a8_90)
+        .climate((5.0, 14.0), (22.0, 32.0), (0.4, 1.3))
+        .common(0.4)
+        .grows(1.3, 8, 0.55)
+        .sows(Seeds::Wind)
+        .native(EURASIA | AFRICA)
+        .blooms(5, 7, 0x8c_5c_c0),
+    Species::new(
+        "Asparagus",
+        Flower,
+        &[Grass, Bank, Beach, Scrub, Savanna],
+        0x7c_a4_58,
+    )
+    .climate((-12.0, 10.0), (17.0, 29.0), (0.6, 2.2))
+    .common(0.35)
+    .grows(1.2, 20, 0.4)
+    .sows(Seeds::Beasts)
+    .native(EURASIA)
+    .blooms(6, 7, 0xd8_dc_a0)
+    .fruits(8, 10, 0xc8_3c_30)
+    .food(),
+    Species::new(
+        "Bambara groundnut",
+        Flower,
+        &[Savanna, DryWoods],
+        0x60_94_48,
+    )
+    .climate((17.0, 26.0), (26.0, 35.0), (0.6, 2.0))
+    .common(0.45)
+    .feeds()
+    .grows(0.3, 1, 0.55)
+    .sows(Seeds::Fall)
+    .native(AFRICA)
+    .blooms(7, 9, 0xec_d8_70),
+    Species::new("Broad bean", Flower, &[Scrub, Savanna, Grass], 0x78_a0_70)
+        .climate((2.0, 12.0), (20.0, 31.0), (0.5, 1.5))
+        .common(0.35)
+        .feeds()
+        .grows(1.0, 1, 0.5)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .soil(Soil::Lime)
+        .blooms(3, 5, 0xec_e4_e8)
+        .fruits(5, 7, 0x5c_8c_40)
+        .food(),
+    Species::new("Beet", Rosette, &[Beach, Salt, Scrub], 0x58_88_44)
+        .climate((2.0, 14.0), (15.0, 30.0), (0.4, 2.5))
+        .common(0.6)
+        .grows(0.6, 3, 0.55)
+        .sows(Seeds::Water)
+        .native(EURASIA | AFRICA)
+        .food(),
+    Species::new(
+        "Bilberry",
+        Heath,
+        &[Conifer, Taiga, Alpine, Tundra],
+        0x5a_88_48,
+    )
+    .climate((-22.0, 3.0), (9.0, 19.0), (1.3, 8.0))
+    .common(0.7)
+    .grows(0.4, 30, 0.15)
+    .sows(Seeds::Beasts)
+    .native(EURASIA)
+    .soil(Soil::Acid)
+    .sheds(Sheds::Winter)
+    .autumn(0xb8_48_3c)
+    .blooms(5, 6, 0xe0_a8_a8)
+    .fruits(7, 9, 0x34_38_68)
+    .food(),
+    Species::new("Bitter melon", Vine, &[DryWoods, Rain, Savanna], 0x64_a0_48)
+        .climate((14.0, 28.0), (24.0, 34.0), (1.0, 5.0))
+        .common(0.35)
+        .grows(2.0, 2, 0.3)
+        .sows(Seeds::Beasts)
+        .native(AFRICA | INDIES)
+        .blooms(6, 9, 0xec_d0_48)
+        .fruits(8, 11, 0xe0_90_30),
+    Species::new("Cabbage", Rosette, &[Beach, Scrub, Grass], 0x7c_a4_90)
+        .climate((2.0, 11.0), (14.0, 26.0), (0.7, 3.0))
+        .common(0.4)
+        .grows(0.7, 4, 0.5)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .soil(Soil::Lime)
+        .blooms(5, 7, 0xec_dc_58)
+        .food(),
+    Species::new("Caper", Bush, &[Scrub, Stony, Beach], 0x70_94_60)
+        .climate((6.0, 18.0), (24.0, 36.0), (0.15, 1.0))
+        .common(0.6)
+        .grows(0.8, 35, 0.55)
+        .sows(Seeds::Beasts)
+        .native(EURASIA | AFRICA)
+        .soil(Soil::Lime)
+        .blooms(5, 7, 0xf0_e4_ec)
+        .food(),
+    Species::new(
+        "Cassava",
+        Bush,
+        &[Savanna, DryWoods, Rain, TropPine],
+        0x54_90_50,
+    )
+    .climate((16.0, 28.0), (23.0, 32.0), (0.8, 4.0))
+    .common(0.5)
+    .grows(2.8, 8, 0.4)
+    .sows(Seeds::Fall)
+    .native(SOUTH),
+    Species::new("Celery", Flower, &[Marsh, Bank, Salt], 0x68_a0_48)
+        .climate((-2.0, 13.0), (15.0, 28.0), (0.5, 4.0))
+        .common(0.5)
+        .grows(0.7, 2, 0.45)
+        .sows(Seeds::Water)
+        .native(EURASIA | AFRICA)
+        .blooms(6, 8, 0xe8_ec_d8)
+        .food(),
+    Species::new("Chickpea", Flower, &[Scrub, Grass, Savanna], 0x78_9c_60)
+        .climate((-3.0, 9.0), (22.0, 32.0), (0.4, 1.2))
+        .common(0.35)
+        .feeds()
+        .grows(0.4, 1, 0.55)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .soil(Soil::Lime)
+        .blooms(4, 6, 0xb0_70_b0),
+    Species::new("Chicory", Flower, &[Grass, Scrub, Savanna], 0x68_94_58)
+        .climate((-12.0, 10.0), (16.0, 29.0), (0.6, 2.0))
+        .common(0.45)
+        .grows(0.9, 6, 0.5)
+        .sows(Seeds::Wind)
+        .native(EURASIA)
+        .soil(Soil::Lime)
+        .blooms(6, 9, 0x78_98_e0)
+        .food(),
+    Species::new("Cowpea", Vine, &[Savanna, DryWoods], 0x60_98_48)
+        .climate((14.0, 26.0), (24.0, 35.0), (0.5, 1.8))
+        .common(0.5)
+        .feeds()
+        .grows(0.6, 1, 0.5)
+        .sows(Seeds::Fall)
+        .native(AFRICA)
+        .blooms(7, 9, 0xb0_88_d0)
+        .fruits(9, 11, 0xa8_84_50),
+    Species::new(
+        "Cucumber",
+        Vine,
+        &[DryWoods, Leafy, Bank, Scrub],
+        0x60_98_44,
+    )
+    .climate((6.0, 20.0), (24.0, 33.0), (1.1, 4.0))
+    .common(0.4)
+    .grows(0.4, 1, 0.4)
+    .sows(Seeds::Beasts)
+    .native(INDIES)
+    .blooms(6, 8, 0xec_d0_40)
+    .fruits(8, 10, 0x58_84_30)
+    .food(),
+    Species::new(
+        "Eggplant",
+        Bush,
+        &[DryWoods, Savanna, Scrub, Grass],
+        0x64_8c_58,
+    )
+    .climate((13.0, 26.0), (24.0, 35.0), (0.6, 2.4))
+    .common(0.45)
+    .grows(1.1, 4, 0.45)
+    .sows(Seeds::Beasts)
+    .native(AFRICA | INDIES)
+    .blooms(5, 8, 0xa0_78_c8)
+    .fruits(8, 11, 0x54_30_68),
+    Species::new(
+        "Garden cress",
+        Flower,
+        &[Stony, Scrub, Grass, Bank],
+        0x70_a4_50,
+    )
+    .climate((3.0, 17.0), (18.0, 32.0), (0.2, 1.4))
+    .common(0.35)
+    .grows(0.4, 1, 0.5)
+    .sows(Seeds::Fall)
+    .native(EURASIA | AFRICA)
+    .blooms(3, 5, 0xf0_ec_f0)
+    .food(),
+    Species::new("Garlic", Flower, &[Grass, Stony, Scrub, Alpine], 0x88_a8_80)
+        .climate((-16.0, 2.0), (18.0, 29.0), (0.3, 1.3))
+        .common(0.4)
+        .grows(0.6, 8, 0.5)
+        .sows(Seeds::Runners)
+        .native(EURASIA)
+        .blooms(6, 7, 0xd8_b8_d0)
+        .food(),
+    Species::new("Grape", Vine, &[Bank, Leafy, Scrub, Conifer], 0x6a_98_44)
+        .climate((-7.0, 11.0), (18.0, 30.0), (0.8, 3.0))
+        .common(0.6)
+        .grows(3.5, 60, 0.3)
+        .sows(Seeds::Beasts)
+        .native(NORTH | EURASIA)
+        .sheds(Sheds::Winter)
+        .autumn(0xc0_48_38)
+        .fruits(8, 10, 0x58_34_68)
+        .food(),
+    Species::new(
+        "Horned melon",
+        Vine,
+        &[Savanna, Scrub, Dunes, Stony],
+        0x74_9c_50,
+    )
+    .climate((12.0, 24.0), (24.0, 36.0), (0.15, 1.2))
+    .common(0.5)
+    .grows(0.4, 1, 0.5)
+    .sows(Seeds::Beasts)
+    .native(AFRICA)
+    .blooms(1, 3, 0xe8_cc_40)
+    .fruits(3, 7, 0xe8_90_28)
+    .food(),
+    Species::new("Leek", Flower, &[Scrub, Grass, Savanna, Beach], 0x7c_a4_84)
+        .climate((3.0, 14.0), (18.0, 31.0), (0.5, 1.7))
+        .common(0.4)
+        .grows(1.1, 8, 0.5)
+        .sows(Seeds::Runners)
+        .native(EURASIA | AFRICA)
+        .blooms(6, 7, 0xc0_90_c0)
+        .food(),
+    Species::new(
+        "Lentil",
+        Flower,
+        &[Scrub, Stony, Savanna, Grass],
+        0x78_9c_58,
+    )
+    .climate((-2.0, 11.0), (22.0, 33.0), (0.35, 1.1))
+    .common(0.35)
+    .feeds()
+    .grows(0.3, 1, 0.55)
+    .sows(Seeds::Fall)
+    .native(EURASIA)
+    .soil(Soil::Lime)
+    .blooms(4, 5, 0xd0_d0_ec),
+    Species::new("Lesser yam", Vine, &[Rain, DryWoods], 0x58_98_40)
+        .climate((16.0, 28.0), (24.0, 33.0), (1.3, 6.0))
+        .common(0.4)
+        .grows(2.5, 8, 0.2)
+        .sows(Seeds::Runners)
+        .native(INDIES),
+    Species::new(
+        "Lettuce",
+        Rosette,
+        &[Grass, Scrub, Stony, Savanna],
+        0x8c_ac_58,
+    )
+    .climate((-5.0, 11.0), (19.0, 31.0), (0.4, 1.6))
+    .common(0.35)
+    .grows(0.8, 2, 0.5)
+    .sows(Seeds::Wind)
+    .native(EURASIA | AFRICA)
+    .soil(Soil::Lime)
+    .blooms(6, 8, 0xec_dc_68)
+    .food(),
+    Species::new("Long yam", Vine, &[Leafy, Bank, Scrub], 0x5c_94_44)
+        .climate((-8.0, 8.0), (21.0, 29.0), (1.1, 4.0))
+        .common(0.4)
+        .grows(2.5, 12, 0.25)
+        .sows(Seeds::Runners)
+        .native(EURASIA)
+        .sheds(Sheds::Winter)
+        .autumn(0xd8_b8_40),
+    Species::new("Mung bean", Flower, &[DryWoods, Savanna, Scrub], 0x64_98_48)
+        .climate((12.0, 25.0), (25.0, 35.0), (0.6, 2.2))
+        .common(0.4)
+        .feeds()
+        .grows(0.7, 1, 0.5)
+        .sows(Seeds::Fall)
+        .native(INDIES | OCEANIA)
+        .blooms(7, 9, 0xdc_cc_50)
+        .fruits(9, 11, 0x4c_40_34),
+    Species::new(
+        "Muskmelon",
+        Vine,
+        &[Savanna, Scrub, DryWoods, Dunes],
+        0x74_a0_54,
+    )
+    .climate((12.0, 25.0), (26.0, 37.0), (0.2, 1.5))
+    .common(0.45)
+    .grows(0.4, 1, 0.55)
+    .sows(Seeds::Beasts)
+    .native(AFRICA | INDIES | OCEANIA)
+    .blooms(6, 8, 0xec_d0_40)
+    .fruits(8, 11, 0xd8_b0_58)
+    .food(),
+    Species::new("Onion", Flower, &[Stony, Scrub, Grass, Alpine], 0x80_a4_78)
+        .climate((-14.0, 4.0), (18.0, 30.0), (0.3, 1.2))
+        .common(0.4)
+        .grows(0.8, 8, 0.55)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .blooms(6, 7, 0xec_ec_e4)
+        .food(),
+    Species::new("Parsnip", Flower, &[Grass, Scrub, Leafy, Bank], 0x6c_9c_48)
+        .climate((-12.0, 8.0), (15.0, 26.0), (0.8, 2.6))
+        .common(0.35)
+        .grows(1.2, 2, 0.45)
+        .sows(Seeds::Wind)
+        .native(EURASIA)
+        .soil(Soil::Lime)
+        .blooms(6, 8, 0xe4_cc_48)
+        .food(),
+    Species::new("Passion fruit", Vine, &[Rain, DryWoods], 0x4c_8c_40)
+        .climate((12.0, 26.0), (21.0, 31.0), (1.2, 6.0))
+        .common(0.6)
+        .grows(4.0, 10, 0.25)
+        .sows(Seeds::Beasts)
+        .native(SOUTH)
+        .blooms(1, 12, 0xc8_b0_e0)
+        .fruits(1, 12, 0x5c_30_58)
+        .food(),
+    Species::new("Pea", Vine, &[Scrub, Grass, Savanna], 0x78_a8_68)
+        .climate((1.0, 12.0), (20.0, 31.0), (0.5, 1.5))
+        .common(0.35)
+        .feeds()
+        .grows(1.0, 1, 0.45)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .soil(Soil::Lime)
+        .blooms(3, 5, 0xb8_60_a0)
+        .fruits(5, 7, 0x78_a8_48)
+        .food(),
+    Species::new("Peanut", Flower, &[Savanna, DryWoods, Grass], 0x64_9c_48)
+        .climate((11.0, 23.0), (23.0, 32.0), (0.7, 2.4))
+        .common(0.5)
+        .feeds()
+        .grows(0.4, 1, 0.5)
+        .sows(Seeds::Fall)
+        .native(SOUTH)
+        .blooms(12, 3, 0xec_c8_40)
+        .food(),
+    Species::new(
+        "Pepper",
+        Bush,
+        &[DryWoods, Scrub, Savanna, Bank],
+        0x54_8c_40,
+    )
+    .climate((11.0, 25.0), (22.0, 32.0), (0.7, 2.8))
+    .common(0.5)
+    .grows(1.0, 5, 0.3)
+    .sows(Seeds::Beasts)
+    .native(NORTH | SOUTH)
+    .blooms(5, 9, 0xf0_f0_e8)
+    .fruits(7, 12, 0xd4_34_24)
+    .food(),
+    Species::new(
+        "Pineapple",
+        Rosette,
+        &[Savanna, DryWoods, TropPine, Scrub],
+        0x78_a0_80,
+    )
+    .climate((13.0, 26.0), (22.0, 31.0), (0.9, 3.5))
+    .common(0.5)
+    .grows(1.0, 8, 0.4)
+    .sows(Seeds::Runners)
+    .native(SOUTH)
+    .blooms(11, 1, 0xc0_50_80)
+    .food(),
+    Species::new("Potato", Flower, &[Alpine, Grass, Scrub, Bank], 0x5c_8c_48)
+        .climate((1.0, 12.0), (8.0, 20.0), (0.6, 3.0))
+        .common(0.6)
+        .grows(0.6, 4, 0.5)
+        .sows(Seeds::Runners)
+        .native(SOUTH)
+        .blooms(12, 3, 0xc0_a0_dc),
+    Species::new("Purple yam", Vine, &[Rain, DryWoods], 0x54_94_4c)
+        .climate((17.0, 29.0), (24.0, 32.0), (1.4, 7.0))
+        .common(0.45)
+        .grows(3.0, 8, 0.25)
+        .sows(Seeds::Runners)
+        .native(INDIES | OCEANIA),
+    Species::new("Radish", Flower, &[Grass, Scrub, Beach, Bank], 0x68_98_48)
+        .climate((-4.0, 12.0), (15.0, 29.0), (0.6, 2.4))
+        .common(0.35)
+        .grows(0.7, 1, 0.5)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .blooms(4, 6, 0xe8_d8_ec)
+        .food(),
+    Species::new(
+        "Red bean",
+        Flower,
+        &[Leafy, Bank, Grass, DryWoods],
+        0x60_94_44,
+    )
+    .climate((-4.0, 12.0), (22.0, 31.0), (1.2, 4.0))
+    .common(0.35)
+    .feeds()
+    .grows(0.6, 1, 0.45)
+    .sows(Seeds::Fall)
+    .native(EURASIA | INDIES)
+    .blooms(7, 9, 0xe8_d0_48)
+    .fruits(9, 10, 0x94_34_30),
+    Species::new(
+        "Rhubarb",
+        Rosette,
+        &[Alpine, Grass, Conifer, Bank, Scrub],
+        0x58_8c_44,
+    )
+    .climate((-20.0, 0.0), (9.0, 20.0), (0.6, 3.0))
+    .common(0.45)
+    .grows(1.6, 20, 0.4)
+    .sows(Seeds::Wind)
+    .native(EURASIA)
+    .blooms(6, 7, 0xe0_d8_a8),
+    Species::new("Soybean", Flower, &[Bank, Grass, Leafy], 0x68_98_48)
+        .climate((-20.0, 4.0), (20.0, 28.0), (0.9, 3.0))
+        .common(0.4)
+        .feeds()
+        .grows(0.7, 1, 0.5)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .blooms(7, 8, 0xb8_88_c8)
+        .fruits(9, 10, 0xa0_88_54),
+    Species::new(
+        "Spinach",
+        Rosette,
+        &[Scrub, Grass, Stony, Savanna],
+        0x4c_84_40,
+    )
+    .climate((-8.0, 8.0), (22.0, 33.0), (0.25, 1.1))
+    .common(0.4)
+    .grows(0.5, 1, 0.5)
+    .sows(Seeds::Fall)
+    .native(EURASIA)
+    .soil(Soil::Lime)
+    .food(),
+    Species::new(
+        "Squash",
+        Vine,
+        &[DryWoods, Savanna, Scrub, Bank, Leafy],
+        0x68_98_4c,
+    )
+    .climate((3.0, 22.0), (22.0, 32.0), (0.6, 2.4))
+    .common(0.5)
+    .grows(0.5, 1, 0.5)
+    .sows(Seeds::Beasts)
+    .native(NORTH | SOUTH)
+    .blooms(6, 9, 0xf0_b8_30)
+    .fruits(8, 11, 0xe0_88_2c)
+    .food(),
+    Species::new(
+        "String bean",
+        Vine,
+        &[DryWoods, Scrub, TropPine, Bank],
+        0x64_9c_4c,
+    )
+    .climate((8.0, 20.0), (18.0, 28.0), (0.8, 2.8))
+    .common(0.45)
+    .feeds()
+    .grows(2.0, 1, 0.35)
+    .sows(Seeds::Fall)
+    .native(NORTH | SOUTH)
+    .blooms(7, 9, 0xc8_a8_e0)
+    .fruits(9, 11, 0x8c_ac_54),
+    Species::new(
+        "Sweet potato",
+        Vine,
+        &[DryWoods, Bank, Beach, Savanna, Scrub],
+        0x60_94_50,
+    )
+    .climate((14.0, 27.0), (22.0, 32.0), (0.8, 3.5))
+    .common(0.5)
+    .grows(0.4, 6, 0.45)
+    .sows(Seeds::Runners)
+    .native(SOUTH)
+    .blooms(9, 1, 0xd8_b0_e0)
+    .food(),
+    Species::new(
+        "Tomatillo",
+        Flower,
+        &[Scrub, DryWoods, Grass, Savanna],
+        0x70_9c_50,
+    )
+    .climate((8.0, 19.0), (18.0, 28.0), (0.6, 2.0))
+    .common(0.45)
+    .grows(0.9, 1, 0.5)
+    .sows(Seeds::Beasts)
+    .native(NORTH | SOUTH)
+    .blooms(6, 9, 0xec_d8_58)
+    .fruits(8, 11, 0x98_b8_50)
+    .food(),
+    Species::new(
+        "Tomato",
+        Vine,
+        &[Scrub, Stony, Bank, Dunes, Savanna],
+        0x64_94_48,
+    )
+    .climate((10.0, 21.0), (16.0, 27.0), (0.15, 1.5))
+    .common(0.6)
+    .grows(0.9, 3, 0.5)
+    .sows(Seeds::Beasts)
+    .native(SOUTH)
+    .blooms(1, 12, 0xec_d0_38)
+    .fruits(2, 7, 0xd8_38_28)
+    .food(),
+    Species::new("Turnip", Flower, &[Grass, Scrub, Leafy, Bank], 0x6c_9c_54)
+        .climate((-9.0, 8.0), (15.0, 26.0), (0.8, 2.6))
+        .common(0.35)
+        .grows(0.7, 2, 0.5)
+        .sows(Seeds::Fall)
+        .native(EURASIA)
+        .blooms(4, 6, 0xec_d4_40)
+        .food(),
+    Species::new("Urad bean", Flower, &[DryWoods, Savanna], 0x5c_90_44)
+        .climate((13.0, 24.0), (26.0, 36.0), (0.8, 2.6))
+        .common(0.4)
+        .feeds()
+        .grows(0.6, 1, 0.45)
+        .sows(Seeds::Fall)
+        .native(INDIES)
+        .blooms(8, 9, 0xec_d0_48)
+        .fruits(9, 11, 0x3c_34_30),
+    Species::new(
+        "Watermelon",
+        Vine,
+        &[Savanna, Dunes, Scrub, Stony],
+        0x80_a0_74,
+    )
+    .climate((12.0, 24.0), (26.0, 38.0), (0.1, 1.0))
+    .common(0.6)
+    .grows(0.4, 1, 0.6)
+    .sows(Seeds::Beasts)
+    .native(AFRICA)
+    .blooms(7, 9, 0xe8_d4_58)
+    .fruits(9, 12, 0x4c_7c_3c)
+    .food(),
+    Species::new("White yam", Vine, &[DryWoods, Rain, Savanna], 0x58_94_44)
+        .climate((19.0, 27.0), (26.0, 33.0), (1.0, 3.5))
+        .common(0.5)
+        .grows(3.0, 6, 0.3)
+        .sows(Seeds::Runners)
+        .native(AFRICA),
+    Species::new(
+        "Wild carrot",
+        Flower,
+        &[Grass, Scrub, Savanna, Beach],
+        0x6c_9c_50,
+    )
+    .climate((-8.0, 11.0), (15.0, 29.0), (0.6, 2.2))
+    .common(0.5)
+    .grows(0.8, 2, 0.5)
+    .sows(Seeds::Wind)
+    .native(EURASIA | AFRICA)
+    .soil(Soil::Lime)
+    .blooms(6, 8, 0xf0_f0_e8)
+    .food(),
+    Species::new("Winter melon", Vine, &[Rain, DryWoods], 0x68_a0_58)
+        .climate((14.0, 27.0), (24.0, 32.0), (1.3, 6.0))
+        .common(0.35)
+        .grows(0.6, 1, 0.4)
+        .sows(Seeds::Beasts)
+        .native(INDIES | OCEANIA)
+        .blooms(6, 9, 0xec_d0_40)
+        .fruits(9, 12, 0xa4_bc_98)
+        .food(),
+    Species::new(
+        "Strawberry",
+        Flower,
+        &[Leafy, Conifer, Grass, Bank],
+        0x58_94_44,
+    )
+    .climate((-18.0, 7.0), (13.0, 23.0), (1.1, 5.0))
+    .common(0.6)
+    .grows(0.2, 8, 0.25)
+    .sows(Seeds::Runners)
+    .native(NORTH | EURASIA | SOUTH)
+    .blooms(4, 6, 0xf6_f4_ec)
+    .fruits(6, 7, 0xd4_30_2c)
+    .food(),
+    Species::new("Abaca", Fronds, &[Rain], 0x68_a8_50)
+        .climate((19.0, 28.0), (24.0, 31.0), (1.9, 9.0))
+        .common(0.45)
+        .grows(5.0, 12, 0.25)
+        .sows(Seeds::Runners)
+        .native(INDIES)
+        .fruits(1, 12, 0x88_a0_48),
+    Species::new("Almond", Round, &[Scrub, Savanna, Stony, Grass], 0x80_9c_60)
+        .climate((-3.0, 10.0), (22.0, 33.0), (0.3, 1.1))
+        .common(0.5)
+        .grows(7.0, 80, 0.5)
+        .sows(Seeds::Beasts)
+        .native(EURASIA)
+        .soil(Soil::Lime)
+        .sheds(Sheds::Winter)
+        .autumn(0xd0_a8_48)
+        .blooms(2, 3, 0xf4_d4_e0)
+        .fruits(8, 9, 0xa0_90_60),
+    Species::new("Apple", Round, &[Leafy, Conifer, Grass, Bank], 0x68_94_48)
+        .climate((-16.0, 3.0), (17.0, 26.0), (0.9, 2.6))
+        .common(0.4)
+        .grows(11.0, 90, 0.4)
+        .sows(Seeds::Beasts)
+        .native(EURASIA)
+        .sheds(Sheds::Winter)
+        .autumn(0xcc_a8_40)
+        .blooms(4, 5, 0xf6_e0_e6)
+        .fruits(8, 10, 0xc8_38_30),
+    Species::new("Apricot", Round, &[Scrub, Grass, Leafy, Stony], 0x74_98_50)
+        .climate((-16.0, 3.0), (18.0, 29.0), (0.5, 1.6))
+        .common(0.4)
+        .grows(9.0, 80, 0.5)
+        .sows(Seeds::Beasts)
+        .native(EURASIA)
+        .sheds(Sheds::Winter)
+        .autumn(0xd8_90_38)
+        .blooms(3, 4, 0xf4_dc_e0)
+        .fruits(6, 8, 0xe8_98_38),
+    Species::new("Avocado", Round, &[DryWoods, Rain, TropPine], 0x3c_74_38)
+        .climate((11.0, 25.0), (18.0, 29.0), (1.1, 5.0))
+        .common(0.5)
+        .grows(18.0, 100, 0.3)
+        .sows(Seeds::Beasts)
+        .native(NORTH | SOUTH)
+        .fruits(6, 10, 0x38_58_30),
+    Species::new("Bayberry", Round, &[Leafy, DryWoods, Conifer], 0x44_78_3c)
+        .climate((3.0, 15.0), (23.0, 30.0), (1.7, 6.0))
+        .common(0.5)
+        .feeds()
+        .grows(11.0, 100, 0.25)
+        .sows(Seeds::Beasts)
+        .native(EURASIA)
+        .soil(Soil::Acid)
+        .fruits(5, 7, 0xb0_28_40),
+    Species::new("Bitter orange", Round, &[DryWoods, Leafy, Rain], 0x3c_74_38)
+        .climate((8.0, 20.0), (22.0, 31.0), (1.3, 5.0))
+        .common(0.4)
+        .grows(8.0, 90, 0.3)
+        .sows(Seeds::Beasts)
+        .native(INDIES)
+        .blooms(3, 5, 0xf6_f2_ea)
+        .fruits(11, 2, 0xe8_80_28),
+    Species::new("Candlenut", Round, &[Rain, DryWoods], 0x8c_ac_80)
+        .climate((18.0, 29.0), (23.0, 32.0), (1.4, 7.0))
+        .common(0.5)
+        .grows(20.0, 80, 0.4)
+        .sows(Seeds::Fall)
+        .native(INDIES | OCEANIA)
+        .blooms(4, 6, 0xee_ea_dc)
+        .fruits(8, 11, 0x7c_70_48),
+    Species::new("Carambola", Round, &[Rain, DryWoods], 0x5c_94_48)
+        .climate((17.0, 28.0), (23.0, 32.0), (1.5, 7.0))
+        .common(0.4)
+        .grows(8.0, 50, 0.25)
+        .sows(Seeds::Beasts)
+        .native(INDIES)
+        .blooms(4, 6, 0xc8_80_a8)
+        .fruits(6, 12, 0xe4_c4_38),
+    Species::new("Cashew", Round, &[Savanna, Beach, DryWoods], 0x64_94_48)
+        .climate((17.0, 28.0), (24.0, 33.0), (0.9, 3.5))
+        .common(0.6)
+        .grows(10.0, 50, 0.5)
+        .sows(Seeds::Beasts)
+        .native(SOUTH)
+        .soil(Soil::Acid)
+        .fruits(11, 2, 0xe0_58_30),
+    Species::new("Citron", Round, &[DryWoods, Leafy], 0x5c_90_44)
+        .climate((9.0, 22.0), (23.0, 33.0), (1.0, 4.0))
+        .common(0.35)
+        .grows(4.0, 40, 0.35)
+        .sows(Seeds::Beasts)
+        .native(INDIES)
+        .blooms(3, 5, 0xec_dc_ec)
+        .fruits(10, 1, 0xec_d0_40),
+    Species::new(
+        "Custard-apple",
+        Round,
+        &[DryWoods, Savanna, Bank],
+        0x60_94_48,
+    )
+    .climate((14.0, 26.0), (22.0, 33.0), (0.9, 3.0))
+    .common(0.45)
+    .grows(7.0, 40, 0.4)
+    .sows(Seeds::Beasts)
+    .native(NORTH | SOUTH)
+    .sheds(Sheds::Drought)
+    .fruits(9, 12, 0xa8_b8_68),
+    Species::new(
+        "Desert lime",
+        Round,
+        &[Scrub, Savanna, Stony, DryWoods],
+        0x84_98_78,
+    )
+    .climate((7.0, 18.0), (24.0, 35.0), (0.25, 1.1))
+    .common(0.5)
+    .grows(4.0, 80, 0.5)
+    .sows(Seeds::Beasts)
+    .native(OCEANIA)
+    .blooms(7, 9, 0xf0_f0_e0)
+    .fruits(11, 1, 0xc0_cc_58),
+    Species::new("Durian", Giant, &[Rain], 0x4c_74_38)
+        .climate((21.0, 28.0), (24.0, 31.0), (2.0, 9.0))
+        .common(0.5)
+        .grows(40.0, 150, 0.25)
+        .sows(Seeds::Beasts)
+        .native(INDIES)
+        .blooms(3, 4, 0xec_e0_b8)
+        .fruits(6, 9, 0x98_98_48),
+    Species::new("Finger lime", Round, &[Rain, Leafy, DryWoods], 0x44_7c_40)
+        .climate((8.0, 20.0), (20.0, 29.0), (1.3, 5.0))
+        .common(0.45)
+        .grows(5.0, 80, 0.1)
+        .sows(Seeds::Beasts)
+        .native(OCEANIA)
+        .blooms(6, 9, 0xf2_e4_e8)
+        .fruits(2, 6, 0x88_58_48),
+    Species::new("Kumquat", Round, &[Leafy, DryWoods, Rain], 0x48_80_3c)
+        .climate((6.0, 17.0), (23.0, 31.0), (1.5, 5.0))
+        .common(0.35)
+        .grows(4.0, 60, 0.3)
+        .sows(Seeds::Beasts)
+        .native(EURASIA)
+        .blooms(6, 8, 0xf6_f2_ea)
+        .fruits(11, 2, 0xec_98_28),
+    Species::new("Lime", Round, &[Rain, DryWoods, Bank], 0x50_88_40)
+        .climate((17.0, 28.0), (23.0, 33.0), (1.2, 5.0))
+        .common(0.35)
+        .grows(5.0, 40, 0.35)
+        .sows(Seeds::Beasts)
+        .native(INDIES)
+        .blooms(3, 5, 0xf6_f4_ec)
+        .fruits(7, 11, 0x98_b8_40),
+    Species::new("Lychee", Round, &[Rain, DryWoods], 0x38_6c_34)
+        .climate((10.0, 21.0), (24.0, 31.0), (1.5, 6.0))
+        .common(0.4)
+        .grows(20.0, 300, 0.2)
+        .sows(Seeds::Beasts)
+        .native(INDIES | EURASIA)
+        .blooms(2, 4, 0xd8_d8_90)
+        .fruits(5, 7, 0xc8_38_40),
+    Species::new("Macadamia", Round, &[Rain, Leafy], 0x40_74_3c)
+        .climate((10.0, 20.0), (21.0, 29.0), (1.3, 5.0))
+        .common(0.5)
+        .grows(15.0, 100, 0.15)
+        .sows(Seeds::Fall)
+        .native(OCEANIA)
+        .blooms(8, 10, 0xee_dc_dc)
+        .fruits(3, 7, 0x8c_68_40),
+    Species::new("Mango tree", Round, &[DryWoods, Rain, Savanna], 0x3c_6c_34)
+        .climate((13.0, 27.0), (24.0, 35.0), (1.0, 5.0))
+        .common(0.5)
+        .grows(32.0, 250, 0.3)
+        .sows(Seeds::Beasts)
+        .native(INDIES)
+        .blooms(1, 3, 0xe0_c8_90)
+        .fruits(5, 7, 0xe4_98_38),
+    Species::new("Orange", Round, &[Leafy, DryWoods, Rain], 0x3c_74_34)
+        .climate((7.0, 18.0), (23.0, 31.0), (1.3, 5.0))
+        .common(0.35)
+        .grows(8.0, 90, 0.35)
+        .sows(Seeds::Beasts)
+        .native(EURASIA | INDIES)
+        .blooms(3, 5, 0xf6_f4_ec)
+        .fruits(11, 3, 0xee_90_20),
+    Species::new("Papaya", Palm, &[DryWoods, Rain, Bank], 0x64_98_48)
+        .climate((15.0, 27.0), (22.0, 32.0), (0.9, 4.0))
+        .common(0.45)
+        .grows(7.0, 15, 0.5)
+        .sows(Seeds::Beasts)
+        .native(NORTH | SOUTH)
+        .fruits(1, 12, 0xe0_a0_38),
+    Species::new("Paradise nut", Giant, &[Rain], 0x4c_7c_38)
+        .climate((20.0, 28.0), (24.0, 31.0), (1.8, 8.0))
+        .common(0.45)
+        .grows(32.0, 300, 0.25)
+        .sows(Seeds::Beasts)
+        .native(SOUTH)
+        .sheds(Sheds::Drought)
+        .blooms(9, 11, 0xb0_78_c0)
+        .fruits(5, 8, 0x84_60_40),
+    Species::new("Peach", Round, &[Leafy, Scrub, Conifer, Grass], 0x70_98_4c)
+        .climate((-10.0, 7.0), (19.0, 29.0), (0.8, 3.0))
+        .common(0.35)
+        .grows(6.0, 25, 0.5)
+        .sows(Seeds::Beasts)
+        .native(EURASIA)
+        .sheds(Sheds::Winter)
+        .autumn(0xd8_a0_40)
+        .blooms(3, 4, 0xf0_a8_c0)
+        .fruits(7, 9, 0xec_98_60),
+    Species::new("Pear", Column, &[Leafy, Grass, Scrub], 0x64_8c_44)
+        .climate((-8.0, 7.0), (16.0, 27.0), (0.8, 2.6))
+        .common(0.35)
+        .grows(15.0, 150, 0.45)
+        .sows(Seeds::Beasts)
+        .native(EURASIA)
+        .soil(Soil::Lime)
+        .sheds(Sheds::Winter)
+        .autumn(0xc8_60_38)
+        .blooms(4, 4, 0xf8_f6_f0)
+        .fruits(8, 10, 0xb0_b0_50),
+    Species::new("Pecan", Round, &[Bank, Leafy, Swamp], 0x68_94_44)
+        .climate((-2.0, 12.0), (24.0, 31.0), (1.0, 3.0))
+        .common(0.6)
+        .grows(38.0, 250, 0.4)
+        .sows(Seeds::Fall)
+        .native(NORTH)
+        .sheds(Sheds::Winter)
+        .autumn(0xdc_b0_38)
+        .fruits(9, 11, 0x8c_60_3c),
+    Species::new("Persimmon", Round, &[Leafy, Savanna, Grass], 0x58_88_3c)
+        .climate((-4.0, 11.0), (22.0, 30.0), (1.1, 4.0))
+        .common(0.4)
+        .grows(16.0, 90, 0.3)
+        .sows(Seeds::Beasts)
+        .native(NORTH | EURASIA)
+        .sheds(Sheds::Winter)
+        .autumn(0xd8_68_30)
+        .fruits(9, 12, 0xe8_80_28),
+    Species::new("Plum", Round, &[Leafy, Scrub, Grass, Bank], 0x64_90_48)
+        .climate((-10.0, 6.0), (16.0, 27.0), (0.9, 2.8))
+        .common(0.35)
+        .grows(8.0, 50, 0.4)
+        .sows(Seeds::Beasts)
+        .native(NORTH | EURASIA)
+        .sheds(Sheds::Winter)
+        .autumn(0xc8_80_40)
+        .blooms(3, 4, 0xf8_f4_f0)
+        .fruits(7, 9, 0x60_38_70),
+    Species::new(
+        "Pomegranate",
+        Round,
+        &[Scrub, Savanna, Stony, Bank],
+        0x68_94_48,
+    )
+    .climate((1.0, 14.0), (24.0, 35.0), (0.25, 1.1))
+    .common(0.5)
+    .grows(6.0, 120, 0.5)
+    .sows(Seeds::Beasts)
+    .native(EURASIA | INDIES)
+    .soil(Soil::Lime)
+    .sheds(Sheds::Winter)
+    .autumn(0xdc_c0_40)
+    .blooms(5, 7, 0xe4_48_28)
+    .fruits(9, 11, 0xc0_38_34),
+    Species::new("Pomelo", Round, &[Rain, DryWoods], 0x48_80_3c)
+        .climate((14.0, 27.0), (24.0, 32.0), (1.5, 6.0))
+        .common(0.35)
+        .grows(12.0, 90, 0.3)
+        .sows(Seeds::Beasts)
+        .native(INDIES)
+        .blooms(2, 4, 0xf6_f4_ec)
+        .fruits(9, 12, 0xd4_cc_60),
+    Species::new("Rambutan", Round, &[Rain], 0x44_7c_38)
+        .climate((21.0, 28.0), (24.0, 31.0), (1.9, 9.0))
+        .common(0.5)
+        .grows(18.0, 80, 0.15)
+        .sows(Seeds::Beasts)
+        .native(INDIES)
+        .fruits(6, 9, 0xd4_30_30),
+    Species::new("Round lime", Round, &[Rain, Leafy, DryWoods], 0x48_7c_44)
+        .climate((10.0, 21.0), (21.0, 29.0), (1.3, 5.0))
+        .common(0.4)
+        .grows(13.0, 100, 0.15)
+        .sows(Seeds::Beasts)
+        .native(OCEANIA)
+        .blooms(9, 11, 0xf6_f2_ec)
+        .fruits(2, 5, 0x68_90_3c),
+    Species::new("Sand pear", Round, &[Leafy, Bank, Grass], 0x60_90_44)
+        .climate((-8.0, 8.0), (21.0, 29.0), (1.2, 4.0))
+        .common(0.35)
+        .grows(12.0, 150, 0.45)
+        .sows(Seeds::Beasts)
+        .native(EURASIA)
+        .sheds(Sheds::Winter)
+        .autumn(0xc8_50_30)
+        .blooms(4, 4, 0xf8_f6_f2)
+        .fruits(8, 9, 0xb8_88_48),
+    Species::new("Tea", Round, &[Leafy, Rain, DryWoods, Conifer], 0x3c_70_38)
+        .climate((5.0, 19.0), (20.0, 29.0), (1.7, 6.0))
+        .common(0.45)
+        .grows(6.0, 120, 0.1)
+        .sows(Seeds::Fall)
+        .native(INDIES | EURASIA)
+        .soil(Soil::Acid)
+        .blooms(10, 12, 0xf4_f0_e4),
 ];
