@@ -346,6 +346,7 @@ impl Picker {
             (KeyCode::P, Wish::Back),
         ]
         .into_iter()
+        .filter(|(key, _)| *key != KeyCode::P || self.home.is_some())
         .find_map(|(key, wish)| is_key_pressed(key).then_some(wish));
         if is_mouse_button_pressed(MouseButton::Left) {
             if let Some(button) = self.button(mouse) {
@@ -553,6 +554,8 @@ impl Picker {
             keys.push((Wish::Back, "Esc  Back to the game"));
         } else if !self.camera.whole(planet) {
             keys.push((Wish::Back, "Esc  Whole planet"));
+        } else {
+            keys.push((Wish::Back, "Esc  Menu"));
         }
         if debug {
             keys.push((Wish::Debug, "I  Close debug"));

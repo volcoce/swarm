@@ -149,7 +149,7 @@ The planet is one map. Scroll to go closer, down to a few kilometers, and drag t
 | Enter, or **Start here** | Start at the pin |
 | R | Show a random place where one can live |
 | N / E | Create another planet / open the real Earth |
-| Esc | Whole planet, cancel, or back to the game |
+| Esc | Cancel, whole planet, back to the game, or the menu |
 
 ### In the game
 
@@ -164,7 +164,7 @@ Only the season, the temperature and the weather stay on the screen. The name of
 | Scroll or + / − | Zoom |
 | 0 / Space | Restore initial zoom / follow the player |
 | H | Pause and display the controls |
-| Esc | Finish the current step and clear the route |
+| Esc | Close what is open, or open the menu: resume, controls, choose another place, quit. The time stands still, and games are not saved yet |
 | Tab | Show or hide the map of the ground around the player. `V` goes from the ground to the biomes and to the heights |
 | P | Show the planet, to start somewhere else. This starts over there. Esc returns to the game. |
 | T | Make the time pass faster, then at its normal pace again |
