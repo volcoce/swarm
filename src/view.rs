@@ -182,6 +182,16 @@ fn lit(color: u32, block: Block) -> u32 {
     }
 }
 
+/// Whether the side of a ramp that rises to the east or to the west shows above the next block to the
+/// south. A ramp that rises away from it, or toward its other end, leaves a part of it in sight.
+pub const fn flank_shows(side: i16, south: Option<Block>) -> bool {
+    match south {
+        Some(Block::Solid(_) | Block::Ramp((0, -1))) => false,
+        Some(Block::Ramp((way, _))) => way != side,
+        _ => true,
+    }
+}
+
 /// Height at which the south face of a column meets the next one.
 fn foot(world: &Scape, cell: Cell, level: i16) -> i16 {
     let own = world.block(cell).map_or(0, |block| roof(cell, block));
@@ -351,8 +361,7 @@ impl Canvas {
             }
         }
         if let Block::Ramp((side, 0)) = block {
-            let south = world.block(cell.offset((0, 1), 0));
-            if !matches!(south, Some(Block::Solid(_) | Block::Ramp(_))) {
+            if flank_shows(side, world.block(cell.offset((0, 1), 0))) {
                 let base = f32::from(cell.2);
                 let edge = f32::from(side).mul_add(0.5, x);
                 draw_triangle(

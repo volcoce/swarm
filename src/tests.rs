@@ -17,7 +17,7 @@ use crate::{
     sky::{Fall, Site, Sky},
     tide::{Ledger, Tide},
     timber::{self, DEPTH, SPREAD, Wood},
-    view::{cell_at, veil},
+    view::{cell_at, flank_shows, veil},
     world::{
         BOTTOM, Block, Cell, Column, Grade, HIGH, LOW, Ore, PLOT, Province, Region, Rock, SIDES,
         TOP, Terrain, Turn, World,
@@ -3484,4 +3484,26 @@ fn time_leaves_the_same_traces_at_any_speed() {
     let slow = run(25.0, 4_800);
     assert!(slow.1.is_some());
     assert_eq!(slow, run(1_200.0, 100));
+}
+
+/// No hole stays open beside a ramp, whatever ramp comes next to it.
+#[test]
+fn the_side_of_a_ramp_is_closed() {
+    // Heights of the west and east ends of the edge that two blocks share, above their level.
+    let ends = |ramp| match ramp {
+        (0, -1) => (1, 1),
+        (1, _) => (0, 1),
+        (-1, _) => (1, 0),
+        _ => (0, 0),
+    };
+    for side in [-1, 1] {
+        let own = ends((side, 0));
+        for next in [(0, -1), (0, 1), (1, 0), (-1, 0)] {
+            let (west, east) = ends(next);
+            let hole = own.0 > west || own.1 > east;
+            assert_eq!(flank_shows(side, Some(Block::Ramp(next))), hole);
+        }
+        assert!(flank_shows(side, None));
+        assert!(!flank_shows(side, Some(Block::Solid(Rock::Earth))));
+    }
 }
