@@ -165,7 +165,7 @@ Only the season, the temperature and the weather stay on the screen. The name of
 | 0 / Space | Restore initial zoom / follow the player |
 | H | Pause and display the controls |
 | Esc | Finish the current step and clear the route |
-| Tab | Show or hide the map of the ground around the player |
+| Tab | Show or hide the map of the ground around the player. `V` goes from the ground to the biomes and to the heights |
 | P | Show the planet, to start somewhere else. This starts over there. Esc returns to the game. |
 | T | Make the time pass faster, then at its normal pace again |
 | I, or F3 | Show or hide the debug panel |

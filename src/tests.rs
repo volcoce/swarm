@@ -8,6 +8,7 @@ use crate::{
         AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Summer, TILE, Tile,
         WIDE, Year, column, columns, length,
     },
+    plans::{Key, Plan},
     plants::{Habitat, Home, Layer, Look, Plant, Soil, homes, lands},
     player::Player,
     region::{Salt, Zone},
@@ -2612,6 +2613,25 @@ fn the_start_is_close_to_the_pin() {
             // Water under the pin sends the player elsewhere in the same district.
             let most = around.mul_add(1.5, 12_000.0);
             assert!(meters < most, "{}: {meters}", planet.seed);
+        }
+    }
+}
+
+/// The maps of the biomes and of the heights cover the ground and say how to read them.
+#[test]
+fn the_maps_around_the_player_have_a_key() {
+    let planet = Arc::new(Planet::new(263));
+    let world = plot(&planet, planet.suggest());
+    for plan in [Plan::Biomes, Plan::Heights] {
+        let (bytes, key) = plan.paint(&world);
+        assert_eq!(bytes.len(), World::columns().count().saturating_mul(4));
+        match key {
+            Key::Biomes(kinds) => {
+                let all: u32 = kinds.iter().map(|(_, _, share)| share).sum();
+                assert!((95..=110).contains(&all), "{all}");
+            }
+            Key::Heights(low, high, step) => assert!(low < high && step < 500.0),
+            Key::None => assert!(plan == Plan::Ground),
         }
     }
 }

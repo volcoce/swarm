@@ -203,8 +203,8 @@ impl Sheets {
         !self.jobs.is_empty()
     }
 
-    /// Takes the drawings that are ready, and starts those that are missing.
-    pub fn tick(&mut self, planet: &Arc<Planet>, camera: &Camera, dt: f32) {
+    /// Takes the drawings that are ready, and starts those that are missing if asked for more.
+    pub fn tick(&mut self, planet: &Arc<Planet>, camera: &Camera, more: bool, dt: f32) {
         for sheet in &mut self.drawn {
             sheet.age += dt;
         }
@@ -220,7 +220,7 @@ impl Sheets {
         for (kind, drawn) in done {
             self.keep(kind, drawn);
         }
-        let Some(kind) = self.missing(planet, camera) else {
+        let Some(kind) = self.missing(planet, camera).filter(|_| more) else {
             return;
         };
         let wide = |kind: &Kind| matches!(kind, Kind::Wide(..));
