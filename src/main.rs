@@ -3,6 +3,8 @@ mod camera;
 mod canopy;
 mod chart;
 mod controls;
+mod fallen;
+mod fire;
 mod flora;
 mod flow;
 mod foliage;

@@ -172,6 +172,7 @@ fn raise_column(
             site: flora.site.get(x, y).unwrap_or(0),
             born: BEFORE,
             humus: growth.humus(x, y),
+            log: growth.log(x, y),
         },
     );
     let (soil, ground) = soil(region);

@@ -62,6 +62,11 @@ impl Basin {
         self.soil
     }
 
+    /// How full of water the ground is, from 0 to 1.
+    pub fn full(&self) -> f32 {
+        (self.soil / DEPTH).min(1.0)
+    }
+
     /// How the river stands. 0 is its usual height, and each step up or down is twice or half as
     /// much water.
     pub fn stage(&self) -> f32 {
