@@ -252,12 +252,17 @@ impl<'a> Flora<'a> {
                 u32::try_from(sites.len()).unwrap_or(1).saturating_sub(1)
             });
             self.site.set(x, y, number);
-            spots.push(((x, y), number));
+            spots.push(((x, y), number, level));
         }
         self.sites = Arc::new(sites);
         growth.list(&self.sites);
-        for (place, site) in spots {
-            growth.put(place, Spot::Soil { site, trail: false }, None);
+        for (place, site, level) in spots {
+            let spot = Spot::Soil {
+                site,
+                trail: false,
+                level,
+            };
+            growth.put(place, spot, None);
         }
         growth.scatter();
         for _ in 0..PAST.0 {

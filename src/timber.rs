@@ -1,6 +1,6 @@
 //! The cells that a tree fills: roots, trunk, boughs, branches and twigs, over several columns and
 //! levels. They follow from its kind, its height and its luck, and are never stored: a tree is one
-//! plant that stands on one column.
+//! plant that stands on one column, or on four once its trunk is thick enough.
 
 use crate::{
     mapgen::{column, disk, hash, length},
@@ -299,4 +299,33 @@ pub fn tree(species: &Species, height: f32, luck: [u8; 4]) -> Tree {
         _ => reach.max(1.0) * 0.9,
     });
     maker.tree
+}
+
+/// The cells of the same tree once its trunk fills two columns by two. Its foot stays where it is,
+/// and the rest of the trunk lies to the east and to the south.
+pub fn widened(tree: &Tree) -> Tree {
+    // What stands on the trunk's own row or column is there twice, and the far side moves away.
+    let twice = |v: i16| {
+        let own = v.saturating_add(i16::from(v > 0));
+        std::iter::once(own).chain((v == 0).then_some(1))
+    };
+    // A branch starts at the side of the trunk where it grows.
+    let start = |from: i16, own: i16, side: i16| match (from, own) {
+        (0, 0) => side,
+        (0, _) => i16::from(own > 0),
+        _ => from.saturating_add(i16::from(from > 0)),
+    };
+    let mut wide = Tree::new();
+    for ((z, y, x), bit) in tree {
+        for (v, u) in twice(*y).flat_map(|v| twice(*x).map(move |u| (v, u))) {
+            let from = |(a, b, c): Spot| (start(a, *x, u), start(b, *y, v), c);
+            let wood = match bit.wood {
+                Wood::Bough(at) => Wood::Bough(from(at)),
+                Wood::Branch(at) => Wood::Branch(from(at)),
+                wood => wood,
+            };
+            wide.insert((*z, v, u), Bit { wood, ..*bit });
+        }
+    }
+    wide
 }
