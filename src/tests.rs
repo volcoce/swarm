@@ -338,27 +338,49 @@ fn mainland(world: &World) -> HashSet<(i16, i16)> {
 fn almost_everything_on_the_mainland_can_be_reached_on_foot() {
     for world in worlds() {
         let (reached, land) = (reach(world), mainland(world));
-        // Deep caves, and small ones inside steep mountains, may have no way in: miners will find
-        // them.
-        for (name, outside, least) in [("surface", true, 0.9), ("upper caves", false, 0.65)] {
-            let high = |c: Cell| {
-                let ground = world.column(c.0, c.1).map_or(0, |column| column.ground);
-                outside || ground.saturating_sub(c.2) < 14
-            };
-            let open: Vec<_> = blocks(world)
-                .filter(|(cell, block)| {
-                    block.open()
-                        && land.contains(&(cell.0, cell.1))
-                        && world.outdoors(*cell) == outside
-                        && high(*cell)
-                })
-                .map(|(cell, _)| cell)
-                .collect();
-            let known = open.iter().filter(|c| reached.contains_key(c)).count();
-            let part = share(known, open.len());
-            assert!(open.len() > 2_000, "seed {}: {name}", world.anchor.seed);
-            assert!(part > least, "seed {}: {name} {part:.3}", world.anchor.seed);
-        }
+        let open: Vec<_> = blocks(world)
+            .filter(|(cell, block)| {
+                block.open() && land.contains(&(cell.0, cell.1)) && world.outdoors(*cell)
+            })
+            .map(|(cell, _)| cell)
+            .collect();
+        let known = open.iter().filter(|c| reached.contains_key(c)).count();
+        let part = share(known, open.len());
+        assert!(open.len() > 2_000, "seed {}", world.anchor.seed);
+        assert!(part > 0.9, "seed {}: {part:.3}", world.anchor.seed);
+    }
+}
+
+/// Places of the plot in the middle where a step leads under a roof, those of one entrance
+/// together.
+fn entrances(world: &World) -> usize {
+    let inside = |v: i16| v.saturating_mul(2).abs() < PLOT;
+    let mut doors: Vec<_> = tops(world)
+        .map(|(cell, _)| cell)
+        .filter(|c| inside(c.0) && inside(c.1) && world.open(*c))
+        .filter(|c| world.neighbors(*c).any(|(other, _)| !world.outdoors(other)))
+        .collect();
+    let mut count = 0_usize;
+    while let Some(door) = doors.pop() {
+        count = count.saturating_add(1);
+        doors.retain(|c| c.0.abs_diff(door.0) > 3 || c.1.abs_diff(door.1) > 3);
+    }
+    count
+}
+
+/// The start has one way into the caves, and most of the ground has none.
+#[test]
+fn caves_seldom_open_to_the_sky() {
+    for (planet, home) in pairs().iter().take(3) {
+        let atlas = Atlas::found(Arc::clone(planet), planet.suggest(), None, None);
+        let found = |at| entrances(&atlas.draw(at, Some((0, 0))));
+        assert_eq!(entrances(home), 1, "{}", planet.seed);
+        let others = [(3, 2), (-6, 5)].map(found);
+        assert!(
+            others.iter().all(|n| *n <= 1),
+            "{}: {others:?}",
+            planet.seed
+        );
     }
 }
 

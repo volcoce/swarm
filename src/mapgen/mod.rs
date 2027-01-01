@@ -84,13 +84,14 @@ pub fn fill(world: &mut World, planet: &Planet, scene: &Scene, start: Option<(i1
     caves::hollow(world, &floors);
     // The plot has to be whole on its own, since the others are not there yet.
     let mut zones = Zones::of(world, |cell| kept(cell.0, cell.1, 0));
-    let mouths = caves::link(world, &mut zones, &floors);
+    caves::link(world, &mut zones, &floors);
     links::join_surface(world, &mut zones);
-    world.start = start.map_or_else(
-        || deposits::choose_start(world, &mut zones, &mouths, &relief.shore),
-        |(x, y)| Cell(x, y, 0),
-    );
-    if start.is_none() {
+    let openings = caves::openings(world, &floors, &relief.shore);
+    if let Some((x, y)) = start {
+        caves::open(world, &openings);
+        world.start = Cell(x, y, 0);
+    } else {
+        world.start = deposits::open_start(world, &mut zones, &openings, &relief.shore);
         let Cell(x, y, level) = world.start;
         let region = world.region(x, y).unwrap_or(Region::Mountain);
         let needs = flora.essentials(region, level);
