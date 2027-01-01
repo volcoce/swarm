@@ -3,13 +3,14 @@
 //! with a margin that the next one draws the same way, and only its middle is kept.
 
 use super::{
-    fill,
+    column, fill,
     noise::Anchor,
     planet::Planet,
     scene::{AREA, DISTRICT, INNER, NEXT, PIECE, Part, Place, Scene},
 };
 use crate::{
-    sky::Site,
+    sky::{Site, Sky},
+    tide::Ledger,
     world::{Direction, PLOT, Plot, World},
 };
 use std::{
@@ -40,6 +41,8 @@ pub struct Atlas {
     /// The plot where the player starts, and the column in it.
     first: Arc<Plot>,
     start: Direction,
+    /// The usual floods of the place, which its plants have grown up with.
+    usual: Ledger,
 }
 
 /// Gives a view, and draws it if nobody has. Those that lie far away are forgotten.
@@ -76,8 +79,13 @@ impl Atlas {
             districts: Views::default(),
             first: Arc::new(blank),
             start: (0, 0),
+            usual: Ledger::default(),
         };
-        let (plot, start) = atlas.make((0, 0), None, 0);
+        let Anchor { east, south, .. } = atlas.anchor((0, 0));
+        let height = atlas.home.ground.get(spot.0, spot.1).unwrap_or(0.0);
+        let base = column(height / AREA).unwrap_or(0);
+        atlas.usual = Sky::usual(atlas.site((east, south)), base);
+        let (plot, start) = atlas.make((0, 0), None, &[]);
         atlas.first = Arc::new(plot);
         atlas.start = start;
         atlas
@@ -149,20 +157,24 @@ impl Atlas {
         Site::of(&self.planet, self.home.frame.place(place.0, place.1))
     }
 
-    /// The plots asked for, made side by side, with their plants after some years of the game.
-    pub fn plots(&self, wanted: impl Iterator<Item = Direction>, years: i16) -> Vec<Arc<Plot>> {
+    /// The plots asked for, made side by side, with their plants after the past years of the game.
+    pub fn plots(
+        &self,
+        wanted: impl Iterator<Item = Direction>,
+        past: &[Ledger],
+    ) -> Vec<Arc<Plot>> {
         std::thread::scope(|scope| {
             let mut jobs = Vec::new();
             for at in wanted {
                 jobs.push(scope.spawn(move || {
                     if at == (0, 0) {
-                        if years == 0 {
+                        if past.is_empty() {
                             return Arc::clone(&self.first);
                         }
-                        return Arc::new(self.make(at, None, years).0);
+                        return Arc::new(self.make(at, None, past).0);
                     }
                     let home = along(self.start, at, PLOT.saturating_neg());
-                    Arc::new(self.make(at, Some(home), years).0)
+                    Arc::new(self.make(at, Some(home), past).0)
                 }));
             }
             jobs.into_iter().filter_map(|job| job.join().ok()).collect()
@@ -170,9 +182,9 @@ impl Atlas {
     }
 
     /// Makes one plot. Without a start, it looks for one.
-    fn make(&self, at: Direction, start: Option<Direction>, years: i16) -> (Plot, Direction) {
+    fn make(&self, at: Direction, start: Option<Direction>, past: &[Ledger]) -> (Plot, Direction) {
         let mut world = self.draw(at, start);
-        world.grow(years);
+        world.grow(past);
         (world.cut_out(at), (world.start.0, world.start.1))
     }
 
@@ -180,6 +192,7 @@ impl Atlas {
     pub fn draw(&self, at: Direction, start: Option<Direction>) -> World {
         let scene = self.scene(at);
         let mut world = World::empty(self.planet.seed);
+        world.usual = self.usual.clone();
         fill(&mut world, &self.planet, &scene, start);
         world
     }

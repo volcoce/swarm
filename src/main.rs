@@ -14,6 +14,7 @@ mod plants;
 mod player;
 mod region;
 mod sky;
+mod tide;
 mod timber;
 mod view;
 mod world;
@@ -163,8 +164,8 @@ impl Game {
         let missing = self.world.missing(middle);
         let (send, ready) = channel();
         let atlas = Arc::clone(&self.atlas);
-        let years = self.world.years;
-        std::thread::spawn(move || send.send(atlas.plots(missing.into_iter(), years)));
+        let past = self.world.past();
+        std::thread::spawn(move || send.send(atlas.plots(missing.into_iter(), &past)));
         self.ahead = Some((middle, ready));
     }
 
@@ -187,6 +188,9 @@ impl Game {
         }
         let side = world::HIGH.saturating_sub(world::LOW).saturating_add(1);
         let mut growth = self.world.plants(world::LOW, side);
+        if let Some(year) = self.world.sky.ledger(self.world.years) {
+            growth.live(year);
+        }
         let (send, ready) = channel();
         std::thread::spawn(move || {
             growth.step(PACE);
@@ -269,6 +273,7 @@ impl Game {
                     if player.go_to(world, cell) {
                         view.follow = true;
                     } else {
+                        view.notice = "Path blocked";
                         view.blocked = 1.2;
                     }
                 }
@@ -278,6 +283,10 @@ impl Game {
             }
             world.sky.tick(dt);
             player.tick(world, dt, held, pressed);
+            if let Some(why) = player.halt.take() {
+                view.notice = why;
+                view.blocked = 3.0;
+            }
             view.track(world, player, dt);
         }
         // When the time is sped up, the seasons also pass on the map, one day after the other.

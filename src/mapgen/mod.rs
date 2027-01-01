@@ -75,7 +75,7 @@ pub fn fill(world: &mut World, planet: &Planet, scene: &Scene, start: Option<(i1
     world.anchor = scene.anchor;
     world.datum = relief.datum;
     let mut flora = Flora::of(planet, scene, relief.datum);
-    let growth = flora.cover(&relief);
+    let growth = flora.cover(&relief, &world.usual);
     world.sites = Arc::clone(&flora.sites);
     raise(world, &relief, &flora, &growth);
     let floors = caves::floors(world);

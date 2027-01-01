@@ -182,6 +182,8 @@ pub struct Species {
     /// The acidity toward which its dead leaves and its roots push the soil, and how thick the leaves
     /// lie there, from 0 where worms take them at once to 1.
     pub litter: (f32, f32),
+    /// Days that its roots stand under water while it grows, before it suffers.
+    pub soak: f32,
     pub leaf: u32,
     sheds: Sheds,
     /// The color of its leaves before they fall.
@@ -215,6 +217,7 @@ impl Species {
             lands: lands::ALL,
             soil: [4.5, 5.5, 7.0, 8.0],
             litter: (5.8, 0.2),
+            soak: 14.0,
             leaf,
             sheds: Sheds::Never,
             autumn: None,
@@ -274,6 +277,11 @@ impl Species {
             litter: (acidity, thick),
             ..self
         }
+    }
+
+    /// Days under water that it stands while it grows.
+    pub const fn soak(self, soak: f32) -> Self {
+        Self { soak, ..self }
     }
 
     /// How well it does in a soil of some acidity, from 0 to 1.

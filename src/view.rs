@@ -40,6 +40,8 @@ pub struct View {
     pub follow: bool,
     pub zoom: f32,
     pub blocked: f32,
+    /// What the player is told for that time.
+    pub notice: &'static str,
     pub level: i16,
     /// The whole map, while it is open.
     pub overview: Option<Overview>,
@@ -61,6 +63,7 @@ impl Default for View {
             follow: true,
             zoom: 1.0,
             blocked: 0.0,
+            notice: "",
             level: 0,
             overview: None,
             cut: None,
@@ -812,8 +815,10 @@ impl View {
         }
         self.ladder(world, player);
         if self.blocked > 0.0 {
-            draw_rectangle(14.0 * d, (bottom - 88.0) * d, 134.0 * d, 41.0 * d, INK);
-            label("Path blocked", 26.0, bottom - 61.0, GOLD);
+            let letters = f32::from(u8::try_from(self.notice.len()).unwrap_or(u8::MAX));
+            let width = letters.mul_add(9.0, 26.0);
+            draw_rectangle(14.0 * d, (bottom - 88.0) * d, width * d, 41.0 * d, INK);
+            label(self.notice, 26.0, bottom - 61.0, GOLD);
         }
         if self.help {
             let x = (screen_width() / d).mul_add(0.5, -174.0);
@@ -905,6 +910,19 @@ fn soil_of(world: &World, cell: Cell, block: Block) -> String {
     format!("  ·  {name} soil, pH {acidity:.1}{litter}")
 }
 
+/// What slows the player down on a cell.
+fn underfoot(world: &World, cell: Cell) -> &'static str {
+    let snow = world.sky.band(cell.2).snow;
+    if snow > 10.0 && world.outdoors(cell) {
+        return if snow > 50.0 { ", deep snow" } else { ", snow" };
+    }
+    match world.mud(cell) {
+        mud if mud > 0.6 => ", deep mud",
+        mud if mud > 0.25 => ", muddy",
+        _ => "",
+    }
+}
+
 /// The words for the block under the mouse, on the present day.
 fn describe(world: &World, cell: Cell, block: Block, light: f32) -> String {
     let foot = world.foot(cell);
@@ -943,7 +961,11 @@ fn describe(world: &World, cell: Cell, block: Block, light: f32) -> String {
     } else {
         ", in flood water"
     };
-    format!("{name}{state}{flood}{}", soil_of(world, cell, block))
+    format!(
+        "{name}{state}{flood}{}{}",
+        underfoot(world, cell),
+        soil_of(world, cell, block)
+    )
 }
 
 /// What the season does to a tile.
@@ -1308,7 +1330,10 @@ pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 
         }
         Block::Floor(_) if white() => pick([SNOW, 0xe6_ed_f3, 0xf5_f8_fa], shade),
         Block::Ramp(_) if white() => 0xd6_d9_d8,
-        _ => bare_color(world, cell, block, shade),
+        _ => {
+            let color = bare_color(world, cell, block, shade);
+            mix(color, 0x5c_49_30, world.mud(cell) * 0.5)
+        }
     }
 }
 

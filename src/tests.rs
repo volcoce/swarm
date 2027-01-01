@@ -11,6 +11,7 @@ use crate::{
     player::Player,
     region::{Salt, Zone},
     sky::{Fall, Site, Sky},
+    tide::{Ledger, Tide},
     timber::{self, DEPTH, SPREAD, Wood},
     view::{cell_at, veil},
     world::{
@@ -190,7 +191,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 5_230_799_005_078_325_625);
+    assert_eq!(print_of(&again), 15_922_757_948_884_469_377);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -237,7 +238,7 @@ fn the_world_moves_along_and_comes_back() {
     assert_eq!(print_of(known), print_of(&world));
     let mut player = Player::at(world.start);
     for middle in [(1, 0), (2, 1), (9, 9), (1, 1), (0, 0)] {
-        let plots = atlas.plots(world.missing(middle).into_iter(), 0);
+        let plots = atlas.plots(world.missing(middle).into_iter(), &[]);
         player.shift(world.gather(&atlas, middle, &plots));
         assert_eq!(world.middle, middle);
         assert_eq!(player.cell, world.start);
@@ -2400,7 +2401,7 @@ fn the_plants_of_the_world_change_with_the_years_and_leave_the_ways_open() {
     }
     assert!(young > 100 && old > 1_000, "{young} {old}");
     // The ground that is made later has lived through the same years.
-    let plots = atlas.plots(std::iter::once((0, 0)), 3);
+    let plots = atlas.plots(std::iter::once((0, 0)), &vec![Ledger::default(); 3]);
     let mut later = World::new(&atlas);
     later.years = 3;
     assert!(later.gather(&atlas, (0, 0), &plots) == Cell(0, 0, 0));
@@ -3029,4 +3030,273 @@ fn each_kind_of_tree_has_its_own_shape() {
     // The same tree keeps its trunk and grows over the years.
     assert!(of("Oak", 12.0).len() < oak.len());
     assert_eq!(oak, of("Oak", 24.0));
+}
+
+/// Hours go by exactly, however long the game lasts.
+#[test]
+fn a_long_game_counts_its_years() {
+    let mut sky = Sky::over(Site::default(), 0);
+    let first = sky.hour();
+    for (hours, years) in [
+        (2_303_u32, 0.999),
+        (2_304, 1.0),
+        (65_535, 28.444),
+        (65_537, 28.4449),
+    ] {
+        while sky.hour() < first.saturating_add(hours) {
+            sky.tick(50.0);
+        }
+        assert!(
+            (sky.years() - years).abs() < 0.001,
+            "{hours}: {}",
+            sky.years()
+        );
+    }
+    // Each year is written down once.
+    assert!(sky.ledger(27).is_some() && sky.ledger(28).is_none());
+}
+
+/// A flood leaves wet ground, and the days under water start again from nothing after it.
+#[test]
+fn banks_stay_wet_after_a_flood_and_dry_in_the_end() {
+    let turn = |stage| Turn { stage, flow: 1.0 };
+    let under = |hours: u8| {
+        let mut tides = [Tide::default(); 2];
+        let [near, _] = &mut tides;
+        for _ in 0..hours {
+            near.pass(1.5, 18.0, 1.0 / 24.0);
+        }
+        assert!(near.wet(1.0) >= 1.0 && near.wet(2.0) <= 0.0);
+        near.pass(0.0, 18.0, 3.0);
+        let soon = near.wet(1.0);
+        near.pass(0.0, 18.0, 30.0);
+        assert!(soon > 0.3 && soon < 1.0 && near.wet(1.0) <= 0.0);
+        let year = Ledger::of(&mut tides, 1.0);
+        let next = Ledger::of(&mut tides, 1.0);
+        assert!(year.under(turn(2.0)) <= 0.0 && next.under(turn(1.0)) <= 0.0);
+        year.under(turn(1.0))
+    };
+    let (short, long) = (under(6), under(72));
+    assert!((short - 0.25).abs() < 0.01 && (long - 3.0).abs() < 0.01);
+    // Plants at rest do not mind.
+    let mut tides = [Tide::default(); 2];
+    let [near, _] = &mut tides;
+    near.pass(1.5, 2.0, 60.0);
+    assert!(Ledger::of(&mut tides, 1.0).under(turn(1.0)) <= 0.0);
+}
+
+/// Trees of some age on ground that a river floods, and how many of them live through two steps, the
+/// first of which has a flood of some days.
+fn drowned(name: &str, days: f32) -> f64 {
+    let mut growth = field(0, 64, [&[name], &[], &[]], [1.2, 0.0, 0.0]);
+    let (Some(plant), spots) = (Plant::named(name), growth.columns()) else {
+        return 0.0;
+    };
+    let spot = Spot::Soil {
+        site: 0,
+        trail: false,
+        level: 0,
+    };
+    let all: Vec<_> = spots.filter(|(x, y)| x % 8 == 4 && y % 8 == 4).collect();
+    for at in &all {
+        growth.put(*at, spot, Some(Life { plant, born: -20 }));
+        growth.bank(
+            *at,
+            Some(Turn {
+                stage: 1.0,
+                flow: 1.0,
+            }),
+        );
+    }
+    growth.live(&Ledger::flood(days, 1.0));
+    growth.step(PACE);
+    growth.live(&Ledger::default());
+    growth.step(PACE);
+    let alive = |(x, y): &&(i16, i16)| growth.get(*x, *y).is_some_and(|life| life.born <= 0);
+    share(all.iter().filter(alive).count(), all.len())
+}
+
+#[test]
+fn long_floods_kill_the_trees_that_do_not_stand_them() {
+    // A short one costs nothing, and a long one only those that do not stand it.
+    for (name, strong) in [
+        ("Beech", false),
+        ("Walnut", false),
+        ("Bald cypress", true),
+        ("Willow", true),
+    ] {
+        let [dry, short, long] = [0.0, 3.0, 40.0].map(|days| drowned(name, days));
+        assert!(dry > 0.5 && short >= dry, "{name}: {dry} {short}");
+        assert!((long < dry * 0.6) != strong, "{name}: {dry} {long}");
+        assert!(!strong || long >= dry, "{name}: {dry} {long}");
+    }
+    for plant in Plant::all() {
+        assert!((5.0..=365.0).contains(&plant.species().soak));
+    }
+}
+
+/// Less rain leaves less water in the ground, and trees that grow up then stay smaller.
+#[test]
+fn droughts_hold_the_trees_back() {
+    let high = |water: f32| {
+        let mut growth = field(0, 64, [&["Oak"], &[], &[]], [0.3, 0.0, 0.0]);
+        growth.live(&Ledger::flood(0.0, water));
+        for _ in 0..12 {
+            growth.step(PACE);
+        }
+        let heights = alive(&growth).map(|(_, life)| life.height(60.0));
+        let (sum, count) = heights.fold((0.0, 0.0), |sum, high| (sum.0 + high, sum.1 + 1.0));
+        sum / f32::max(count, 1.0)
+    };
+    let (dry, usual) = (high(0.4), high(1.0));
+    assert!(dry < usual * 0.9, "{dry} {usual}");
+}
+
+/// A strip of ground along a river, 21 columns long, and a drier way two rows to the south.
+fn valley(strip: impl Fn(i16) -> (Terrain, f32), detour: bool) -> World {
+    let mut world = World::empty(0);
+    for x in 0..=20_i16 {
+        for y in -1..=3_i16 {
+            let (kind, turn) = match y {
+                0 => {
+                    let (kind, stage) = strip(x);
+                    (kind, Some(Turn { stage, flow: 1.0 }))
+                }
+                2 if detour => (Terrain::Ground, None),
+                1 if detour && (x == 0 || x == 20) => (Terrain::Ground, None),
+                _ => (Terrain::Boulder, None),
+            };
+            world.set(Cell(x, y, 0), Block::Floor(kind));
+            if let Some(column) = world.column(x, y) {
+                world.set_column(x, y, Column { turn, ..column });
+            }
+        }
+    }
+    world.sky = stormy(26.0, 4.0, (250.0, 8.0), [0.0; 2], None);
+    world
+}
+
+#[test]
+fn mud_makes_a_longer_way_the_better_one() {
+    let mut world = valley(|_| (Terrain::Ground, 0.8), true);
+    let (from, to, bank) = (Cell(0, 0, 0), Cell(20, 0, 0), Cell(10, 0, 0));
+    let dry = Cell(10, 2, 0);
+    let (mut soft, mut firm) = (0_u32, 0_u32);
+    for _ in 0..2_304 {
+        world.sky.tick(50.0);
+        if !world.open(bank) || world.flooded(bank) {
+            continue;
+        }
+        let route = world.path(from, to).unwrap_or_default();
+        let (wet, high) = (world.mud(bank), world.mud(dry));
+        if wet > high + 0.5 {
+            soft = soft.saturating_add(1);
+            assert!(route.contains(&dry), "{wet} {high}");
+        } else if wet <= high {
+            firm = firm.saturating_add(1);
+            assert!(route.contains(&bank), "{wet} {high}");
+        }
+    }
+    assert!(soft > 24 && firm > 240, "{soft} {firm}");
+}
+
+/// The player needs as long for a route as the search has counted, whatever lies on the ground.
+#[test]
+fn mud_and_snow_slow_the_player_down() {
+    let mut world = valley(|_| (Terrain::Ground, 0.8), false);
+    let ticks = |world: &World| {
+        let mut player = Player::at(Cell(0, 0, 0));
+        assert!(player.go_to(world, Cell(20, 0, 0)));
+        (0..2_000)
+            .take_while(|_| {
+                player.tick(world, 0.01, None, None);
+                player.cell.0 < 20
+            })
+            .count()
+    };
+    let steps = |world: &World| -> f32 { (1..=20).map(|x| world.toll(Cell(x, 0, 0))).sum() };
+    let mut seen = Vec::new();
+    for _ in 0..12 {
+        seen.push((ticks(&world), steps(&world)));
+        for _ in 0..192 {
+            world.sky.tick(50.0);
+            if world.open(Cell(9, 0, 0)) && world.toll(Cell(9, 0, 0)) > 1.5 {
+                break;
+            }
+        }
+    }
+    world.sky = sky(-10.0, 5.0, (70.0, 50.0), false);
+    assert!(world.toll(Cell(9, 0, 0)) > 1.5);
+    seen.push((ticks(&world), steps(&world)));
+    for (ticks, steps) in &seen {
+        let count = u16::try_from(*ticks).map_or(0.0, f32::from);
+        assert!((count * 0.065 - steps).abs() < 1.0, "{seen:?}");
+    }
+    assert!(seen.iter().any(|s| s.1 < 20.5) && seen.iter().any(|s| s.1 > 30.0));
+}
+
+/// Goes back in time to the last hour before a ford closes, with the player on the way to it.
+fn closing(detour: bool) -> (World, Player) {
+    let ford = |x| {
+        if x == 12 {
+            (Terrain::Ford, -1.5)
+        } else {
+            (Terrain::Ground, 2.8)
+        }
+    };
+    let mut world = valley(ford, detour);
+    let mut player = Player::at(Cell(4, 0, 0));
+    for _ in 0..2_304 {
+        world.sky.tick(50.0);
+        if !world.open(Cell(12, 0, 0)) {
+            break;
+        }
+        player = Player::at(Cell(4, 0, 0));
+        assert!(player.go_to(&world, Cell(20, 0, 0)));
+        for _ in 0..4 {
+            player.tick(&world, 0.1, None, None);
+        }
+    }
+    assert!(!world.open(Cell(12, 0, 0)) && player.cell.0 > 4);
+    (world, player)
+}
+
+#[test]
+fn a_ford_that_closes_sends_the_player_around() {
+    let (world, mut player) = closing(true);
+    let mut south = false;
+    for _ in 0..400 {
+        player.tick(&world, 0.1, None, None);
+        south |= player.cell.1 == 2;
+        assert!(world.open(player.cell));
+    }
+    assert_eq!(player.cell, Cell(20, 0, 0));
+    assert!(south && player.halt.is_none());
+    // Without another way, they stop at once, and say why.
+    let (world, mut player) = closing(false);
+    let stop = player.cell.0;
+    for _ in 0..40 {
+        player.tick(&world, 0.1, None, None);
+    }
+    assert!(player.cell.0 <= stop.saturating_add(1) && player.path.is_empty());
+    assert_eq!(player.halt, Some("The way has closed"));
+}
+
+/// The speed of the time changes nothing in what it leaves behind.
+#[test]
+fn time_leaves_the_same_traces_at_any_speed() {
+    let run = |step: f32, count: u32| {
+        let mut sky = stormy(12.0, 9.0, (90.0, 60.0), [0.4, 0.8], None);
+        for _ in 0..count {
+            sky.tick(step);
+        }
+        (
+            sky.hour(),
+            sky.ledger(0).cloned(),
+            sky.band(0).mud().to_bits(),
+        )
+    };
+    let slow = run(25.0, 4_800);
+    assert!(slow.1.is_some());
+    assert_eq!(slow, run(1_200.0, 100));
 }

@@ -57,6 +57,11 @@ impl Basin {
         self.usual = (self.flow - self.usual).mul_add(share, self.usual);
     }
 
+    /// The water that the ground holds.
+    pub const fn store(&self) -> f32 {
+        self.soil
+    }
+
     /// How the river stands. 0 is its usual height, and each step up or down is twice or half as
     /// much water.
     pub fn stage(&self) -> f32 {

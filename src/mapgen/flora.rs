@@ -16,6 +16,7 @@ use crate::{
     growth::{Growth, Site, Spot},
     plants::{Habitat, Home, Layer, Plant, homes, moisture},
     region::Region,
+    tide::Ledger,
     world::{Province, Rock, Terrain},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -211,7 +212,8 @@ impl<'a> Flora<'a> {
     }
 
     /// Finds the kind of each column, and lets the plants settle there.
-    pub fn cover(&mut self, relief: &Relief) -> Growth {
+    /// The years before the game were like a usual one.
+    pub fn cover(&mut self, relief: &Relief, usual: &Ledger) -> Growth {
         let side = HIGH.saturating_sub(LOW).saturating_add(1);
         let now = PAST.1.saturating_mul(i16::from(PAST.0));
         let mut growth = Growth::new(LOW, side, self.anchor, now.saturating_neg());
@@ -265,7 +267,9 @@ impl<'a> Flora<'a> {
                 level,
             };
             growth.put(place, spot, None);
+            growth.bank(place, relief.turn.get(place.0, place.1).flatten());
         }
+        growth.live(usual);
         growth.scatter();
         for _ in 0..PAST.0 {
             growth.step(PAST.1);

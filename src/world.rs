@@ -6,7 +6,8 @@ use crate::{
     mapgen::{self, Anchor, Atlas, Place, Stream, hash},
     plants::Plant,
     region::{Salt, Zone},
-    sky::{Site, Sky},
+    sky::{self, Site, Sky},
+    tide::Ledger,
 };
 use std::{
     cmp::Reverse,
@@ -43,9 +44,13 @@ const CHUNKS: usize = 900;
 const CLOSED: f32 = 1.6;
 const WADE: f32 = 0.7;
 
-/// Travel costs of a straight and a diagonal step, in tenths of a tile.
-const STRAIGHT: u32 = 10;
-const DIAGONAL: u32 = 14;
+/// Travel costs of a straight and a diagonal step, in thousandths of a tile of firm ground.
+const STRAIGHT: u32 = 1_000;
+const DIAGONAL: u32 = 1_414;
+/// Times longer that a step takes in water up to the knees, in deep mud and up a ramp.
+const WATER: f32 = 1.7;
+const MUD: f32 = 1.6;
+const CLIMB: f32 = 1.3;
 
 pub type Direction = (i16, i16);
 
@@ -319,6 +324,13 @@ pub struct Turn {
     pub flow: f32,
 }
 
+impl Turn {
+    /// Whether the river is a great one, which has floods of its own.
+    pub const fn great(self) -> bool {
+        sky::great_one(self.flow)
+    }
+}
+
 const BARE: Column = Column {
     ground: 0,
     cover: 0,
@@ -479,6 +491,8 @@ pub struct World {
     pub years: i16,
     /// The kinds of places for the plants, while the ground is being made.
     pub sites: Arc<Vec<Soil>>,
+    /// The floods that the plants have grown up with, at the same time.
+    pub usual: Ledger,
     slots: Vec<Slot>,
 }
 
@@ -517,7 +531,7 @@ impl World {
     pub fn with(atlas: &Atlas, plots: impl Iterator<Item = Direction>) -> Self {
         let mut world = Self::empty(atlas.seed());
         world.place = atlas.place();
-        world.gather(atlas, (0, 0), &atlas.plots(plots, 0));
+        world.gather(atlas, (0, 0), &atlas.plots(plots, &[]));
         let (x, y) = atlas.start();
         let level = world.top(x, y, TOP).map_or(0, |(cell, _)| cell.2);
         world.start = Cell(x, y, level);
@@ -545,6 +559,7 @@ impl World {
             sky: Sky::over(Site::default(), 0),
             years: 0,
             sites: Arc::default(),
+            usual: Ledger::default(),
             slots: vec![bare; CHUNKS],
         }
     }
@@ -798,6 +813,7 @@ impl World {
                 let ground = Spot::Soil { site, trail, level };
                 growth.put((x, y), ground, self.life(x, y));
                 growth.lay((x, y), column.humus);
+                growth.bank((x, y), column.turn);
                 let block = self.block(Cell(x, y, level));
                 if let Some(Block::Floor(Terrain::Trunk(plant, way))) = block {
                     growth.fill((x, y), plant, way);
@@ -839,14 +855,21 @@ impl World {
         }
     }
 
+    /// The years that the plants have lived through since the start of the game.
+    pub fn past(&self) -> Vec<Ledger> {
+        let year = |year| self.sky.ledger(year).cloned().unwrap_or_default();
+        (0..self.years).map(year).collect()
+    }
+
     /// Lets the plants of a piece of ground that is being made live through some years.
-    pub fn grow(&mut self, years: i16) {
-        if years <= 0 {
+    pub fn grow(&mut self, past: &[Ledger]) {
+        if past.is_empty() {
             return;
         }
         let side = mapgen::HIGH.saturating_sub(mapgen::LOW).saturating_add(1);
         let mut growth = self.plants(mapgen::LOW, side);
-        for _ in 0..years {
+        for year in past {
+            growth.live(year);
             growth.step(PACE);
         }
         self.plant(&growth);
@@ -1046,6 +1069,83 @@ impl World {
             .is_some_and(|turn| turn.stage > 0.0 && self.sky.stage(turn.flow) >= turn.stage)
     }
 
+    /// How soft the ground of a cell is, from 0 to 1. A flood leaves mud for some days, and so do
+    /// heavy rain and melting snow. Roots and dead leaves hold the ground together.
+    pub fn mud(&self, cell: Cell) -> f32 {
+        let column = self.column(cell.0, cell.1);
+        let Some(column) = column.filter(|column| column.ground == cell.2) else {
+            return 0.0;
+        };
+        let band = self.sky.band(cell.2);
+        let (soft, silt) = match self.block(cell) {
+            Some(Block::Floor(Terrain::Ground)) => (1.0, 1.0),
+            Some(Block::Floor(Terrain::Plant(_) | Terrain::Sapling(_))) => (0.6, 0.9),
+            Some(Block::Ramp(_)) => (0.5, 0.5),
+            _ => return 0.0,
+        };
+        if band.mild < 0.0 || self.flooded(cell) {
+            return 0.0;
+        }
+        // Water runs through sand, and hardly any earth covers the bare rock.
+        let soft = match column.region {
+            Region::SandDesert | Region::Beach | Region::Badlands => soft * 0.15,
+            Region::Mountain | Region::Snow | Region::Glacier => soft * 0.3,
+            _ => soft,
+        };
+        let rain = band.mud() * soft * column.humus.leaves.mul_add(-0.6, 1.0);
+        let flood = column.turn.map_or(0.0, |turn| self.sky.silt(turn));
+        rain.max(flood * silt).clamp(0.0, 1.0)
+    }
+
+    /// How many times longer a step onto a cell takes than on firm and dry ground. The worst of the
+    /// water, the mud and the snow counts, and not all of them.
+    pub fn toll(&self, cell: Cell) -> f32 {
+        let block = self.block(cell);
+        let climb = if matches!(block, Some(Block::Ramp(_))) {
+            CLIMB
+        } else {
+            1.0
+        };
+        let Some(block) = block.filter(|_| self.under_sky(cell)) else {
+            return climb;
+        };
+        let wading = matches!(
+            self.today(cell, block),
+            Block::Floor(Terrain::Ford | Terrain::Flood)
+        );
+        let wet = if wading && !self.frozen(cell) {
+            WATER
+        } else {
+            self.mud(cell).mul_add(MUD - 1.0, 1.0)
+        };
+        wet.max(self.drift_toll(cell)) * climb
+    }
+
+    /// Whether rain and snow reach a cell, and not only the ground above its cave.
+    fn under_sky(&self, cell: Cell) -> bool {
+        self.column(cell.0, cell.1)
+            .is_some_and(|column| cell.2 >= column.ground)
+    }
+
+    /// How many times longer a step in the snow of a level takes. The effort grows with the depth, and
+    /// the pace falls with the root of that. A millimeter of water makes half a centimeter of settled
+    /// snow.
+    fn drift_toll(&self, cell: Cell) -> f32 {
+        let depth = self.sky.band(cell.2).snow * 0.5;
+        if depth < 5.0 {
+            1.0
+        } else {
+            depth.min(60.0).mul_add(0.08, 1.3).sqrt()
+        }
+    }
+
+    /// The same as a whole number, in hundredths.
+    fn price(&self, cell: Cell) -> u32 {
+        let toll = mapgen::column((self.toll(cell) * 100.0).ceil());
+        toll.and_then(|toll| u32::try_from(toll).ok())
+            .unwrap_or(100)
+    }
+
     /// How high the largest river close to a cell stands, if there is one in sight.
     pub fn river(&self, cell: Cell) -> Option<f32> {
         let near = (-32..=32_i16).step_by(4);
@@ -1165,7 +1265,19 @@ impl World {
         true
     }
 
-    /// A shortest route (A*), crossing levels by ramps where needed.
+    /// Whether a route can still be walked from a cell to its end.
+    pub fn clear(&self, from: Cell, route: &VecDeque<Cell>) -> bool {
+        let steps = std::iter::once(&from).chain(route).zip(route);
+        steps.into_iter().all(|(from, to)| self.joins(*from, *to))
+    }
+
+    /// Whether one step still leads from a cell to the next one. Both sides of a diagonal count.
+    pub fn joins(&self, from: Cell, to: Cell) -> bool {
+        let way = (to.0.saturating_sub(from.0), to.1.saturating_sub(from.1));
+        self.step(from, way) == Some(to)
+    }
+
+    /// The quickest route (A*), crossing levels by ramps where needed.
     pub fn path(&self, start: Cell, goal: Cell) -> Option<VecDeque<Cell>> {
         if !self.open(goal) || !self.open(start) {
             return None;
@@ -1173,7 +1285,14 @@ impl World {
         if self.shut_in(goal, start) {
             return None;
         }
-        let mut frontier = BinaryHeap::from([Reverse((estimate(start, goal), 0_u32, start))]);
+        // Where snow lies on both ends, hardly any way goes around it.
+        let snow = [start, goal].map(|cell| {
+            let snow = self.under_sky(cell).then(|| self.drift_toll(cell));
+            mapgen::column(snow.unwrap_or(1.0) * 100.0).map_or(100, i16::unsigned_abs)
+        });
+        let least = snow.into_iter().min().map_or(100, u32::from);
+        let left = |cell| estimate(cell, goal).saturating_mul(least).div_euclid(100);
+        let mut frontier = BinaryHeap::from([Reverse((left(start), 0_u32, start))]);
         let mut best = HashMap::from([(start, (0, start))]);
         while let Some(Reverse((_, cost, cell))) = frontier.pop() {
             if cell == goal {
@@ -1189,10 +1308,16 @@ impl World {
                 continue;
             }
             for (other, price) in self.neighbors(cell) {
+                let known = best.get(&other).map_or(u32::MAX, |known| known.0);
+                // Firm ground is the least that it costs.
+                if cost.saturating_add(price) >= known {
+                    continue;
+                }
+                let price = price.saturating_mul(self.price(other)).div_euclid(100);
                 let total = cost.saturating_add(price);
-                if best.get(&other).is_none_or(|(known, _)| total < *known) {
+                if total < known {
                     best.insert(other, (total, cell));
-                    let rank = total.saturating_add(estimate(other, goal));
+                    let rank = total.saturating_add(left(other));
                     frontier.push(Reverse((rank, total, other)));
                 }
             }
