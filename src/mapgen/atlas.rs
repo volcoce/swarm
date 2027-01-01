@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     progress::{Progress, Step},
-    sky::{Site, Sky},
+    sky::{Site, Sky, cracks},
     tide::Ledger,
     world::{Direction, PLOT, Plot, World},
 };
@@ -170,7 +170,19 @@ impl Atlas {
 
     /// The climate of a column of the ground.
     pub fn site(&self, at: (i32, i32)) -> Site {
-        Site::of(&self.planet, self.whereabouts(at))
+        let site = Site::of(&self.planet, self.whereabouts(at));
+        // The closer map knows better which rock lies there.
+        let first = self.home.anchor;
+        let cell = |v: i32, from: i32| i16::try_from(v.div_euclid(20).saturating_sub(from));
+        let near = (cell(at.0, first.east), cell(at.1, first.south));
+        let rock = match near {
+            (Ok(x), Ok(y)) => self.home.province.get(x, y),
+            _ => None,
+        };
+        rock.map_or(site, |rock| Site {
+            rock: cracks(rock),
+            ..site
+        })
     }
 
     /// The plots asked for, made side by side, with their plants after the past years of the game.

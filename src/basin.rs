@@ -4,6 +4,8 @@
 /// Days that rain takes to reach the river over the ground, and through it.
 const FAST: f32 = 3.0;
 const SLOW: f32 = 60.0;
+/// Days that the water table takes to give its water back to the springs.
+const DEEP: f32 = 180.0;
 /// Millimeters that the ground holds before all of the water runs off over it.
 const DEPTH: f32 = 140.0;
 /// Millimeters of water that melt in a day for each degree.
@@ -21,6 +23,9 @@ pub struct Basin {
     soil: f32,
     /// Water on its way to the river.
     fast: f32,
+    /// Water below the table, and how much is usual.
+    deep: f32,
+    level: f32,
     /// Water that reaches the river in a day, now and over the year.
     flow: f32,
     usual: f32,
@@ -29,8 +34,9 @@ pub struct Basin {
 }
 
 impl Basin {
-    /// Some days pass, with the millimeters that fall in them.
-    pub fn pass(&mut self, warmth: f32, water: f32, days: f32) {
+    /// Some days pass, with the millimeters that fall in them. The rock lets a share of what leaves
+    /// the ground sink to the water table, from 0 to 1.
+    pub fn pass(&mut self, warmth: f32, water: f32, days: f32, rock: f32) {
         let melt = (warmth.max(0.0) * MELT * days).min(self.snow);
         let (rain, snow) = if warmth < 0.5 {
             (0.0, water)
@@ -47,13 +53,24 @@ impl Basin {
         // Plants and the sun take their share first.
         let thirst = warmth.max(0.0).mul_add(0.16, 0.1) * full.sqrt();
         self.soil = thirst.mul_add(-days, self.soil).max(0.0);
-        let deep = self.soil / SLOW * days;
+        let late = self.soil / SLOW * days;
         let quick = self.fast * (days / FAST).min(1.0);
-        self.soil -= deep;
+        let springs = self.deep / DEEP * days;
+        self.soil -= late;
         self.fast -= quick;
-        self.flow = (deep + quick) / days.max(0.001);
+        self.deep += late.mul_add(rock, -springs);
+        self.flow = (late.mul_add(1.0 - rock, springs) + quick) / days.max(0.001);
+        let young = self.age < USUAL;
         self.age = (self.age + days).min(USUAL);
         let share = (days / self.age).min(1.0);
+        self.level = (self.deep - self.level).mul_add(share, self.level);
+        if young && self.age >= USUAL {
+            // The water below started out empty, and a year does not fill it.
+            let share = DEEP / USUAL;
+            let left = (-1.0 / share).exp();
+            self.level /= share.mul_add(left - 1.0, 1.0);
+            self.deep += self.level * left;
+        }
         self.usual = (self.flow - self.usual).mul_add(share, self.usual);
     }
 
@@ -62,9 +79,30 @@ impl Basin {
         self.soil
     }
 
+    /// The water below the table.
+    pub const fn deep(&self) -> f32 {
+        self.deep
+    }
+
+    /// The same over a year.
+    pub const fn level(&self) -> f32 {
+        self.level
+    }
+
     /// How full of water the ground is, from 0 to 1.
     pub fn full(&self) -> f32 {
         (self.soil / DEPTH).min(1.0)
+    }
+
+    /// How high the water table stands: 0 as usual, and each step twice or half as much water.
+    pub fn table(&self) -> f32 {
+        if self.level <= 0.0 {
+            return 0.0;
+        }
+        (self.deep / self.level)
+            .max(0.01)
+            .log2()
+            .clamp(LOWEST, HIGHEST)
     }
 
     /// How the river stands. 0 is its usual height, and each step up or down is twice or half as

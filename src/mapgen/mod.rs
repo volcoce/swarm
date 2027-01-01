@@ -23,12 +23,15 @@ mod relief;
 mod scene;
 mod sheet;
 mod soil;
+mod springs;
 mod survey;
 mod tables;
 mod water;
 
 pub use air::{Wind, gale};
 pub use atlas::Atlas;
+#[cfg(test)]
+pub use caves::soak;
 pub use climate::{LAPSE, cooled};
 pub use koppen::Dry;
 #[cfg(test)]
@@ -168,6 +171,7 @@ fn raise_column(
             bank: relief.bank.get(x, y).map_or(0.0, |s| s.far),
             stream: relief.stream.get(x, y).flatten(),
             turn: relief.turn.get(x, y).flatten(),
+            facing: flora.facing.get(x, y).unwrap_or(0),
             site: flora.site.get(x, y).unwrap_or(0),
             born: BEFORE,
             humus: growth.humus(x, y),

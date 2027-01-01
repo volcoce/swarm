@@ -6,7 +6,7 @@ use crate::{
     mapgen::Stream,
     player::Player,
     region::Salt,
-    sky::Sky,
+    sky::{Band, Sky},
     world::{Block, Cell, Column, Direction, HIGH, LOW, Province, Region, Terrain, World},
 };
 
@@ -247,6 +247,20 @@ impl<'a> Scape<'a> {
     pub fn current(&self, cell: Cell) -> (f32, f32) {
         let current = self.world.current(self.facing.cell_back(cell));
         self.facing.stream(current)
+    }
+
+    pub fn spring(&self, cell: Cell) -> bool {
+        self.world.spring(self.facing.cell_back(cell))
+    }
+
+    /// How wet the floods have left the floor of a cave.
+    pub fn damp(&self, cell: Cell) -> f32 {
+        self.world.damp(self.facing.cell_back(cell))
+    }
+
+    /// The snow, the leaves and the water of a cell, on its own slope.
+    pub fn band(&self, cell: Cell) -> Band {
+        self.world.band(self.facing.cell_back(cell))
     }
 
     pub fn mud(&self, cell: Cell) -> f32 {
