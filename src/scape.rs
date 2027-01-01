@@ -234,6 +234,20 @@ impl<'a> Scape<'a> {
         self.world.flooded(self.facing.cell_back(cell))
     }
 
+    pub fn depth(&self, cell: Cell) -> f32 {
+        self.world.depth(self.facing.cell_back(cell))
+    }
+
+    pub fn afloat(&self, cell: Cell) -> bool {
+        self.world.afloat(self.facing.cell_back(cell))
+    }
+
+    /// The current of a cell, as it is seen.
+    pub fn current(&self, cell: Cell) -> (f32, f32) {
+        let current = self.world.current(self.facing.cell_back(cell));
+        self.facing.stream(current)
+    }
+
     pub fn mud(&self, cell: Cell) -> f32 {
         self.world.mud(self.facing.cell_back(cell))
     }

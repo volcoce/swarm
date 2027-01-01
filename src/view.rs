@@ -7,7 +7,7 @@ use crate::{
     growth::Humus,
     hud::{Hud, Sight},
     keys::Keys,
-    mapgen::{Stream, column, hash},
+    mapgen::{Stream, column, hash, length},
     overview::Overview,
     plants::{Look, Plant},
     player::Player,
@@ -20,14 +20,15 @@ use crate::{
     },
 };
 use macroquad::prelude::{
-    Color, Vec2, clear_background, draw_circle, draw_hexagon, draw_line, draw_rectangle, draw_text,
-    draw_triangle, screen_height, screen_width, vec2,
+    Color, Vec2, clear_background, draw_circle, draw_ellipse_lines, draw_hexagon, draw_line,
+    draw_rectangle, draw_text, draw_triangle, screen_height, screen_width, vec2,
 };
 use std::cell::RefCell;
 
 pub const INK: Color = Color::from_hex(0x19_2d_31);
 pub const GOLD: Color = Color::from_hex(0xff_da_79);
 pub const WHITE: Color = Color::from_hex(0xff_fc_e5);
+const FOAM: Color = Color::new(0.78, 0.93, 0.93, 1.0);
 
 /// Height of one level on screen, in tiles.
 const LIFT: f32 = 0.5;
@@ -547,7 +548,8 @@ impl View {
         let mut canopy = self.canopy.borrow_mut();
         canopy.look(world, &frame);
         let groves = canopy.seen(&frame);
-        let next = player.path.front().map_or(player.cell.1, |c| c.1);
+        // A swimmer may float over the row below.
+        let line = row_of(player, position);
         let sees = |cell: Cell| {
             world
                 .top(cell.0, cell.1, ceiling)
@@ -593,8 +595,8 @@ impl View {
                 &|x, y, height| canvas.point(x, y, height),
                 &|hex, z| canvas.tone(hex, z),
             );
-            if y == player.cell.1.max(next) && sees(player.cell) {
-                walker(player, &canvas, position);
+            if y == line && sees(player.cell) {
+                walker(world, player, (&canvas, self.time), position);
             }
         }
         if landscape {
@@ -764,17 +766,44 @@ impl View {
     }
 }
 
+/// The row with which the player is drawn. A swimmer may float over the next one.
+fn row_of(player: &Player, position: (f32, f32, f32)) -> i16 {
+    let Cell(_, row, _) = player.cell;
+    let over = position.1 - f32::from(row) > 0.3;
+    let next = player.path.front().map_or(row, |next| next.1);
+    row.saturating_add(i16::from(over)).max(next)
+}
+
 /// The player, who hops a little while walking.
-fn walker(player: &Player, canvas: &Canvas, position: (f32, f32, f32)) {
+fn walker(
+    world: &Scape,
+    player: &Player,
+    (canvas, time): (&Canvas, f32),
+    position: (f32, f32, f32),
+) {
     let scale = canvas.scale;
     let (x, y, height) = position;
     let at = canvas.point(x, y, height);
+    let k = (scale / 32.0).max(0.82 * dpi());
+    if world.afloat(player.cell) {
+        swimmer(at.x, (time * 2.6).sin().mul_add(0.8 * k, at.y), k, time);
+        return;
+    }
     let hop = if player.path.is_empty() {
         0.0
     } else {
         (player.progress * std::f32::consts::PI).sin() * scale * 0.07
     };
-    explorer(at.x, at.y - hop, (scale / 32.0).max(0.82 * dpi()));
+    explorer(at.x, at.y - hop, k);
+    let depth = world.depth(player.cell);
+    if depth > 0.0 {
+        // The feet are under water.
+        let high = (depth * 5.0).clamp(2.0, 6.0);
+        let (wide, top) = (16.0 * k, (5.0 - high).mul_add(k, at.y));
+        let water = Color::new(0.3, 0.55, 0.6, 1.0);
+        draw_rectangle(8.0f32.mul_add(-k, at.x), top, wide, (high + 0.5) * k, water);
+        draw_rectangle(8.0f32.mul_add(-k, at.x), top, wide, k, FOAM);
+    }
 }
 
 /// The height of a plant, and whether it is young or old.
@@ -850,16 +879,19 @@ fn describe(world: &Scape, cell: Cell, block: Block, light: f32) -> String {
         String::new()
     };
     let name = match block {
-        Block::Floor(kind @ (Terrain::Water | Terrain::Ford)) => {
+        Block::Floor(Terrain::Water) => {
             let salt = match world.salt(cell.0, cell.1) {
                 _ if world.flooded(cell) => "Deep flood water",
                 Salt::Fresh => "Fresh water",
                 Salt::Brackish => "Brackish water, not to drink",
                 Salt::Salty => "Salt water, not to drink",
             };
-            let shape = match kind {
+            let (east, south) = world.current(cell);
+            let shape = match length(east, south) {
                 _ if world.frozen(cell) => ", frozen",
-                Terrain::Ford => ", shallow",
+                speed if speed > 1.5 => ", very strong current",
+                speed if speed > 0.8 => ", strong current",
+                _ if !world.afloat(cell) => ", shallow",
                 _ => "",
             };
             format!("{salt}{shape}")
@@ -886,6 +918,8 @@ struct Dress {
     ice: bool,
     /// How the water runs, and whether it has just fallen from a higher level.
     stream: Option<Stream>,
+    /// Tiles that the lights on the water go in a second.
+    pace: f32,
     foam: bool,
     /// Seconds, for what moves.
     time: f32,
@@ -915,13 +949,19 @@ pub fn age_of(world: &Scape, cell: Cell) -> f32 {
 
 impl Dress {
     fn of(world: &Scape, cell: Cell, kind: Terrain, shade: u8, time: f32) -> Self {
-        let water = matches!(kind, Terrain::Water | Terrain::Ford);
+        let water = kind == Terrain::Water;
         let column = Some(cell).filter(|_| water);
         let column = column.and_then(|c| world.column(c.0, c.1));
         Self {
             shade,
             time,
             stream: column.and_then(|c| c.stream),
+            pace: if water {
+                let (east, south) = world.current(cell);
+                length(east, south).mul_add(1.6, 0.1).min(3.0)
+            } else {
+                0.0
+            },
             foam: water && falls(world, cell.offset((0, -1), 0), cell.2),
             look: match kind {
                 Terrain::Plant(plant) | Terrain::Sapling(plant) => {
@@ -946,10 +986,9 @@ fn falls(world: &Scape, cell: Cell, level: i16) -> bool {
 /// The small lights on the water. They go with the current.
 fn ripples(dress: Dress, block: impl Fn(f32, f32, f32, f32, u32), line: impl Fn([f32; 4])) {
     let luck = f32::from(dress.shade) / 256.0;
-    if let Some(Stream { flow, middle, way }) = dress.stream {
-        // A large river runs faster, and more so in its middle.
-        let pace = flow.sqrt().sqrt().mul_add(0.16, 0.25) * middle.mul_add(0.7, 0.3);
-        let along = dress.time.mul_add(pace, luck).fract();
+    if let Some(Stream { way, .. }) = dress.stream {
+        // Large rivers, their middle and above all floods run faster.
+        let along = dress.time.mul_add(dress.pace, luck).fract();
         let (east, south) = way;
         let aside = (luck * 7.0).fract() - 0.5;
         let (u, v) = (
@@ -1112,16 +1151,6 @@ fn decoration(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32)
                 block(0.1, 0.12, 0.14, 0.08, 0xa9_a3_92);
             }
         }
-        Terrain::Ford => {
-            for (u, v, w) in [
-                (-0.34, -0.26, 0.3),
-                (0.06, -0.08, 0.32),
-                (-0.26, 0.14, 0.34),
-            ] {
-                block(u, v + 0.05, w, 0.2, 0x5b_7f_80);
-                block(u, v, w, 0.18, 0xb4_b5_a4);
-            }
-        }
         // The foot of the tree draws the whole trunk.
         Terrain::Trunk(..) => {}
         Terrain::Ground | Terrain::Stone | Terrain::Ice if shade >= 44 => {}
@@ -1223,11 +1252,11 @@ pub fn surface_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 
     };
     match block {
         Block::Floor(_) if world.flooded(cell) => pick([0x7f_92_7a, 0x7a_8d_76, 0x85_97_7e], shade),
-        Block::Floor(Terrain::Water | Terrain::Ford) if world.frozen(cell) => {
+        Block::Floor(Terrain::Water) if world.frozen(cell) => {
             let ice = pick([0xb4_d3_e0, 0xbd_da_e5, 0xab_cc_db], shade);
             if white() { mix(ice, SNOW, 0.6) } else { ice }
         }
-        Block::Floor(Terrain::Water | Terrain::Ford) => {
+        Block::Floor(Terrain::Water) => {
             let color = bare_color(world, cell, block, shade);
             let turn = world.column(cell.0, cell.1).and_then(|column| column.turn);
             let high = turn.map_or(0.0, |turn| world.sky.stage(turn.flow));
@@ -1277,7 +1306,7 @@ fn bare_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 {
             if region.ocean() && world.shallow(cell.0, cell.1) {
                 return shallow_color(region);
             }
-            if matches!(kind, Terrain::Water | Terrain::Ford) && !region.ocean() {
+            if kind == Terrain::Water && !region.ocean() {
                 let (salt, bank) = world
                     .column(cell.0, cell.1)
                     .map_or((Salt::Fresh, 1.0), |c| (c.salt, c.bank));
@@ -1294,6 +1323,47 @@ fn bare_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 {
             ground_color(region, province, shade, &world.sky.band(cell.2))
         }
     }
+}
+
+/// The head of somebody who swims, and the rings that they leave on the water.
+fn swimmer(x: f32, y: f32, k: f32, time: f32) {
+    let block = |u: f32, v: f32, w: f32, h: f32, c| {
+        draw_rectangle(
+            u.mul_add(k, x),
+            v.mul_add(k, y),
+            w * k,
+            h * k,
+            Color::from_hex(c),
+        );
+    };
+    for shift in [0.0, 0.5] {
+        let age = time.mul_add(0.7, shift).fract();
+        let size = age.mul_add(9.0, 7.0) * k;
+        let ring = Color {
+            a: (1.0 - age) * 0.6,
+            ..FOAM
+        };
+        let middle = 1.0f32.mul_add(k, y);
+        draw_ellipse_lines(x, middle, size, size * 0.45, 0.0, 1.2 * k, ring);
+    }
+    block(-6.0, -9.0, 12.0, 10.0, 0x29_2c_35);
+    block(-5.0, -11.0, 10.0, 4.0, 0x29_2c_35);
+    block(-5.0, -8.0, 10.0, 5.0, 0xef_58_2c);
+    block(-4.0, -10.0, 8.0, 3.0, 0xff_79_30);
+    block(-4.0, -6.0, 8.0, 5.0, 0xff_df_a1);
+    for a in [-3.0, 1.0] {
+        block(a, -5.0, 2.0, 2.0, 0x28_29_38);
+    }
+    // The arms, one after the other.
+    let reach = (time * 5.0).sin() * 2.0;
+    block(-10.0, reach - 1.0, 4.0, 2.0, 0xff_df_a1);
+    block(6.0, -reach - 1.0, 4.0, 2.0, 0xff_df_a1);
+    draw_triangle(
+        vec2(5.0f32.mul_add(-k, x), 19.0f32.mul_add(-k, y)),
+        vec2(5.0f32.mul_add(k, x), 19.0f32.mul_add(-k, y)),
+        vec2(x, 13.0f32.mul_add(-k, y)),
+        GOLD,
+    );
 }
 
 fn explorer(x: f32, y: f32, k: f32) {
