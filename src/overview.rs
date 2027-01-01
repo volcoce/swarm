@@ -6,6 +6,7 @@ use crate::{
     ground::{mix, region_color, water_color},
     hud::{panel, plate},
     mapgen::{Planet, Scene, disk},
+    plans::{Key, Plan},
     player::Player,
     region::Salt,
     view::{GOLD, INK, WHITE, age_of, dpi, label, look_of, surface_color},
@@ -19,7 +20,11 @@ use macroquad::prelude::{
 const SIDE: u16 = 960;
 const DARK_ICE: u32 = 0x4c_76_94;
 
-pub struct Overview(Texture2D);
+pub struct Overview {
+    texture: Texture2D,
+    plan: Plan,
+    key: Key,
+}
 
 /// The crown that covers each column as seen from above: its height and its color.
 fn crowns(world: &World) -> Vec<(f32, u32)> {
@@ -179,10 +184,19 @@ pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16)) -> Color {
 }
 
 impl Overview {
-    pub fn of(world: &World) -> Self {
-        let texture = Texture2D::from_rgba8(SIDE, SIDE, &pixels(world));
+    pub fn of(world: &World, plan: Plan) -> Self {
+        let (colors, key) = if plan == Plan::Ground {
+            (pixels(world), Key::None)
+        } else {
+            plan.paint(world)
+        };
+        let texture = Texture2D::from_rgba8(SIDE, SIDE, &colors);
         texture.set_filter(FilterMode::Linear);
-        Self(texture)
+        Self { texture, plan, key }
+    }
+
+    pub const fn plan(&self) -> Plan {
+        self.plan
     }
 
     pub fn draw(&self, world: &World, player: &Player) {
@@ -196,7 +210,7 @@ impl Overview {
             ..DrawTextureParams::default()
         };
         draw_texture_ex(
-            &self.0,
+            &self.texture,
             left,
             top,
             macroquad::prelude::Color::new(1.0, 1.0, 1.0, 1.0),
@@ -236,11 +250,14 @@ impl Overview {
             3.0 * d,
             WHITE,
         );
-        plate(
-            &format!("{}   Tab  Close", world.sky.season()),
-            left + 14.0,
-            top / d + 14.0,
-            WHITE,
-        );
+        plate("Tab  Close", 14.0, 14.0, WHITE);
+        let mut line = 52.0;
+        for (plan, name) in Plan::ALL {
+            let color = if plan == self.plan { GOLD } else { WHITE };
+            let key = if plan == self.plan.next() { "V" } else { " " };
+            plate(&format!("{key}  {name}"), 14.0, line, color);
+            line += 34.0;
+        }
+        self.key.draw();
     }
 }

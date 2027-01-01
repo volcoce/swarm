@@ -67,8 +67,12 @@ impl Default for View {
     }
 }
 
+/// How large the words and the panels are drawn. Macroquad already counts in points of the same size
+/// on all screens, Retina or not. They only get smaller where a small window would cut them.
 pub fn dpi() -> f32 {
-    macroquad::miniquad::window::dpi_scale()
+    (screen_height() / 680.0)
+        .min(screen_width() / 1_000.0)
+        .clamp(0.5, 1.0)
 }
 pub fn label(text: &str, x: f32, y: f32, color: Color) {
     let d = dpi();

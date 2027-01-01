@@ -288,7 +288,7 @@ fn controls(wide: f32, high: f32) {
         ("Right drag", "Look around"),
         ("Space", "Back to the player"),
         ("R / F", "Cut the ground a level up / down"),
-        ("Tab", "Map of the ground around you"),
+        ("Tab", "Map around you, V for other maps"),
         ("P", "Map of the planet"),
         ("Esc", "Stop"),
         ("I", "Debug"),

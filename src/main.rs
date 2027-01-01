@@ -12,6 +12,7 @@ mod layers;
 mod mapgen;
 mod overview;
 mod picker;
+mod plans;
 mod plants;
 mod player;
 mod region;
@@ -30,6 +31,7 @@ use macroquad::prelude::{
 use mapgen::{Atlas, Planet};
 use overview::Overview;
 use picker::{Picker, Ready, Wish};
+use plans::Plan;
 use player::Player;
 use std::sync::{
     Arc,
@@ -217,8 +219,8 @@ impl Game {
         let Cell(x, y, _) = self.player.cell;
         let place = self.world.anchor.at(x, y);
         self.world.sky.travel(self.atlas.site(place));
-        if self.view.overview.is_some() {
-            self.view.overview = Some(Overview::of(&self.world));
+        if let Some(plan) = self.view.overview.as_ref().map(Overview::plan) {
+            self.view.overview = Some(Overview::of(&self.world, plan));
         }
     }
 
@@ -252,10 +254,15 @@ impl Game {
         if is_key_pressed(KeyCode::Tab) {
             view.hud.help = false;
             view.overview = if view.overview.is_none() {
-                Some(Overview::of(world))
+                Some(Overview::of(world, Plan::default()))
             } else {
                 None
             };
+        }
+        if let Some(plan) = view.overview.as_ref().map(Overview::plan) {
+            if is_key_pressed(KeyCode::V) {
+                view.overview = Some(Overview::of(world, plan.next()));
+            }
         }
         if is_key_pressed(KeyCode::T) {
             world.sky.hurry();
@@ -307,11 +314,12 @@ impl Game {
             view.hud.tick(world, player, mouse, dt);
         }
         // When the time is sped up, the seasons also pass on the map, one day after the other.
-        if view.overview.is_some() && world.sky.speed() > 1 {
+        let plan = view.overview.as_ref().map(Overview::plan);
+        if let Some(plan) = plan.filter(|_| world.sky.speed() > 1) {
             let day = world.sky.day();
             world.sky.tick(dt);
             if world.sky.day() != day {
-                view.overview = Some(Overview::of(world));
+                view.overview = Some(Overview::of(world, plan));
             }
         }
         view.draw(world, player, mouse);
