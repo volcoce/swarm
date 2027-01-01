@@ -23,7 +23,7 @@ use std::{collections::HashMap, sync::Arc};
 /// Levels in a band of height that shares its plants.
 const STEP: i16 = 40;
 /// Kinds of plants in a layer of a place.
-const KINDS: usize = 9;
+const KINDS: usize = 14;
 /// Columns along a square that shares its climate.
 const BLOCK: i16 = 160;
 /// How the plants came before the game: steps, and years in each.
@@ -63,7 +63,7 @@ pub struct Flora<'a> {
     datum: i16,
     anchor: Anchor,
     /// How well each kind of plant has done around there.
-    luck: [f32; 256],
+    luck: Vec<f32>,
     /// The kinds of places, and the number of that of each column.
     pub sites: Arc<Vec<Site>>,
     pub site: Grid<u32>,
@@ -79,13 +79,16 @@ impl<'a> Flora<'a> {
             frame: scene.frame,
             datum,
             anchor: scene.anchor,
-            luck: std::array::from_fn(|n| {
-                let n = u8::try_from(n).unwrap_or(0);
-                let wide = scene.anchor.with(scene.anchor.seed.wrapping_add(977));
-                wide.smooth(0.0, 0.0, 6_000.0, n)
-                    .mul_add(0.9, 0.5)
-                    .clamp(0.0, 1.0)
-            }),
+            luck: Plant::all()
+                .map(|plant| {
+                    let [low, high] = plant.number().to_le_bytes();
+                    let salt = u16::from(high).wrapping_mul(131).wrapping_add(977);
+                    let wide = scene.anchor.with(scene.anchor.seed.wrapping_add(salt));
+                    wide.smooth(0.0, 0.0, 6_000.0, low)
+                        .mul_add(0.9, 0.5)
+                        .clamp(0.0, 1.0)
+                })
+                .collect(),
             sites: Arc::default(),
             site: Grid::new(0),
             boulder: Grid::new(false),
@@ -200,7 +203,9 @@ impl<'a> Flora<'a> {
             region,
             Region::Savanna(_) | Region::Shrubland(_) | Region::Grassland(_)
         );
-        Site::new(found, room(region, edge, damp, &year), burns && damp < 2.0)
+        let room = room(region, edge, damp, &year);
+        let rich = rich(region, edge, kind.soil);
+        Site::new(found, room, rich, burns && damp < 2.0)
     }
 
     /// Finds the kind of each column, and lets the plants settle there.
@@ -326,6 +331,25 @@ const fn soil(region: Region, rock: Rock) -> Soil {
         (_, Rock::Limestone) => Soil::Lime,
         (_, Rock::Granite | Rock::Gneiss) => Soil::Acid,
         _ => Soil::Plain,
+    }
+}
+
+/// How much food the soil holds, 1 for a good one.
+const fn rich(region: Region, edge: Edge, soil: Soil) -> f32 {
+    match (region, edge) {
+        // Rivers leave silt on their banks.
+        (_, Edge::Fresh) => 1.2,
+        (Region::SandDesert | Region::Beach | Region::Snow | Region::Mountain, _) => 0.45,
+        (Region::Wasteland | Region::Badlands | Region::Tundra, _) => 0.5,
+        // Grass builds a deep soil.
+        (Region::Grassland(_), _) => 1.15,
+        // The warm rain washes the food out of the ground.
+        (Region::MoistBroadleaf, _) => 0.8,
+        _ => match soil {
+            Soil::Plain => 1.0,
+            Soil::Lime => 0.9,
+            Soil::Acid => 0.65,
+        },
     }
 }
 

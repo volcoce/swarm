@@ -1,10 +1,14 @@
 //! How plants live next to each other: they sow, grow up, take each other's light, age and die. One
 //! step stands for some years. What happens to a column only depends on those close to it and on
 //! its place on the planet, so that two pieces of ground that overlap agree about the plants there.
+//!
+//! A plant needs light, water and food from the soil, and the scarcest of the three decides how fast
+//! it grows and whether it lives on. Crowns take the light of those below, and roots the water and
+//! the food of those around.
 
 use crate::{
     mapgen::{Anchor, column},
-    plants::{Layer, Plant},
+    plants::{Layer, Plant, Species},
 };
 use std::sync::Arc;
 
@@ -18,10 +22,15 @@ const WILD: i16 = 40;
 /// The furthest that seeds fall and that crowns reach, in columns.
 const FAR: i16 = 6;
 const CROWN: i16 = 4;
+/// The furthest that roots reach, in columns. They go a little beyond the crown.
+const ROOT: i16 = 5;
 /// Height in meters from which a tree blocks the way.
 pub const TRUNK: f32 = 2.5;
 /// New plants of each layer in a year, for each free column.
-const BIRTHS: [f32; 3] = [0.03, 0.03, 0.2];
+const BIRTHS: [f32; 3] = [0.03, 0.03, 0.25];
+/// Years that a stand of plants lasts at least. Those that live for a year or two come up again from
+/// their own seeds at the same place.
+const STAND: i16 = 12;
 /// Close columns that may send a seed.
 const DRAWS: u8 = 8;
 
@@ -51,6 +60,8 @@ pub struct Site {
     seeds: [Vec<(Plant, f32)>; 3],
     /// How much of the ground the water lets each layer cover. Crowns may overlap.
     room: [f32; 3],
+    /// How rich the soil is, 1 for a good one.
+    rich: f32,
     /// Whether it burns in the dry season.
     burns: bool,
 }
@@ -67,8 +78,8 @@ const fn rank(layer: Layer) -> usize {
 
 impl Site {
     /// The plants of the three layers that suit a place, with their shares.
-    pub fn new(found: [Vec<(Plant, f32)>; 3], room: [f32; 3], burns: bool) -> Self {
-        let mut fit = vec![0; 256];
+    pub fn new(found: [Vec<(Plant, f32)>; 3], room: [f32; 3], rich: f32, burns: bool) -> Self {
+        let mut fit = vec![0; Plant::all().count()];
         for list in &found {
             let best = list.iter().map(|f| f.1).fold(0.0, f32::max).max(1e-6);
             for (plant, share) in list {
@@ -92,6 +103,7 @@ impl Site {
             fit,
             seeds,
             room,
+            rich,
             burns,
         }
     }
@@ -149,8 +161,51 @@ struct Shade {
     /// Height and crown of the tree of a column.
     trees: Vec<(f32, f32)>,
     dim: Vec<f32>,
+    /// The water and the food that the roots of the others take in each column. Food is below zero
+    /// where they leave more than they take.
+    roots: Vec<(f32, f32)>,
     /// How much of each square the layers cover.
     squares: Vec<[f32; 3]>,
+}
+
+/// The share of its needs that a plant finds in a column, from 0 to 1.
+#[derive(Clone, Copy, Debug)]
+pub struct Needs {
+    pub light: f32,
+    pub water: f32,
+    pub food: f32,
+}
+
+impl Needs {
+    /// What a plant finds where others stand around.
+    fn of(species: &Species, site: &Site, light: f32, (drunk, eaten): (f32, f32)) -> Self {
+        let share = |left: f32, need: f32| (left / need.max(0.01)).clamp(0.0, 1.0);
+        let (thirst, hunger) = (species.thirst(), species.hunger());
+        // The water that carries the trees of a place. Low plants drink the rain before it sinks.
+        // Wet places have more than enough, and there the trees fight for light.
+        let room = site.room(Layer::Tree);
+        let water = room.mul_add(room.mul_add(0.8, 1.3), 0.15);
+        let water = match species.layer() {
+            Layer::Tree => water - drunk,
+            _ => drunk.mul_add(-0.5, water + 0.2),
+        };
+        Self {
+            light: share(light, species.light),
+            water: share(water, thirst * 0.3),
+            food: share(site.rich.mul_add(2.0, -eaten), hunger * 0.5),
+        }
+    }
+
+    /// The scarcer of what the roots find.
+    const fn soil(self) -> f32 {
+        self.water.min(self.food)
+    }
+
+    /// How fast a plant grows, from 0 to 1. Light that only keeps it alive does not make it tall.
+    fn speed(self) -> f32 {
+        let bright = self.light.mul_add(1.25, -0.25).max(0.0);
+        bright.min(self.soil())
+    }
 }
 
 /// Random numbers that belong to a column in a year.
@@ -180,6 +235,15 @@ fn light(dim: f32) -> f32 {
 fn taken(far: f32, crown: f32) -> f32 {
     let share = far / (crown + 0.7);
     share.mul_add(-share, 1.0).max(0.0) * 0.8
+}
+
+/// How much of a column the roots of a plant use, from the reach of its crown and the distance.
+fn pull(far: f32, crown: f32) -> f32 {
+    let reach = crown + 1.0;
+    let share = far / reach;
+    // All columns together add up to the ground that the crown covers.
+    let most = 2.0 * crown * crown / (reach * reach);
+    share.mul_add(-share, 1.0).max(0.0) * most
 }
 
 /// The columns around one, with their distance.
@@ -323,11 +387,12 @@ impl Growth {
         }
     }
 
-    fn shade(&self, now: f32, crowns: &[(i16, i16, f32)]) -> Shade {
+    fn shade(&self, now: f32, around: &[(i16, i16, f32)]) -> Shade {
         let wide = self.squares_along();
         let mut shade = Shade {
             trees: vec![(0.0, 0.0); self.lives.len()],
             dim: vec![0.0; self.lives.len()],
+            roots: vec![(0.0, 0.0); self.lives.len()],
             squares: vec![[0.0; 3]; wide.saturating_mul(wide)],
         };
         for ((x, y), life) in self.columns().zip(&self.lives) {
@@ -337,14 +402,35 @@ impl Growth {
             let species = life.plant.species();
             let layer = species.layer();
             let mut part = 1.0;
+            let height = life.height(now);
+            let crown = species.crown(height);
+            if layer != Layer::Herb || species.feeds {
+                let wide = match layer {
+                    Layer::Tree => crown,
+                    Layer::Bush => (height * 0.3).min(1.0),
+                    Layer::Herb => 0.5,
+                };
+                // Those that feed the soil, such as beans and alders, take their own from the air.
+                let eaten = if species.feeds {
+                    -0.5
+                } else {
+                    species.hunger()
+                };
+                for (dx, dy, far) in around.iter().filter(|c| c.2 < wide + 1.0) {
+                    let slot = self.slot(x.saturating_add(*dx), y.saturating_add(*dy));
+                    if let Some(roots) = slot.and_then(|s| shade.roots.get_mut(s)) {
+                        let pull = pull(*far, wide);
+                        roots.0 += pull * species.thirst();
+                        roots.1 += pull * eaten;
+                    }
+                }
+            }
             if layer == Layer::Tree {
-                let height = life.height(now);
-                let crown = species.crown(height);
                 part = (crown * crown).mul_add(std::f32::consts::PI, 0.2);
                 if let Some(slot) = self.slot(x, y).and_then(|s| shade.trees.get_mut(s)) {
                     *slot = (height, crown);
                 }
-                for (dx, dy, far) in crowns.iter().filter(|c| c.2 < crown + 0.7) {
+                for (dx, dy, far) in around.iter().filter(|c| c.2 < crown + 0.7) {
                     let slot = self.slot(x.saturating_add(*dx), y.saturating_add(*dy));
                     if let Some(dim) = slot.and_then(|s| shade.dim.get_mut(s)) {
                         *dim += taken(*far, crown);
@@ -392,7 +478,7 @@ impl Growth {
         self.now = self.now.saturating_add(years);
         let (now, years) = (f32::from(self.now), f32::from(years));
         let crowns = around(CROWN);
-        let shade = self.shade(now, &crowns);
+        let shade = self.shade(now, &around(ROOT));
         // Other luck each year.
         let turn = u16::from_le_bytes(self.now.to_le_bytes()).wrapping_mul(977);
         let anchor = self
@@ -410,25 +496,45 @@ impl Growth {
             let luck = Luck { anchor, x, y };
             let life = self.lives.get(slot).copied().flatten();
             let dim = shade.dim.get(slot).copied().unwrap_or(0.0);
+            let roots = shade.roots.get(slot).copied().unwrap_or_default();
             let full = shade.squares.get(self.square(x, y));
             let full = full.copied().unwrap_or_default();
             let struck = blows.iter().any(|blow| {
                 let (dx, dy) = (f32::from(x) - blow.x, f32::from(y) - blow.y);
                 dx.mul_add(dx, dy * dy) < blow.reach * blow.reach
             });
-            let life = life.filter(|life| {
-                let place = Place {
-                    site,
-                    shade: &shade,
-                    crowns: &crowns,
-                    dim,
-                    crowded: full.first().copied().unwrap_or(0.0),
-                    struck,
-                    trail,
+            let life = life.and_then(|life| {
+                let species = life.plant.species();
+                let dim = if species.tree() {
+                    self.over(luck, life.height(now), &shade, &crowns)
+                } else {
+                    dim
                 };
-                !self.dies(*life, luck, &place, (now, years))
+                let needs = Needs::of(species, site, light(dim), roots);
+                let falls = struck && Self::falls(life, luck, site, now);
+                let closed = trail && species.tree();
+                if falls || closed || self.dies(life, luck, needs, (now, years)) {
+                    return None;
+                }
+                let born = life
+                    .born
+                    .saturating_add(lost(life, luck, needs, (now, years)));
+                // Short-lived plants stand for their children too.
+                let born = if species.years < STAND {
+                    born.max(self.now.saturating_sub(species.years))
+                } else {
+                    born
+                };
+                Some(Life { born, ..life })
             });
-            let sown = self.sown(luck, site, life, (dim, full, trail), (now, years));
+            let place = Place {
+                site,
+                light: light(dim),
+                roots,
+                full,
+                trail,
+            };
+            let sown = self.sown(luck, &place, life, (now, years));
             if let Some(own) = next.get_mut(slot) {
                 *own = sown.or(life);
             }
@@ -436,48 +542,42 @@ impl Growth {
         self.lives = next;
     }
 
-    fn dies(&self, life: Life, luck: Luck, place: &Place, (now, years): (f32, f32)) -> bool {
-        let species = life.plant.species();
-        let (age, height) = (life.age(now), life.height(now));
-        let tree = species.layer() == Layer::Tree;
+    /// Whether a storm or a fire takes a plant that it strikes.
+    fn falls(life: Life, luck: Luck, site: &Site, now: f32) -> bool {
+        let (tree, height) = (life.plant.tree(), life.height(now));
+        if site.burns {
+            // A fire leaves the tallest trees, which have thick bark.
+            !tree || height < 6.0 || luck.share(155) < 0.3
+        } else {
+            tree && height > 9.0 && luck.share(155) < 0.85
+        }
+    }
+
+    fn dies(&self, life: Life, luck: Luck, needs: Needs, (now, years): (f32, f32)) -> bool {
         // Each one has its own old age.
         let own = self.anchor.chance(luck.x, luck.y, 153).mul_add(0.6, 0.6);
-        let span = f32::from(species.years);
-        if age > span * own || tree && place.trail {
+        let span = f32::from(life.plant.species().years.max(STAND));
+        if life.age(now) > span * own {
             return true;
         }
-        if place.struck {
-            let falls = if place.site.burns {
-                // A fire leaves the tallest trees, which have thick bark.
-                !tree || height < 6.0 || luck.share(155) < 0.3
-            } else {
-                tree && height > 9.0 && luck.share(155) < 0.85
-            };
-            if falls {
-                return true;
-            }
-        }
-        let dim = if tree {
-            self.over(luck, height, place)
+        let tree = life.plant.tree();
+        let dark = (1.0 - needs.light) * if tree { 0.08 } else { 0.2 };
+        let poor = (1.0 - needs.soil()) * 0.04;
+        // Each year, a stand of short-lived plants has to start again from its seeds.
+        let weak = if life.plant.species().years < STAND {
+            0.05
         } else {
-            place.dim
+            0.0
         };
-        let dark = (1.0 - light(dim) / species.light.max(0.01)).max(0.0);
-        let mut risk = dark.mul_add(if tree { 0.08 } else { 0.2 }, 0.2 / span);
-        let room = place.site.room(Layer::Tree);
-        if tree && place.crowded > room.mul_add(1.3, 0.1) {
-            // Too little water for all of them.
-            risk += 0.02;
-        }
-        luck.share(154) < risk * years
+        luck.share(154) < (0.2 / span + weak + dark + poor) * years
     }
 
     /// How much the taller trees around shade a tree.
-    fn over(&self, luck: Luck, height: f32, place: &Place) -> f32 {
+    fn over(&self, luck: Luck, height: f32, shade: &Shade, crowns: &[(i16, i16, f32)]) -> f32 {
         let mut dim = 0.0;
-        for (dx, dy, far) in place.crowns {
+        for (dx, dy, far) in crowns {
             let slot = self.slot(luck.x.saturating_add(*dx), luck.y.saturating_add(*dy));
-            let tree = slot.and_then(|s| place.shade.trees.get(s));
+            let tree = slot.and_then(|s| shade.trees.get(s));
             if let Some((_, crown)) = tree.filter(|t| t.0 > height * 1.1) {
                 dim += taken(*far, *crown);
             }
@@ -489,16 +589,15 @@ impl Growth {
     fn sown(
         &self,
         luck: Luck,
-        site: &Site,
+        place: &Place,
         life: Option<Life>,
-        (dim, full, trail): (f32, [f32; 3], bool),
         (now, years): (f32, f32),
     ) -> Option<Life> {
         let own = life.map_or(3, |life| rank(life.plant.species().layer()));
-        for ((layer, births), full) in LAYERS.into_iter().zip(BIRTHS).zip(full) {
+        for ((layer, births), full) in LAYERS.into_iter().zip(BIRTHS).zip(place.full) {
             let number = rank(layer);
-            let room = site.room(layer);
-            if number >= own || room <= 0.0 || trail && layer == Layer::Tree {
+            let room = place.site.room(layer);
+            if number >= own || room <= 0.0 || place.trail && layer == Layer::Tree {
                 continue;
             }
             // Some come up in the shade of the others, and wait for a gap.
@@ -508,7 +607,7 @@ impl Growth {
             if pick >= births * room.min(1.0) * free * years {
                 continue;
             }
-            let found = self.seed(luck, site, layer, (light(dim), now), purpose);
+            let found = self.seed(luck, place, (layer, now), purpose);
             if let Some(plant) = found {
                 // It came up at some time during these years.
                 let since = column(luck.share(156) * years).unwrap_or(0);
@@ -525,16 +624,20 @@ impl Growth {
     fn seed(
         &self,
         luck: Luck,
-        site: &Site,
-        layer: Layer,
-        (light, now): (f32, f32),
+        place: &Place,
+        (layer, now): (Layer, f32),
         purpose: u8,
     ) -> Option<Plant> {
         // Where there is enough light, the plants that need more of it grow faster.
         let worth = |plant: Plant| {
-            let need = plant.species().light;
-            let lit = if light >= need { need + 0.15 } else { 0.004 };
-            site.fit(plant) * lit * 2.0
+            let species = plant.species();
+            let needs = Needs::of(species, place.site, place.light, place.roots);
+            let lit = if needs.light >= 1.0 {
+                species.light + 0.15
+            } else {
+                0.004
+            };
+            place.site.fit(plant) * lit * 2.0 * needs.soil().mul_add(0.9, 0.1)
         };
         let mut found = [(None, 0.0_f32); 10];
         let mut slots = found.iter_mut();
@@ -563,7 +666,7 @@ impl Growth {
         let few = if layer == Layer::Tree { 0.08 } else { 0.3 };
         for draw in [180_u8, 181] {
             let pick = luck.share(purpose.saturating_add(draw));
-            if let Some((plant, slot)) = site.draw(layer, pick).zip(slots.next()) {
+            if let Some((plant, slot)) = place.site.draw(layer, pick).zip(slots.next()) {
                 let stray = plant.species().seeds.stray();
                 *slot = (Some(plant), worth(plant) * stray * few);
             }
@@ -587,14 +690,24 @@ impl Growth {
     }
 }
 
-/// What decides whether a plant lives on.
+/// What a column offers to the seeds that fall there.
 struct Place<'a> {
     site: &'a Site,
-    shade: &'a Shade,
-    crowns: &'a [(i16, i16, f32)],
-    dim: f32,
-    /// How much of the square the crowns cover.
-    crowded: f32,
-    struck: bool,
+    light: f32,
+    /// The water and the food that the roots of the others take.
+    roots: (f32, f32),
+    /// How much of the square around each layer covers.
+    full: [f32; 3],
     trail: bool,
+}
+
+/// Years of growth that a tree or a bush loses when it lacks something. It stays small meanwhile,
+/// and grows on once there is a gap.
+fn lost(life: Life, luck: Luck, needs: Needs, (now, years): (f32, f32)) -> i16 {
+    let species = life.plant.species();
+    if species.layer() == Layer::Herb || life.age(now) >= species.grown() {
+        return 0;
+    }
+    let lost = (1.0 - needs.speed()) * years;
+    column((lost + luck.share(157)).floor().min(years)).unwrap_or(0)
 }

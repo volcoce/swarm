@@ -182,7 +182,7 @@ pub fn draw(
         trees(&brush, species.form, look, paint);
     } else if matches!(species.form, Form::Bush | Form::Heath | Form::Pads) {
         bushes(&brush, species.form, look, paint);
-    } else if white && !matches!(species.form, Form::Reed | Form::Tuft) {
+    } else if white && !matches!(species.form, Form::Reed | Form::Tuft | Form::Grain) {
         // The snow covers the smallest ones.
     } else {
         herbs(&brush, species.form, look, paint, species.head);
@@ -498,17 +498,61 @@ fn bushes(brush: &Brush, form: Form, look: &Look, paint: Paint) {
     }
 }
 
+/// Thin leaves and stalks: where they stand, how far they lean, and their height.
+fn stems(brush: &Brush, list: &[(f32, f32, f32)], paint: Paint) {
+    for (index, (u, lean, high)) in list.iter().enumerate() {
+        let hues = [paint.leaf, paint.light, paint.dark];
+        let hex = hues.get(index.rem_euclid(3)).copied();
+        let hex = hex.unwrap_or(paint.leaf);
+        brush.line((*u, 0.22), (u + lean, 0.22 - high), 0.055, hex);
+    }
+}
+
+/// Stalks with ears, and stems that creep.
+fn crops(brush: &Brush, form: Form, look: &Look, paint: Paint) {
+    let Paint {
+        leaf, light, dark, ..
+    } = paint;
+    if form == Form::Grain {
+        let list = [
+            (-0.18, -0.07, 0.44),
+            (-0.07, -0.02, 0.56),
+            (0.04, 0.03, 0.5),
+            (0.15, 0.09, 0.42),
+        ];
+        stems(brush, &list, paint);
+        // The ears are green until they ripen.
+        let ear = look.fruit.unwrap_or(light);
+        for (u, lean, high) in list {
+            let top = (u + lean, 0.24 - high);
+            brush.line(top, (lean.mul_add(0.6, top.0), top.1 - 0.15), 0.085, ear);
+        }
+        return;
+    }
+    brush.line((-0.3, 0.16), (-0.04, 0.02), 0.035, dark);
+    brush.line((-0.04, 0.02), (0.3, 0.1), 0.035, dark);
+    for (u, v, c) in [
+        (-0.27, 0.07, dark),
+        (-0.15, 0.17, leaf),
+        (-0.1, -0.04, light),
+        (0.05, 0.13, dark),
+        (0.13, -0.03, leaf),
+        (0.27, 0.05, light),
+    ] {
+        brush.dot(u, v, 0.085, c);
+    }
+    for (color, side) in [(look.bloom, 0.08), (look.fruit, 0.13)] {
+        if let Some(hex) = color {
+            brush.spots(&[(-0.2, 0.12), (0.02, 0.03), (0.2, 0.13)], side, hex);
+        }
+    }
+}
+
 fn herbs(brush: &Brush, form: Form, look: &Look, paint: Paint, head: Option<u32>) {
     let Paint {
         leaf, light, dark, ..
     } = paint;
-    let blades = |list: &[(f32, f32, f32)]| {
-        for (index, (u, lean, high)) in list.iter().enumerate() {
-            let c = [leaf, light, dark].get(index.rem_euclid(3)).copied();
-            let c = c.unwrap_or(leaf);
-            brush.line((*u, 0.22), (u + lean, 0.22 - high), 0.055, c);
-        }
-    };
+    let blades = |list: &[(f32, f32, f32)]| stems(brush, list, paint);
     match form {
         Form::Tuft => {
             let list = [
@@ -537,6 +581,7 @@ fn herbs(brush: &Brush, form: Form, look: &Look, paint: Paint, head: Option<u32>
                 }
             }
         }
+        Form::Grain | Form::Vine => crops(brush, form, look, paint),
         Form::Fern | Form::Rosette => {
             let wide = if form == Form::Fern { 0.06 } else { 0.09 };
             for (to, c) in [

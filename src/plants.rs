@@ -43,6 +43,9 @@ pub enum Form {
     Moss,
     Tuft,
     Reed,
+    /// Stalks with ears, and stems that creep or climb.
+    Grain,
+    Vine,
 }
 
 /// The three heights of the plants of a place.
@@ -145,7 +148,7 @@ pub mod lands {
 }
 
 /// How much a plant of another part of the world is worth. It only counts where no other can live.
-const STRANGER: f32 = 0.01;
+const STRANGER: f32 = 0.003;
 
 /// Something that a plant only shows for some months. They are those of the northern half.
 #[derive(Clone, Copy, Debug)]
@@ -188,6 +191,8 @@ pub struct Species {
     /// The color of the head of a reed.
     pub head: Option<u32>,
     food: bool,
+    /// Whether it leaves food in the soil, as beans and alders do with that of the air.
+    pub feeds: bool,
 }
 
 impl Species {
@@ -214,6 +219,7 @@ impl Species {
             out: None,
             head: None,
             food: false,
+            feeds: false,
         }
     }
 
@@ -295,6 +301,30 @@ impl Species {
         Self { food: true, ..self }
     }
 
+    pub const fn feeds(self) -> Self {
+        Self {
+            feeds: true,
+            ..self
+        }
+    }
+
+    /// How much water it takes, around 1. Those of dry lands save it.
+    pub fn thirst(&self) -> f32 {
+        self.wet.0.clamp(0.15, 2.0).sqrt()
+    }
+
+    /// How much food it takes from the soil, around 1. Those that grow fast need more, and those of
+    /// sour soils make do with less.
+    pub fn hunger(&self) -> f32 {
+        let speed = match self.layer() {
+            Layer::Tree => (self.high / self.grown() * 1.2).sqrt().clamp(0.5, 1.4),
+            _ if self.years <= 2 => 1.2,
+            _ => 0.8,
+        };
+        let sour = self.soil == Soil::Acid;
+        speed * if sour { 0.75 } else { 1.0 }
+    }
+
     pub const fn layer(&self) -> Layer {
         match self.form {
             Form::Bush | Form::Heath | Form::Pads => Layer::Bush,
@@ -305,7 +335,9 @@ impl Species {
             | Form::Mushroom
             | Form::Moss
             | Form::Tuft
-            | Form::Reed => Layer::Herb,
+            | Form::Reed
+            | Form::Grain
+            | Form::Vine => Layer::Herb,
             _ => Layer::Tree,
         }
     }
@@ -385,7 +417,7 @@ pub struct Habitat<'a> {
 
 /// A plant, by its place in the list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct Plant(u8);
+pub struct Plant(u16);
 
 const FIRST: &Species = {
     let [first, ..] = &SPECIES;
@@ -394,7 +426,7 @@ const FIRST: &Species = {
 
 impl Plant {
     pub fn all() -> impl Iterator<Item = Self> {
-        (0..=u8::MAX)
+        (0..=u16::MAX)
             .take_while(|n| usize::from(*n) < SPECIES.len())
             .map(Self)
     }
@@ -404,7 +436,7 @@ impl Plant {
         Self::all().find(|p| p.name() == name)
     }
 
-    pub const fn number(self) -> u8 {
+    pub const fn number(self) -> u16 {
         self.0
     }
 
