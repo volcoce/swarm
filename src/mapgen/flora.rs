@@ -5,7 +5,7 @@ use super::{
     LEVEL,
     climate::LAPSE,
     koppen::Year,
-    noise::{chance, rough, smooth},
+    noise::Anchor,
     planet::Planet,
     scene::{AREA, Scene},
 };
@@ -40,28 +40,36 @@ enum Edge {
 type Palette = Vec<(Plant, f32)>;
 
 pub struct Flora {
-    /// The year of the area at level 0.
+    /// The year of the plot at the sea, and the levels from there to level 0.
     year: Year,
-    seed: u16,
+    datum: i16,
+    anchor: Anchor,
+    /// How well each kind of plant does around there.
+    luck: [f32; 256],
     known: HashMap<(Region, Edge, i16, Layer), Palette>,
 }
 
 impl Flora {
-    pub fn of(planet: &Planet, scene: &Scene, base: f32) -> Self {
-        let year = scene.year(planet, 0, 0);
-        let height = scene.ground.get(0, 0).unwrap_or(0.0).max(0.0);
+    pub fn of(planet: &Planet, scene: &Scene, datum: i16) -> Self {
+        let (u, v) = scene.frame.middle;
         Self {
-            year: Year {
-                warmth: ((height - base) / LEVEL).mul_add(LAPSE, year.warmth),
-                ..year
-            },
-            seed: scene.seed(planet),
+            year: planet.year_at(u, v, 0.0),
+            datum,
+            anchor: scene.anchor,
+            luck: std::array::from_fn(|n| {
+                let n = u8::try_from(n).unwrap_or(0);
+                let wide = scene.anchor.with(scene.anchor.seed.wrapping_add(977));
+                wide.smooth(0.0, 0.0, 6_000.0, n)
+                    .mul_add(0.9, 0.5)
+                    .clamp(0.0, 1.0)
+            }),
             known: HashMap::new(),
         }
     }
 
     /// The year at a level.
     fn at(&self, level: i16) -> Year {
+        let level = level.saturating_add(self.datum);
         Year {
             warmth: (f32::from(level) * AREA / LEVEL).mul_add(-LAPSE, self.year.warmth),
             ..self.year
@@ -70,9 +78,10 @@ impl Flora {
 
     /// The plants of a layer at a place. No two areas share the same ones in the same numbers.
     fn palette(&mut self, region: Region, edge: Edge, level: i16, layer: Layer) -> &Palette {
-        let height = level.div_euclid(STEP);
-        let year = self.at(height.saturating_mul(STEP));
-        let seed = self.seed;
+        // The same bands of height in all plots.
+        let height = level.saturating_add(self.datum).div_euclid(STEP);
+        let year = self.at(height.saturating_mul(STEP).saturating_sub(self.datum));
+        let luck = &self.luck;
         self.known
             .entry((region, edge, height, layer))
             .or_insert_with(|| {
@@ -85,7 +94,10 @@ impl Flora {
                 };
                 let mut found = Plant::suited(&year, homes, |p| p.species().layer() == layer);
                 for (plant, share) in &mut found {
-                    let luck = chance(i16::from(plant.number()), 0, 32, seed);
+                    let luck = luck
+                        .get(usize::from(plant.number()))
+                        .copied()
+                        .unwrap_or(0.5);
                     *share *= (luck * luck).mul_add(1.8, 0.2);
                 }
                 found.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
@@ -96,7 +108,7 @@ impl Flora {
 
     /// One plant of a layer. Plants of a kind stand together.
     fn choose(&mut self, (x, y): (i16, i16), place: (Region, Edge, i16), layer: Layer) -> Terrain {
-        let seed = self.seed;
+        let anchor = self.anchor;
         let (region, edge, level) = place;
         let scale = match layer {
             Layer::Tree => 26.0,
@@ -107,13 +119,13 @@ impl Flora {
         let mut sum = 0.0;
         let mut shares = [0.0_f32; KINDS];
         for (slot, (plant, share)) in shares.iter_mut().zip(palette) {
-            let seed = seed.wrapping_add(977);
-            let patch = smooth(f32::from(x), f32::from(y), scale, plant.number(), seed);
+            let anchor = anchor.with(anchor.seed.wrapping_add(977));
+            let patch = anchor.smooth(f32::from(x), f32::from(y), scale, plant.number());
             let patch = (patch + 0.45).max(0.08);
             *slot = share * patch * patch * patch;
             sum += *slot;
         }
-        let pick = chance(x, y, 11, seed) * sum;
+        let pick = anchor.chance(x, y, 11) * sum;
         let mut limit = 0.0;
         for (share, (plant, _)) in shares.iter().zip(palette) {
             limit += share;
@@ -138,10 +150,10 @@ impl Flora {
             boulders,
             bushes,
             herbs,
-        } = cover(x, y, region, self.seed);
+        } = cover(x, y, region, self.anchor);
         // Fresh water feeds its banks, even in a desert.
         let frozen = homes(region).is_empty() || region.peak();
-        let reach = chance(x, y, 12, self.seed).mul_add(3.0, 1.5);
+        let reach = self.anchor.chance(x, y, 12).mul_add(3.0, 1.5);
         let edge = match water {
             _ if frozen || region.wetland() && region.salty() => Edge::Dry,
             (fresh, _) if fresh < reach => Edge::Fresh,
@@ -159,7 +171,7 @@ impl Flora {
         } else {
             trees
         };
-        let pick = chance(x, y, 10, self.seed);
+        let pick = self.anchor.chance(x, y, 10);
         let mut limit = 0.0;
         for (share, layer) in [
             (trees, Some(Layer::Tree)),
@@ -213,8 +225,8 @@ impl Flora {
 }
 
 /// How much grows in each biome, denser in some places than in others.
-fn cover(x: i16, y: i16, region: Region, seed: u16) -> Cover {
-    let grove = rough(f32::from(x), f32::from(y), 14.0, 2, 9, seed);
+fn cover(x: i16, y: i16, region: Region, anchor: Anchor) -> Cover {
+    let grove = anchor.rough(f32::from(x), f32::from(y), 14.0, 2, 9);
     let part = |by: f32, share: f32, low: f32, high: f32| grove.mul_add(by, share).clamp(low, high);
     // Denser woods would close every way through.
     let woods = part(0.3, 0.24, 0.03, 0.36);

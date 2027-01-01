@@ -1,10 +1,10 @@
-//! The whole map on one screen.
+//! The ground around the player on one screen.
 
 use crate::{
     chart::sea_color,
     foliage::crown_color,
     ground::{mix, region_color, water_color},
-    mapgen::{Planet, Scene, columns, hash},
+    mapgen::{Planet, Scene},
     player::Player,
     region::Salt,
     view::{GOLD, INK, WHITE, dpi, label, look_of, surface_color},
@@ -15,19 +15,19 @@ use macroquad::prelude::{
     draw_texture_ex, screen_height, screen_width, vec2,
 };
 
-const SIDE: u16 = 512;
+const SIDE: u16 = 960;
 
 pub struct Overview(Texture2D);
 
 /// The colors of the map, four bytes for each column.
 pub fn pixels(world: &World) -> Vec<u8> {
     let height = |x: i16, y: i16| world.top(x, y, TOP).map_or(0, |(c, _)| c.2);
-    columns()
+    World::columns()
         .flat_map(|(x, y)| {
             let Some((cell, block)) = world.top(x, y, TOP) else {
                 return [0; 4];
             };
-            let [shade, ..] = hash(x, y, world.seed);
+            let [shade, ..] = world.luck(x, y);
             let color = Color::from_hex(match block {
                 Block::Floor(Terrain::Plant(plant)) => {
                     let look = look_of(world, cell, plant, shade);
@@ -44,9 +44,8 @@ pub fn pixels(world: &World) -> Vec<u8> {
                     mix(ground, crown_color(&look, white), part)
                 }
                 Block::Floor(Terrain::Boulder) => 0x86_84_7a,
-                Block::Ramp(_)
-                    if cell.2 < 0 || world.block(Cell(x, y, cell.2)) == Some(Block::Air) =>
-                {
+                // The way down into a tunnel.
+                Block::Ramp(_) if world.column(x, y).is_some_and(|c| cell.2 < c.ground) => {
                     0x14_18_1c
                 }
                 _ => surface_color(world, cell, block, shade),
@@ -85,6 +84,14 @@ pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16), shade: u8)
     Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0)
 }
 
+/// The place where the player started.
+fn mark((x, y): (f32, f32)) {
+    for (half, color) in [(5.0, INK), (3.0, WHITE)] {
+        let half = half * dpi();
+        draw_rectangle(x - half, y - half, half * 2.0, half * 2.0, color);
+    }
+}
+
 impl Overview {
     pub fn of(world: &World) -> Self {
         let texture = Texture2D::from_rgba8(SIDE, SIDE, &pixels(world));
@@ -120,21 +127,10 @@ impl Overview {
                 along(cell.1).mul_add(side, top),
             )
         };
-        let (x, y) = place(world.start);
-        draw_rectangle(
-            5.0f32.mul_add(-d, x),
-            5.0f32.mul_add(-d, y),
-            10.0 * d,
-            10.0 * d,
-            INK,
-        );
-        draw_rectangle(
-            3.0f32.mul_add(-d, x),
-            3.0f32.mul_add(-d, y),
-            6.0 * d,
-            6.0 * d,
-            WHITE,
-        );
+        let near = |v: i16| (LOW..=HIGH).contains(&v);
+        if near(world.start.0) && near(world.start.1) {
+            mark(place(world.start));
+        }
         let (x, y) = place(player.cell);
         draw_circle(x, y, 7.0 * d, INK);
         draw_circle(x, y, 5.0 * d, GOLD);
@@ -145,10 +141,10 @@ impl Overview {
             ..
         } = world.place;
         let place = [tile, region, district].map(|(x, y)| format!("{x},{y}"));
-        label(&format!("Area {}", place.join(",")), 16.0, 31.0, GOLD);
+        label(&format!("Start {}", place.join(",")), 16.0, 31.0, GOLD);
         label(
             &format!(
-                "{}  ·  {}  ·  1 km across  ·  T Faster  ·  Tab Close",
+                "{}  ·  {}  ·  2 km across  ·  T Faster  ·  Tab Close",
                 world.sky.calendar(),
                 world.sky.season(),
             ),

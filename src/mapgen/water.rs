@@ -1,7 +1,7 @@
 //! How water spreads and runs. The planet and an area of it follow the same rules.
 
 use super::noise::{Grid, columns};
-use crate::world::{HIGH, LOW};
+use super::noise::{HIGH, LOW};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 /// Height, in levels, from which the land counts as mountain. Rivers rise above it.

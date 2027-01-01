@@ -8,7 +8,7 @@ use super::{
     globe::Globe,
     koppen::{Climate, Year},
     land::{Land, Tiles, soft},
-    noise::{Grid, column, columns, disk, rough},
+    noise::{Grid, HIGH, LOW, column, columns, disk, rough},
     plates::{self, Plates},
     scene::LEVEL,
     soil::Ground,
@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     region::{Region, Salt, Water, Zone},
-    world::{HIGH, LOW, Province},
+    world::Province,
 };
 
 /// Half the side of a region, in tiles of the planet.

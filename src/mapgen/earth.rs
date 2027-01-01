@@ -6,6 +6,7 @@
 //! ground is, and blue is the number of the plate. Heights are means of ETOPO1 (NOAA, public
 //! domain), and plates are those of PB2002 (Bird, 2003).
 
+use super::noise::LOW;
 use super::{
     globe::Globe,
     noise::Grid,
@@ -13,7 +14,7 @@ use super::{
     plates::Plates,
     water::{SEA, unsettle},
 };
-use crate::world::{LOW, Province};
+use crate::world::Province;
 use macroquad::prelude::{Color, Image};
 
 const GROUND: &[u8] = include_bytes!("earth.png");

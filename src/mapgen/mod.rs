@@ -1,6 +1,7 @@
 //! Builds a planet from a seed, and then an area of it, one layer after the other.
 
 mod air;
+mod atlas;
 mod caves;
 mod climate;
 mod coarse;
@@ -26,13 +27,14 @@ mod tables;
 mod water;
 
 pub use air::Wind;
+pub use atlas::Atlas;
 pub use climate::{LAPSE, cooled};
 pub use koppen::Dry;
 #[cfg(test)]
 pub use koppen::Summer;
 pub use koppen::{Climate, Year};
 pub use land::{Course, Spot, soft};
-pub use noise::{Grid, chance, column, columns, hash, length};
+pub use noise::{Anchor, Grid, HIGH, LOW, chance, column, columns, hash, length};
 pub use planet::{HALF, LIMIT, Planet, Tile};
 pub use scene::{AREA, INNER, LEVEL, Place, Scene, Stream, TILE};
 pub use sheet::Sheet;
@@ -42,27 +44,52 @@ pub use survey::{Frame, WIDE};
 
 use crate::{
     region::Salt,
-    world::{BOTTOM, Block, Cell, Column, Province, Region, Rock, Terrain, World},
+    world::{Block, Cell, Column, DEEP, PLOT, Province, Region, Rock, Terrain, World},
 };
 use flora::Flora;
 use links::Zones;
 use relief::Relief;
 
-pub fn fill(world: &mut World, planet: &Planet, scene: &Scene) {
+/// Columns on each side of the middle of a map that the finished plot keeps. The others are only
+/// there so that its edges come out as they do in the next plot.
+const KEPT: i16 = PLOT / 2;
+
+/// Whether a column is kept, and so are some columns around it.
+fn kept(x: i16, y: i16, around: i16) -> bool {
+    let kept = |v: i16| {
+        let low = around.saturating_sub(KEPT);
+        (low..KEPT.saturating_sub(around)).contains(&v)
+    };
+    kept(x) && kept(y)
+}
+
+/// Makes the ground seen in the closest view. Without a start, it looks for a good one.
+pub fn fill(world: &mut World, planet: &Planet, scene: &Scene, start: Option<(i16, i16)>) {
     let relief = relief::shape(planet, scene);
-    world.base = relief.base;
-    let mut flora = Flora::of(planet, scene, relief.base);
+    world.anchor = scene.anchor;
+    world.datum = relief.datum;
+    let mut flora = Flora::of(planet, scene, relief.datum);
     raise(world, &relief, &mut flora);
     let floors = caves::floors(world);
     caves::hollow(world, &floors);
-    let mut zones = Zones::of(world);
+    // The plot has to be whole on its own, since the others are not there yet.
+    let mut zones = Zones::of(world, |cell| kept(cell.0, cell.1, 0));
     let mouths = caves::link(world, &mut zones, &floors);
     links::join_surface(world, &mut zones);
-    world.start = deposits::choose_start(world, &mut zones, &mouths, &relief.shore);
-    let Cell(x, y, level) = world.start;
-    let region = world.region(x, y).unwrap_or(Region::Mountain);
-    let needs = flora.essentials(region, level);
-    deposits::place(world, &relief.shore, needs);
+    world.start = start.map_or_else(
+        || deposits::choose_start(world, &mut zones, &mouths, &relief.shore),
+        |(x, y)| Cell(x, y, 0),
+    );
+    if start.is_none() {
+        let Cell(x, y, level) = world.start;
+        let region = world.region(x, y).unwrap_or(Region::Mountain);
+        let needs = flora.essentials(region, level);
+        deposits::supply(world, needs);
+    }
+    deposits::bury(world, &relief.shore);
+    if start.is_none() {
+        deposits::first_ores(world);
+    }
 }
 
 /// Levels of loose ground over the rock.
@@ -81,35 +108,22 @@ const fn soil(region: Region) -> (i16, Rock) {
 
 /// Fills each column with ground and covers it.
 fn raise(world: &mut World, relief: &Relief, flora: &mut Flora) {
-    let middle = {
-        let mut levels: Vec<_> = columns()
-            .filter(|(x, y)| x.rem_euclid(8) == 0 && y.rem_euclid(8) == 0)
-            .filter_map(|(x, y)| relief.level.get(x, y))
-            .collect();
-        levels.sort_unstable();
-        let half = levels.len().div_euclid(2);
-        levels.get(half).copied().unwrap_or(0)
-    };
-    for piece in World::pieces() {
+    for piece in World::pieces().filter(|(x, y)| (LOW..HIGH).contains(x) && (LOW..HIGH).contains(y))
+    {
         for (x, y) in World::piece(piece) {
-            raise_column(world, relief, flora, middle, (x, y));
+            raise_column(world, relief, flora, (x, y));
         }
         world.pack(piece);
     }
 }
 
-fn raise_column(
-    world: &mut World,
-    relief: &Relief,
-    flora: &mut Flora,
-    middle: i16,
-    (x, y): (i16, i16),
-) {
+fn raise_column(world: &mut World, relief: &Relief, flora: &mut Flora, (x, y): (i16, i16)) {
     let (Some(level), Some(region)) = (relief.level.get(x, y), relief.region.get(x, y)) else {
         return;
     };
     let province = relief.province.get(x, y).unwrap_or(Province::Basin);
-    let cover = geology::cover(x, y, level, middle, world.seed);
+    let middle = relief.broad.get(x, y).unwrap_or(level);
+    let cover = geology::cover(x, y, level, middle, world.anchor);
     world.set_column(
         x,
         y,
@@ -125,7 +139,7 @@ fn raise_column(
         },
     );
     let (soil, ground) = soil(region);
-    for z in BOTTOM..level {
+    for z in DEEP..level {
         let rock = if z >= level.saturating_sub(soil) {
             ground
         } else {

@@ -211,7 +211,7 @@ impl Canvas {
     }
 
     fn ground(&self, world: &World, cell: Cell, block: Block) {
-        let [shade, ..] = hash(cell.0, cell.1, world.seed);
+        let [shade, ..] = world.luck(cell.0, cell.1);
         let color = surface_color(world, cell, block, shade);
         let color = self.tone(color, cell.2);
         // Seams between see-through tiles would show, so only solid ones overlap.
@@ -270,7 +270,9 @@ impl Canvas {
                     (false, pick([0x9c_d4_dc, 0xc4_e8_ec, 0x7c_c0_cc], luck))
                 }
                 Some(Block::Solid(rock)) => (true, face_color(rock)),
-                Some(Block::Ramp(_)) if z < 0 => (true, 0x5d_5a_5b),
+                Some(Block::Ramp(_)) if !world.outdoors(Cell(cell.0, cell.1, z)) => {
+                    (true, 0x5d_5a_5b)
+                }
                 Some(Block::Ramp(_)) => (true, 0x8d_78_5c),
                 _ => (false, 0x14_18_1c),
             };
@@ -373,6 +375,14 @@ impl View {
         }
     }
 
+    /// Follows the ground when it moves by some columns, rows and levels.
+    pub fn shift(&mut self, Cell(x, y, z): Cell) {
+        self.center.0 += f32::from(x);
+        self.center.1 += f32::from(z).mul_add(-LIFT, f32::from(y));
+        self.level = self.level.saturating_add(z);
+        self.cut = self.cut.map(|level| level.saturating_add(z));
+    }
+
     fn scale(&self) -> f32 {
         (screen_width() / 40.0).clamp(24.0 * dpi(), 40.0 * dpi()) * self.zoom
     }
@@ -444,10 +454,10 @@ impl View {
             return;
         }
         let ceiling = self.ceiling(world, player);
-        clear_background(Color::from_hex(if ceiling < 0 {
-            0x1c_20_26
-        } else {
+        clear_background(Color::from_hex(if self.landscape(world, player) {
             0x31_8c_a0
+        } else {
+            0x1c_20_26
         }));
         let scale = self.scale();
         let (half_width, half_height) = (screen_width() * 0.5, screen_height() * 0.5);
@@ -506,7 +516,7 @@ impl View {
                 canvas.ground(world, *cell, *block);
             }
             for (canvas, cell, block) in &row {
-                let [shade, ..] = hash(cell.0, cell.1, world.seed);
+                let [shade, ..] = world.luck(cell.0, cell.1);
                 if let Block::Solid(Rock::Ore(ore, grade)) = block {
                     let top = f32::from(roof(*cell, *block));
                     let at = canvas.point(f32::from(cell.0), f32::from(cell.1), top);
@@ -568,7 +578,7 @@ impl View {
     }
 
     /// Every level from top to bottom, with the viewed one lit and the player's marked.
-    fn ladder(&self, player: &Player) {
+    fn ladder(&self, world: &World, player: &Player) {
         let d = dpi();
         let x = screen_width() / d - 80.0;
         let shown = self.level.saturating_sub(RUNGS)..=self.level.saturating_add(RUNGS);
@@ -591,7 +601,7 @@ impl View {
                 draw_rectangle((x + 6.0) * d, y * d, 54.0 * d, 24.0 * d, GOLD);
             }
             let color = if viewed { INK } else { WHITE };
-            label(&level_name(z), x + 14.0, y + 18.0, color);
+            label(&level_name(world.rung(z)), x + 14.0, y + 18.0, color);
             if z == player.cell.2 {
                 draw_circle((x + 48.0) * d, (y + 12.0) * d, 4.0 * d, color);
             }
@@ -630,17 +640,22 @@ impl View {
         draw_rectangle(14.0 * d, 14.0 * d, 290.0 * d, 43.0 * d, INK);
         label("SWARM", 27.0, 41.0, GOLD);
         label(
-            &format!("Planet {:05}   {:.0} %", world.planet, self.zoom * 100.0),
+            &format!(
+                "Planet {:05}   {:.0} %",
+                world.anchor.seed,
+                self.zoom * 100.0
+            ),
             105.0,
             41.0,
             WHITE,
         );
         Self::weather(world, player);
         let Cell(col, row, level) = player.cell;
-        let meters = f32::from(level).mul_add(AREA, world.base);
+        let (east, south) = world.way(col, row);
+        let meters = f32::from(level.saturating_add(world.datum)) * AREA;
         let terrain = hover.map_or_else(String::new, |(cell, block)| {
             let state = if let Block::Floor(Terrain::Plant(plant)) = block {
-                let [shade, ..] = hash(cell.0, cell.1, world.seed);
+                let [shade, ..] = world.luck(cell.0, cell.1);
                 look_of(world, cell, plant, shade).words()
             } else {
                 ""
@@ -669,7 +684,7 @@ impl View {
             "Underground"
         };
         let status = format!(
-            "{col}, {row}  ·  {region}  ·  {meters} m above the sea  ·  {} steps  ·  {terrain}",
+            "{east}, {south}  ·  {region}  ·  {meters} m above the sea  ·  {} steps  ·  {terrain}",
             player.steps
         );
         let letters = u8::try_from(status.chars().count()).unwrap_or(u8::MAX);
@@ -686,7 +701,7 @@ impl View {
                 WHITE,
             );
         }
-        self.ladder(player);
+        self.ladder(world, player);
         if self.blocked > 0.0 {
             draw_rectangle(14.0 * d, (bottom - 88.0) * d, 134.0 * d, 41.0 * d, INK);
             label("Path blocked", 26.0, bottom - 61.0, GOLD);
@@ -704,11 +719,11 @@ impl View {
                 "R / F    Cut one level up / down",
                 "Right drag    Pan the view",
                 "Scroll or + / -    Zoom",
-                "Tab    Map of the area",
+                "Tab    Map of the ground around you",
                 "Space    Recenter     0    Reset zoom",
                 "G    Grid     Esc    Stop",
                 "T    Time faster, then back to normal",
-                "P    Planet, to choose another area",
+                "P    Planet, to start somewhere else",
                 "N    New planet",
             ] {
                 label(text, x + 17.0, line, WHITE);
@@ -971,9 +986,9 @@ const fn face_color(rock: Rock) -> u32 {
 /// The color of a block seen from above, on the present day.
 pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
     let white = || {
-        let [luck, ..] = hash(cell.0, cell.1, world.seed.wrapping_add(7));
+        let [luck, ..] = world.anchor.roll(cell.0, cell.1, 7).to_le_bytes();
         // Snow lies in drifts of a few tiles.
-        let [drift, ..] = hash(cell.0.div_euclid(3), cell.1.div_euclid(3), world.seed);
+        let [drift, ..] = world.drift(cell.0, cell.1);
         let luck = f32::from(luck).mul_add(0.4, f32::from(drift) * 0.6) / 256.0;
         world.sky.band(cell.2).white(luck) && world.outdoors(cell)
     };

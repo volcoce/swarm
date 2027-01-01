@@ -6,16 +6,19 @@ use crate::{
     flow::Flow,
     layers::{Layer, Legend, along},
     mapgen::{
-        Climate, Frame, HALF, INNER, LIMIT, Planet, Scene, Tile, WIDE, column, columns, hash,
+        Atlas, Climate, Frame, HALF, HIGH, INNER, LIMIT, LOW, Planet, Scene, Tile, WIDE, column,
+        columns, hash,
     },
     overview::scene_color,
     view::{GOLD, INK, WHITE, dpi, label},
-    world::{Direction, HIGH, LOW, Province, Region},
+    world::{Direction, Province, Region},
 };
 use macroquad::prelude::{
     Color, DrawTextureParams, FilterMode, Texture2D, clear_background, draw_line, draw_rectangle,
     draw_rectangle_lines, draw_texture_ex, get_frame_time, screen_height, screen_width, vec2,
 };
+
+use std::sync::Arc;
 
 const SIDE: u16 = 512;
 /// Width of the column of text, and the space around the map.
@@ -90,18 +93,20 @@ impl Picker {
     }
 
     /// Looks closer at the chosen place. Gives the place to live in once it is close enough.
-    pub fn enter(&mut self, planet: &Planet) -> Option<Scene> {
+    pub fn enter(&mut self, planet: &Arc<Planet>) -> Option<Atlas> {
         if self.views.is_empty() && self.country.is_none() {
             self.visit(planet, self.spot);
             return None;
+        }
+        if self.last() {
+            let district = self.views.pop()?;
+            let region = self.views.pop()?;
+            return Some(Atlas::new(Arc::clone(planet), region, district, self.spot));
         }
         let next = match self.views.last() {
             Some(view) => view.closer(planet, self.spot),
             None => Scene::region(planet, self.spot),
         };
-        if self.last() {
-            return Some(next);
-        }
         self.texture = paint_view(planet, &next);
         self.flow = None;
         let spot = next.suggest(planet);

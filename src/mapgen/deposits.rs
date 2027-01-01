@@ -4,22 +4,23 @@
 
 use super::{
     geology::{layer_at, ore_in},
+    kept,
     links::{Zones, back, plain},
-    noise::{Grid, chance, columns, disk, length, roll},
+    noise::{Anchor, Grid, HIGH, LOW, columns, disk, length},
     scene::Shore,
 };
 use crate::region::Salt;
-use crate::world::{
-    BOTTOM, Block, Cell, Grade, HIGH, LOW, Ore, Region, Rock, SIDES, TOP, Terrain, World,
-};
+use crate::world::{Block, Cell, DEEP, Grade, Ore, Region, Rock, SIDES, TOP, Terrain, World};
 use std::collections::{HashMap, VecDeque, hash_map::Entry};
 
-/// How far from the middle of the map the player may start.
-const CENTRAL: i16 = 170;
+/// How far from the middle of the first plot the player may start.
+const CENTRAL: i16 = 130;
 /// Distance at which deposits stop getting better.
 const FAR: f32 = 230.0;
 /// Depth, in levels, at which they stop getting better.
 const LOW_DOWN: f32 = 50.0;
+/// The deepest veins, in levels below the ground.
+const LOWEST: i16 = 56;
 /// Walking distance within which the essentials are found.
 const NEAR: std::ops::RangeInclusive<u16> = 8..=24;
 /// Walking distance within which there is a cave and water.
@@ -43,6 +44,7 @@ pub fn choose_start(
     shore: &Grid<Shore>,
 ) -> Cell {
     let main = columns()
+        .filter(|(x, y)| kept(*x, *y, 0))
         .filter_map(|(x, y)| world.top(x, y, TOP))
         .map(|(c, _)| (zones.size(c), zones.zone(c)))
         .max()
@@ -71,9 +73,18 @@ pub fn choose_start(
     choices.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut best: Option<(Rank, Cell)> = None;
     let mut tries = 0_u16;
-    for cell in choices.iter().map(|(_, cell)| *cell) {
+    // Between steep hills, a smaller clearing has to do.
+    let clearings = [(4, 4), (3, 3), (2, 2)];
+    let looks = clearings
+        .iter()
+        .flat_map(|look| choices.iter().map(move |(_, cell)| (look, *cell)));
+    for ((radius, apart), cell) in looks {
         // Neighbors are alike, so only some of them are looked at.
-        if cell.0.rem_euclid(4) != 0 || cell.1.rem_euclid(4) != 0 || !dry_and_flat(world, cell, 4) {
+        let apart = |v: i16| v.rem_euclid(*apart) != 0;
+        if *radius < 4 && best.is_some_and(|(rank, _)| rank >= Rank::Watered) {
+            break;
+        }
+        if apart(cell.0) || apart(cell.1) || !dry_and_flat(world, cell, *radius) {
             continue;
         }
         // A diagonal step counts as one, but leads further.
@@ -185,15 +196,19 @@ fn dry_and_flat(world: &World, cell: Cell, radius: i16) -> bool {
     })
 }
 
-pub fn place(world: &mut World, shore: &Grid<Shore>, needs: [Terrain; 2]) {
+/// Clears the start and puts what the player needs around it.
+pub fn supply(world: &mut World, needs: [Terrain; 2]) {
     let start = world.start;
     for (x, y, _) in disk(start.0, start.1, 4) {
         cover(world, x, y, Terrain::Ground);
     }
     essentials(world, needs);
+}
+
+/// Places the clay and the ores. They only depend on the ground and on how far the start lies.
+pub fn bury(world: &mut World, shore: &Grid<Shore>) {
     clay(world, shore);
     veins(world);
-    first_ores(world);
 }
 
 /// Replaces what covers dry ground. Water, ramps and tunnels stay.
@@ -229,14 +244,14 @@ fn walk(world: &World, start: Cell, limit: u16) -> HashMap<Cell, u16> {
 
 /// A grove and a few plants to eat from, at a different place on every map.
 fn essentials(world: &mut World, needs: [Terrain; 2]) {
-    let seed = world.seed;
+    let anchor = world.anchor;
     let mut spots: Vec<_> = walk(world, world.start, *NEAR.end())
         .into_iter()
         .filter(|(cell, steps)| NEAR.contains(steps) && plain(world.block(*cell)))
-        .filter(|(cell, _)| world.outdoors(*cell))
+        .filter(|(cell, _)| world.outdoors(*cell) && kept(cell.0, cell.1, 3))
         .map(|(cell, _)| cell)
         .collect();
-    spots.sort_by_key(|c| (roll(c.0, c.1, 20, seed), *c));
+    spots.sort_by_key(|c| (anchor.roll(c.0, c.1, 20), *c));
     let mut taken: Vec<Cell> = Vec::new();
     for kind in needs {
         // Room for the whole patch first, then whatever is left.
@@ -261,7 +276,7 @@ fn settle(world: &mut World, spot: Cell, kind: Terrain, taken: &[Cell]) -> bool 
             .keys()
             .any(|c| below(world, *c));
     for (x, y, far) in disk(spot.0, spot.1, 2) {
-        let pick = chance(x, y, 21, world.seed);
+        let pick = world.anchor.chance(x, y, 21);
         let covered = match kind {
             // Trees leave ways between them.
             kind if kind.tree() => far < 0.5 || pick < 0.45,
@@ -320,36 +335,40 @@ fn grade(value: f32) -> Grade {
     }
 }
 
-/// A random point in every square of the given size.
-fn scatter(size: i16, purpose: u8, seed: u16) -> impl Iterator<Item = (i16, i16)> {
-    let squares = move || LOW.div_euclid(size)..=HIGH.div_euclid(size);
-    let place = move |square: i16, luck: u32| {
+/// A random point in every square of the given size. The squares lie at the same place in all plots.
+fn scatter(size: i16, purpose: u8, anchor: Anchor) -> impl Iterator<Item = (i16, i16)> {
+    let whole = |v: i32| i16::try_from(v.rem_euclid(i32::from(size))).unwrap_or(0);
+    let (east, south) = (whole(anchor.east), whole(anchor.south));
+    let squares = move || LOW.div_euclid(size)..=HIGH.div_euclid(size).saturating_add(1);
+    let place = move |corner: i16, luck: u32| {
         let shift = luck
             .checked_rem(u32::from(size.unsigned_abs()))
             .unwrap_or(0);
-        square
-            .saturating_mul(size)
-            .saturating_add(i16::try_from(shift).unwrap_or(0))
+        corner.saturating_add(i16::try_from(shift).unwrap_or(0))
     };
     squares().flat_map(move |v| {
         squares().map(move |u| {
-            let luck = roll(u, v, purpose, seed);
-            (place(u, luck >> 16), place(v, luck & 0xffff))
+            let corner = (
+                u.saturating_mul(size).saturating_sub(east),
+                v.saturating_mul(size).saturating_sub(south),
+            );
+            let luck = anchor.roll(corner.0, corner.1, purpose);
+            (place(corner.0, luck >> 16), place(corner.1, luck & 0xffff))
         })
     })
 }
 
 /// Clay, where slow water left it: in the marshes and next to low water.
 fn clay(world: &mut World, shore: &Grid<Shore>) {
-    let seed = world.seed;
+    let anchor = world.anchor;
     let wet = |x, y| shore.get(x, y).is_some_and(|s| s.far <= 7.0);
-    for (x, y) in scatter(20, 22, seed) {
+    for (x, y) in scatter(20, 22, anchor) {
         if !world.region(x, y).is_some_and(Region::wetland) || !wet(x, y) {
             continue;
         }
-        let size = remoteness(world, x, y).mul_add(1.8, chance(x, y, 25, seed)) + 1.6;
+        let size = remoteness(world, x, y).mul_add(1.8, anchor.chance(x, y, 25)) + 1.6;
         for (u, v, away) in disk(x, y, 5) {
-            if chance(u, v, 21, seed).mul_add(1.1, away) < size
+            if anchor.chance(u, v, 21).mul_add(1.1, away) < size
                 && world.region(u, v).is_some_and(Region::wetland)
             {
                 cover(world, u, v, Terrain::Clay);
@@ -372,9 +391,9 @@ struct Vein {
 
 impl Vein {
     fn lay(&self, world: &mut World) {
-        let seed = world.seed;
+        let anchor = world.anchor;
         let Cell(x, y, top) = self.head;
-        let [side, turn, thick, _] = roll(x, y, 29, seed).to_le_bytes();
+        let [side, turn, thick, _] = anchor.roll(x, y, 29).to_le_bytes();
         // Eight directions, as the cosine and sine of the angle.
         let (along, across) = match side % 4 {
             0 => (1.0, 0.0),
@@ -399,7 +418,7 @@ impl Vein {
                 let (dx, dy) = (f32::from(u) - f32::from(x), f32::from(v) - f32::from(y));
                 let reach = dx.mul_add(along, dy * across) / long;
                 let aside = (dy.mul_add(along, -(dx * across)) - lean) / wide;
-                let ragged = chance(u, v, 30, seed).mul_add(0.35, 0.8);
+                let ragged = anchor.chance(u, v, 30).mul_add(0.35, 0.8);
                 if super::noise::length(reach, aside) < ragged {
                     self.fill(world, Cell(u, v, z));
                 }
@@ -424,31 +443,33 @@ impl Vein {
 }
 
 fn veins(world: &mut World) {
-    let seed = world.seed;
-    let levels = (BOTTOM..TOP).filter(|z| z.rem_euclid(4) == 0);
-    for (level, purpose) in levels.zip((40..90_u8).cycle()) {
-        // Floors that share a purpose must not share their places.
-        let turn = level.div_euclid(200).saturating_mul(1_000);
-        for (x, y) in scatter(30, purpose, seed) {
-            let luck = |purpose| {
-                chance(
-                    x.saturating_add(turn),
-                    y.saturating_add(level),
-                    purpose,
-                    seed,
-                )
-            };
-            let ground = world.column(x, y).map_or(BOTTOM, |c| c.ground);
-            if level >= ground || luck(24) > 0.4 {
+    let anchor = world.anchor;
+    let highest = columns()
+        .filter_map(|(x, y)| Some(world.column(x, y)?.ground))
+        .max()
+        .unwrap_or(0);
+    for level in DEEP..highest {
+        let high = level.saturating_add(world.datum);
+        if high.rem_euclid(4) != 0 {
+            continue;
+        }
+        // Each level has its own luck.
+        let purpose = u8::try_from(high.div_euclid(4).rem_euclid(50)).unwrap_or(0);
+        let purpose = purpose.saturating_add(40);
+        let turn = anchor.with(anchor.seed ^ high.unsigned_abs().wrapping_mul(0x9e37));
+        for (x, y) in scatter(30, purpose, turn) {
+            let luck = |purpose| turn.chance(x, y, purpose);
+            let ground = world.column(x, y).map_or(DEEP, |c| c.ground);
+            let deep = ground.saturating_sub(level);
+            if !(1..=LOWEST).contains(&deep) || luck(24) > 0.4 {
                 continue;
             }
             let far = remoteness(world, x, y);
-            let deep = ground.saturating_sub(level);
             let rich = f32::from(deep) / LOW_DOWN;
             let rich = luck(27).mul_add(0.3, far.mul_add(0.25, rich.min(1.0) * 0.6));
             let head = Cell(x, y, level);
             let rock = layer_at(world, head);
-            let kind = roll(x, y.saturating_add(level), 26, seed) >> 8;
+            let kind = turn.roll(x, y, 26) >> 8;
             let Some(ore) = ore_in(rock, deep, kind) else {
                 continue;
             };
@@ -465,14 +486,15 @@ fn veins(world: &mut World) {
 }
 
 /// Copper in the cave next to the start. Iron, coal and gold lie deeper, where the rock has them.
-fn first_ores(world: &mut World) {
-    let seed = world.seed;
+pub fn first_ores(world: &mut World) {
+    let anchor = world.anchor;
     let mut spots: Vec<_> = walk(world, world.start, VISIT)
         .into_iter()
-        .filter(|(cell, _)| below(world, *cell) && layer_at(world, *cell) != Rock::Earth)
+        .filter(|(cell, _)| kept(cell.0, cell.1, 5) && below(world, *cell))
+        .filter(|(cell, _)| layer_at(world, *cell) != Rock::Earth)
         .map(|(cell, _)| cell)
         .collect();
-    spots.sort_by_key(|c| (roll(c.0, c.1, 31, seed), *c));
+    spots.sort_by_key(|c| (anchor.roll(c.0, c.1, 31), *c));
     if let Some(spot) = spots.first().copied() {
         Vein {
             ore: Ore::Copper,

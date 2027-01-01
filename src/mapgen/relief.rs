@@ -2,18 +2,20 @@
 //! above it, and which biome covers each column.
 
 use super::{
-    noise::{Grid, columns, disk, smooth},
+    noise::{Anchor, Grid, columns, disk},
     planet::Planet,
     scene::{AREA, Scene, Shore, Stream, shores},
     water::AROUND,
 };
 use crate::{
     region::{Region, Salt, Zone},
-    world::{Province, TOP},
+    world::{Province, STEP},
 };
 
 /// Depth of the sea, in meters, down to which its bed shows.
 const SHELF: f32 = -9.0;
+/// The highest level of a planet.
+const SUMMIT: i16 = 5_000;
 
 pub struct Relief {
     /// Ground level, or water level where there is water.
@@ -32,13 +34,15 @@ pub struct Relief {
     /// Sea that stays frozen, and sea whose bottom is close.
     pub ice: Grid<bool>,
     pub shallow: Grid<bool>,
-    /// Meters above the sea of level 0.
-    pub base: f32,
+    /// Level of the land as a whole.
+    pub broad: Grid<i16>,
+    /// Levels from the sea to level 0.
+    pub datum: i16,
 }
 
-/// The level of a height in meters above level 0.
+/// The level of a height in meters above the sea.
 fn level_of(height: f32) -> i16 {
-    let (mut low, mut high) = (0, TOP.saturating_sub(8));
+    let (mut low, mut high) = (0, SUMMIT);
     while low < high {
         let middle = low.saturating_add(high).saturating_add(1).div_euclid(2);
         if f32::from(middle) * AREA <= height {
@@ -56,7 +60,7 @@ pub fn shape(planet: &Planet, scene: &Scene) -> Relief {
     let lowest = columns()
         .map(|(x, y)| get(&scene.ground, x, y).max(0.0))
         .fold(f32::MAX, f32::min);
-    let base = (lowest / AREA).floor() * AREA;
+    let datum = level_of(lowest).div_euclid(STEP).saturating_mul(STEP);
     let mut water =
         Grid::from_fn(|x, y| is(&scene.sea, x, y) || is(&scene.lake, x, y) || is(&scene.wet, x, y));
     let mut level = Grid::from_fn(|x, y| {
@@ -72,13 +76,12 @@ pub fn shape(planet: &Planet, scene: &Scene) -> Relief {
             ),
             _ => own,
         };
-        level_of(height - base)
+        level_of(height).saturating_sub(datum)
     });
-    flatten_rivers(scene, &mut level);
     raise_banks(&mut level, &water);
-    lower_banks(&mut level, &water, planet.seed);
+    lower_banks(&mut level, &water, scene.anchor);
     let region = regions(planet, scene, &level);
-    add_pools(&mut water, &level, &region, planet.seed);
+    add_pools(&mut water, &level, &region, scene.anchor);
     let ice = Grid::from_fn(|x, y| scene.ice(planet, x, y));
     for (x, y) in columns().filter(|(x, y)| is(&ice, *x, *y)) {
         water.set(x, y, false);
@@ -129,26 +132,8 @@ pub fn shape(planet: &Planet, scene: &Scene) -> Relief {
         province: scene.province.clone(),
         shallow: Grid::from_fn(|x, y| is(&scene.sea, x, y) && get(&scene.ground, x, y) > SHELF),
         ice,
-        base,
-    }
-}
-
-/// Across its width, a river has the level of its middle.
-fn flatten_rivers(scene: &Scene, level: &mut Grid<i16>) {
-    let middle = |x, y| scene.river.get(x, y) == Some(true);
-    let known = level.clone();
-    for (x, y) in columns() {
-        if scene.wet.get(x, y) != Some(true) || middle(x, y) {
-            continue;
-        }
-        let near = (1..=40_i16).find_map(|reach| {
-            disk(x, y, reach)
-                .filter(|(u, v, far)| *far > f32::from(reach) - 1.5 && middle(*u, *v))
-                .min_by(|a, b| a.2.total_cmp(&b.2))
-        });
-        if let Some(own) = near.and_then(|(u, v, _)| known.get(u, v)) {
-            level.set(x, y, own);
-        }
+        broad: Grid::from_fn(|x, y| level_of(get(&scene.broad, x, y)).saturating_sub(datum)),
+        datum,
     }
 }
 
@@ -180,7 +165,7 @@ fn regions(planet: &Planet, scene: &Scene, level: &Grid<i16>) -> Grid<Region> {
 }
 
 /// Small pools in the marshes, on level ground. No part of a marsh is far from one.
-fn add_pools(water: &mut Grid<bool>, level: &Grid<i16>, region: &Grid<Region>, seed: u16) {
+fn add_pools(water: &mut Grid<bool>, level: &Grid<i16>, region: &Grid<Region>, anchor: Anchor) {
     let flat = |x: i16, y: i16| {
         region.get(x, y).is_some_and(Region::wetland)
             && AROUND.iter().all(|(dx, dy)| {
@@ -188,7 +173,7 @@ fn add_pools(water: &mut Grid<bool>, level: &Grid<i16>, region: &Grid<Region>, s
             })
     };
     for (x, y) in columns() {
-        if smooth(f32::from(x), f32::from(y), 7.0, 8, seed) > 0.36 && flat(x, y) {
+        if anchor.smooth(f32::from(x), f32::from(y), 7.0, 8) > 0.36 && flat(x, y) {
             water.set(x, y, true);
         }
     }
@@ -223,11 +208,11 @@ fn raise_banks(level: &mut Grid<i16>, water: &Grid<bool>) {
 }
 
 /// In places the bank comes down to the water, so that it can be reached.
-fn lower_banks(level: &mut Grid<i16>, water: &Grid<bool>, seed: u16) {
+fn lower_banks(level: &mut Grid<i16>, water: &Grid<bool>, anchor: Anchor) {
     let banks = level.clone();
     for (x, y) in columns() {
         if water.get(x, y) != Some(false)
-            || smooth(f32::from(x), f32::from(y), 11.0, 45, seed) < 0.0
+            || anchor.smooth(f32::from(x), f32::from(y), 11.0, 45) < 0.0
         {
             continue;
         }

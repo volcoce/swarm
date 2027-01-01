@@ -5,15 +5,12 @@ use super::{
     air::{self, Season, Wind},
     coarse::Coarse,
     koppen::{Climate, Dry, Summer, Year},
-    noise::{Grid, blur, rough},
+    noise::{Grid, HIGH, LOW, blur, rough},
     ocean::{self, Currents},
     tables::between,
     water::MOUNTAIN,
 };
-use crate::{
-    region::{Region, Salt, Water, Zone},
-    world::{HIGH, LOW},
-};
+use crate::region::{Region, Salt, Water, Zone};
 use std::{panic::resume_unwind, thread};
 
 /// Temperature of the sea over the year, by latitude. These tables follow what is measured on the

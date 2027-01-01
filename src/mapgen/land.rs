@@ -3,13 +3,13 @@
 //!
 //! Places are counted in tiles from the middle of the planet, and heights in meters.
 
+use super::noise::{HIGH, LOW};
 use super::{
     globe::Globe,
     noise::{Grid, chance, column, columns, disk, length, rough, smooth},
     scene::{TILE, WATER, meters},
     water::AROUND,
 };
-use crate::world::{HIGH, LOW};
 
 /// How far a coast may leave the line between a tile of land and one of sea.
 const COAST: f32 = 0.5;

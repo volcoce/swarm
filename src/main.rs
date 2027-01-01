@@ -19,12 +19,19 @@ use macroquad::prelude::{
     is_key_pressed, is_mouse_button_down, is_mouse_button_pressed, mouse_position, mouse_wheel,
     next_frame, screen_height, screen_width,
 };
-use mapgen::{Planet, Scene};
+use mapgen::{Atlas, Planet};
 use overview::Overview;
 use picker::Picker;
 use player::Player;
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, channel},
+};
 use view::View;
-use world::{Direction, World};
+use world::{Cell, Direction, Plot, World};
+
+/// How far from the middle of the world the player goes before the ground ahead is made.
+const AWAY: i16 = 176;
 
 fn window() -> Conf {
     Conf {
@@ -88,37 +95,87 @@ fn random_seed() -> u16 {
 }
 
 /// The Earth, or a planet of our own.
-fn make(seed: Option<u16>) -> Planet {
-    seed.map_or_else(
+fn make(seed: Option<u16>) -> Arc<Planet> {
+    Arc::new(seed.map_or_else(
         || Planet::earth().unwrap_or_else(|| Planet::new(0)),
         Planet::new,
-    )
+    ))
 }
 
-/// The area being played.
+/// New ground that is being made on the side: the plot that will be in the middle, and the others.
+type Ahead = (Direction, Receiver<Vec<Arc<Plot>>>);
+
+/// The ground being played on.
 struct Game {
+    atlas: Arc<Atlas>,
+    ahead: Option<Ahead>,
     world: World,
     player: Player,
     view: View,
 }
 
 impl Game {
-    fn new(planet: &Planet, scene: &Scene) -> Self {
-        let world = World::new(planet, scene);
+    fn new(atlas: Atlas) -> Self {
+        let world = World::new(&atlas);
         let player = Player::at(world.start);
         let view = View::of(&world, &player);
         Self {
+            atlas: Arc::new(atlas),
+            ahead: None,
             world,
             player,
             view,
         }
     }
 
+    /// Makes the ground ahead of the player on the side, and puts it in its place once it is ready.
+    fn explore(&mut self) {
+        if let Some((middle, ready)) = &self.ahead {
+            let middle = *middle;
+            match ready.try_recv() {
+                Ok(plots) => {
+                    self.ahead = None;
+                    self.arrive(middle, &plots);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.ahead = None,
+            }
+            return;
+        }
+        let Cell(x, y, _) = self.player.cell;
+        let way = |v: i16| if v.abs() > AWAY { v.signum() } else { 0 };
+        if (way(x), way(y)) == (0, 0) {
+            return;
+        }
+        let (east, south) = self.world.middle;
+        let middle = (east.saturating_add(way(x)), south.saturating_add(way(y)));
+        let missing = self.world.missing(middle);
+        let (send, ready) = channel();
+        let atlas = Arc::clone(&self.atlas);
+        std::thread::spawn(move || send.send(atlas.plots(missing.into_iter())));
+        self.ahead = Some((middle, ready));
+    }
+
+    /// Moves the world so that another plot lies in its middle.
+    fn arrive(&mut self, middle: Direction, plots: &[Arc<Plot>]) {
+        let moved = self.world.gather(&self.atlas, middle, plots);
+        self.player.shift(moved);
+        self.view.shift(moved);
+        let Cell(x, y, _) = self.player.cell;
+        let place = self.world.anchor.at(x, y);
+        self.world.sky.travel(self.atlas.site(place));
+        if self.view.overview.is_some() {
+            self.view.overview = Some(Overview::of(&self.world));
+        }
+    }
+
     fn frame(&mut self, dt: f32, last_mouse: (f32, f32)) {
+        self.explore();
         let Self {
             world,
             player,
             view,
+            ..
         } = self;
         if is_key_pressed(KeyCode::G) {
             view.grid = !view.grid;
@@ -207,8 +264,9 @@ async fn main() {
     let area = chosen_area();
     match area.first().filter(|spot| planet.habitable(**spot)) {
         Some(tile) => {
-            let scene = Scene::found(&planet, *tile, area.get(1), area.get(2));
-            game = Some(Game::new(&planet, &scene));
+            let planet = Arc::clone(&planet);
+            let atlas = Atlas::found(planet, *tile, area.get(1), area.get(2));
+            game = Some(Game::new(atlas));
         }
         None => picker = Some(Picker::of(&planet, planet.suggest())),
     }
@@ -240,13 +298,13 @@ async fn main() {
             if (enter || smoke) && choice.fine {
                 next_frame().await;
                 announce(if choice.last() {
-                    "Creating the area..."
+                    "Creating the ground..."
                 } else {
                     "Looking closer..."
                 })
                 .await;
-                if let Some(scene) = choice.enter(&planet) {
-                    game = Some(Game::new(&planet, &scene));
+                if let Some(atlas) = choice.enter(&planet) {
+                    game = Some(Game::new(atlas));
                     picker = None;
                 }
             } else if !(back && choice.leave(&planet))
