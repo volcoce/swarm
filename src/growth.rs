@@ -7,12 +7,17 @@
 //! the food of those around.
 
 use crate::{
-    mapgen::{Anchor, column},
-    plants::{Layer, Plant, Species},
+    fallen::{self, Fall, Log},
+    fire::Fire,
+    mapgen::{Anchor, column, length},
+    plants::{Layer, Plant, Seeds, Species},
     tide::Ledger,
     world::{Direction, Turn},
 };
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
 
 /// Years that the plants live through in a year of the game. Nobody would see a tree grow otherwise.
 pub const PACE: i16 = 5;
@@ -33,6 +38,10 @@ const BIRTHS: [f32; 3] = [0.03, 0.03, 0.25];
 /// Years that a stand of plants lasts at least. Those that live for a year or two come up again from
 /// their own seeds at the same place.
 const STAND: i16 = 12;
+/// The furthest that a flood carries seeds down a river, in columns, and how far from the water it
+/// takes them and leaves them.
+const AFLOAT: u8 = 16;
+const SHORE: i16 = 4;
 /// Close columns that may send a seed.
 const DRAWS: u8 = 8;
 
@@ -46,17 +55,44 @@ pub struct Humus {
     pub acidity: f32,
     /// How thick the dead leaves lie, from 0 to 1.
     pub leaves: f32,
+    /// The food that rotten leaves and wood have given back, as a share of that of the soil.
+    pub food: f32,
+    /// How much ash a fire has left, from 0 to 1.
+    pub ash: f32,
 }
 
 impl Humus {
     pub const BARE: Self = Self {
         acidity: 6.0,
         leaves: 0.0,
+        food: 0.1,
+        ash: 0.0,
     };
+
+    /// Lets what has rotted feed the soil. It never gives back more than a part of it.
+    fn feed(&mut self, more: f32) {
+        self.food = (self.food + more).clamp(0.0, MOST_FOOD);
+    }
+
+    /// The soil after a fire. The ash holds some of the food of the leaves, and a little lime.
+    fn burn(&mut self) {
+        self.feed(self.leaves * 0.1);
+        self.acidity = (self.acidity + 0.3).min(8.0);
+        self.leaves *= 0.15;
+        self.ash = 1.0;
+    }
 }
 
+/// The share of its own food that rotten leaves can add to a soil at most, and that of a soil
+/// without them.
+const MOST_FOOD: f32 = 0.3;
+const PLAIN: f32 = 0.9;
+/// Years in which the plants and the rain take that food away, and the wind and the rain the ash.
+const TAKEN: f32 = 10.0;
+const ASH: f32 = 4.0;
+
 /// Years in which the soil goes most of the way to what its plants make of it, and in which a layer
-/// of dead leaves comes or goes.
+/// of dead leaves comes or goes in a mild and damp climate.
 const TURN: f32 = 60.0;
 const ROT: f32 = 12.0;
 
@@ -185,6 +221,10 @@ pub struct Growth {
     banks: Vec<Option<Turn>>,
     /// The weather that the plants live through.
     year: Ledger,
+    /// The pieces of the fallen trunks.
+    logs: Vec<Option<Log>>,
+    /// Where the rivers run, east and south.
+    flows: HashMap<(i16, i16), (f32, f32)>,
     /// The columns that a broad trunk fills besides its foot, and the way to that foot.
     trunks: BTreeMap<(i16, i16), (Plant, Direction)>,
     sites: Vec<Arc<Vec<Site>>>,
@@ -192,11 +232,33 @@ pub struct Growth {
     firsts: Vec<u32>,
 }
 
-/// What a storm or a fire strikes.
+/// What a storm strikes, and where it throws the trees.
 struct Blow {
     x: f32,
     y: f32,
     reach: f32,
+    way: (f32, f32),
+}
+
+/// The storms and the fires of a step.
+struct Harm {
+    blows: Vec<Blow>,
+    /// Whether each column burns. There is nothing in the list without a fire.
+    burnt: Vec<bool>,
+}
+
+/// What becomes of a plant in a step.
+enum Fate {
+    Lives(Life),
+    Gone,
+    /// A tree that leaves its trunk on the ground, and where it falls.
+    Falls((f32, f32)),
+}
+
+/// A way turned by an angle.
+fn turned((x, y): (f32, f32), angle: f32) -> (f32, f32) {
+    let (sin, cos) = angle.sin_cos();
+    (x.mul_add(cos, -y * sin), x.mul_add(sin, y * cos))
 }
 
 /// What the trees do to the light and the water around them.
@@ -239,7 +301,7 @@ impl Needs {
             light: share(light, species.light),
             water: share(water, thirst * 0.3),
             food: share(
-                (site.rich * given(humus.acidity)).mul_add(2.0, -eaten),
+                (site.rich * given(humus.acidity) * (humus.food + PLAIN)).mul_add(2.0, -eaten),
                 hunger * 0.5,
             ),
             soil: species.suits(humus.acidity),
@@ -274,6 +336,12 @@ impl Ground<'_> {
     fn drowned(&self, species: &Species) -> f32 {
         self.under / species.soak.max(1.0)
     }
+}
+
+/// How fast leaves and wood rot on a column in a year. Ground without air keeps them.
+fn rotting(year: &Ledger, bank: Option<Turn>) -> f32 {
+    let under = bank.map_or(0.0, |turn| year.under(turn));
+    year.air.rot.clamp(0.1, 4.0) * (under / 30.0).min(1.0).mul_add(-0.6, 1.0)
 }
 
 /// Chance that a flood kills a plant, from how much longer it lasted than the plant stands.
@@ -359,6 +427,8 @@ impl Growth {
             humus: vec![Humus::BARE; area],
             banks: vec![None; area],
             year: Ledger::default(),
+            logs: vec![None; area],
+            flows: HashMap::new(),
             trunks: BTreeMap::new(),
             sites: Vec::new(),
             firsts: Vec::new(),
@@ -445,6 +515,24 @@ impl Growth {
         }
     }
 
+    /// The piece of a fallen trunk that lies on a column.
+    pub fn log(&self, x: i16, y: i16) -> Option<Log> {
+        *self.logs.get(self.slot(x, y)?)?
+    }
+
+    /// Notes a piece of a trunk that already lies on a column.
+    pub fn drop(&mut self, (x, y): (i16, i16), log: Option<Log>) {
+        let slot = self.slot(x, y);
+        if let Some(own) = slot.and_then(|slot| self.logs.get_mut(slot)) {
+            *own = log;
+        }
+    }
+
+    /// Tells where the water of a column runs.
+    pub fn flow(&mut self, place: (i16, i16), way: (f32, f32)) {
+        self.flows.insert(place, way);
+    }
+
     /// Sets the weather of the next steps. Its floods strike once in each of them, however many years
     /// of the plants it stands for.
     pub fn live(&mut self, year: &Ledger) {
@@ -491,19 +579,77 @@ impl Growth {
             let Some((earth, hold)) = self.site(*site).map(|site| site.earth) else {
                 continue;
             };
+            let bank = self.banks.get(slot).copied().flatten();
             let Some(own) = self.humus.get_mut(slot) else {
                 continue;
             };
+            let fast = rotting(&self.year, bank);
             // Crowns above each other do not count twice.
             let most = all.max(1.0);
             let end = earth.mul_add(hold, acidity / most) / (hold + all / most);
             // Worms leave a sour soil, and the leaves stay.
             let slow = (6.0 - own.acidity).mul_add(0.25, 1.0).clamp(0.6, 1.4);
-            let leaves = (thick / most * slow).min(1.0);
+            let leaves = (thick / most * slow * fast.powf(-0.3)).min(1.0);
+            // A part of what rots in a year feeds the soil, and the roots and the rain take it away.
+            let food = (own.leaves * fast / ROT * TAKEN * 0.3).min(MOST_FOOD);
             *own = Humus {
                 acidity: (end - own.acidity).mul_add(gone(TURN), own.acidity),
-                leaves: (leaves - own.leaves).mul_add(gone(ROT), own.leaves),
+                leaves: (leaves - own.leaves).mul_add(gone(ROT / fast), own.leaves),
+                food: (food - own.food).mul_add(gone(TAKEN), own.food),
+                ash: own.ash * (-years / ASH).exp(),
             };
+        }
+    }
+
+    /// Lets the old trunks rot, and lays down the new ones. They crush what grows below.
+    fn litter(&mut self, falls: &[Fall], years: f32, next: &mut [Option<Life>]) {
+        let pieces = self.logs.iter_mut().zip(&mut self.humus);
+        for ((log, humus), bank) in pieces.zip(&self.banks) {
+            if let Some(old) = *log {
+                *log = old.rotten(years * rotting(&self.year, *bank));
+                let gone = old.left - log.map_or(0.0, |log| log.left);
+                humus.feed(gone * old.wide.min(1.0) * 0.15);
+            }
+        }
+        let now = f32::from(self.now);
+        let mut fresh: BTreeMap<(i16, i16), Log> = BTreeMap::new();
+        for fall in falls {
+            let level = |x: i16, y: i16| {
+                let slot = self.slot(x, y)?;
+                let stands = next.get(slot).copied().flatten();
+                let stands = stands.is_some_and(|l| l.plant.tree() && l.height(now) >= TRUNK);
+                match self.spots.get(slot) {
+                    Some(Spot::Soil { trail, level, .. }) if !trail && !stands => Some(*level),
+                    _ => None,
+                }
+            };
+            let own = self.slot(fall.place.0, fall.place.1);
+            let own = own.and_then(|slot| match self.spots.get(slot) {
+                Some(Spot::Soil { level, .. }) => Some(*level),
+                _ => None,
+            });
+            for (place, log) in fall.pieces(|x, y| own.is_some() && level(x, y) == own) {
+                // Where two of them cross, the one that stood closer lies on top.
+                let key = |log: &Log| {
+                    let (x, y) = log.foot;
+                    (x.abs().max(y.abs()), y, x)
+                };
+                fresh
+                    .entry(place)
+                    .and_modify(|old| {
+                        if key(&log) < key(old) {
+                            *old = log;
+                        }
+                    })
+                    .or_insert(log);
+            }
+        }
+        for (place, log) in fresh {
+            self.drop(place, Some(log));
+            let slot = self.slot(place.0, place.1);
+            if let Some(own) = slot.and_then(|slot| next.get_mut(slot)) {
+                *own = None;
+            }
         }
     }
 
@@ -692,8 +838,8 @@ impl Growth {
         shade
     }
 
-    /// The storms and the fires of some years.
-    fn blows(&self, anchor: Anchor, years: f32) -> Vec<Blow> {
+    /// The corners of the squares in which a storm or a fire may strike, with their luck.
+    fn wilds(&self, anchor: Anchor) -> Vec<Luck> {
         let start = |from: i32| {
             let first = from.saturating_add(i32::from(self.low));
             let back = i16::try_from(first.rem_euclid(i32::from(WILD))).unwrap_or(0);
@@ -701,23 +847,103 @@ impl Growth {
         };
         let count = self.side.div_euclid(WILD).saturating_add(3);
         let corner = |from: i32, n: i16| start(from).saturating_add(n.saturating_mul(WILD));
-        let mut blows = Vec::new();
-        for (row, line) in (0..count).flat_map(|row| (0..count).map(move |line| (row, line))) {
-            let luck = Luck {
-                anchor,
-                x: corner(anchor.east, line),
-                y: corner(anchor.south, row),
-            };
-            if luck.share(160) < years / 180.0 {
-                let [a, b, c, _] = luck.bytes(161).map(f32::from);
-                blows.push(Blow {
+        let all = (0..count).flat_map(|row| (0..count).map(move |line| (row, line)));
+        all.map(|(row, line)| Luck {
+            anchor,
+            x: corner(anchor.east, line),
+            y: corner(anchor.south, row),
+        })
+        .collect()
+    }
+
+    /// The storms of some years. The worst gust of the year decides how many trees they strike, and
+    /// where these fall.
+    fn blows(&self, wilds: &[Luck], years: f32) -> Vec<Blow> {
+        let air = self.year.air;
+        let chance = years / 180.0 * air.danger();
+        let struck = wilds.iter().filter(|luck| luck.share(160) < chance);
+        struck
+            .map(|luck| {
+                let [a, b, c, turn] = luck.bytes(161).map(f32::from);
+                Blow {
                     x: a.mul_add(0.156, f32::from(luck.x)),
                     y: b.mul_add(0.156, f32::from(luck.y)),
                     reach: c.mul_add(0.03, 3.5),
-                });
+                    way: turned(air.gale, turn.mul_add(0.003, -0.38)),
+                }
+            })
+            .collect()
+    }
+
+    /// How well a column burns, 1 for dry grass.
+    fn fuel(&self, x: i16, y: i16) -> Option<f32> {
+        let slot = self.slot(x, y)?;
+        let Some(Spot::Soil { site, .. }) = self.spots.get(slot) else {
+            return None;
+        };
+        let burns = self.site(*site).is_some_and(|site| site.burns);
+        let leaves = self.humus.get(slot).map_or(0.0, |humus| humus.leaves);
+        let grass = match self.lives.get(slot).copied().flatten() {
+            _ if !burns => 0.0,
+            Some(life) if life.plant.tree() => 0.6,
+            Some(_) => 0.9,
+            None => 0.45,
+        };
+        let wood = self.logs.get(slot).copied().flatten().map_or(0.0, |_| 0.3);
+        let fuel = leaves.mul_add(0.9, wood).max(grass);
+        // Ground that the river has covered stays damp.
+        let bank = self.banks.get(slot).copied().flatten();
+        let wet = bank.is_some_and(|turn| self.year.under(turn) > 5.0);
+        let fuel = if wet { fuel * 0.4 } else { fuel };
+        (fuel > 0.2).then_some(fuel.min(1.0))
+    }
+
+    /// The columns that burn in some years. A square has one fire at most.
+    fn fires(&self, wilds: &[Luck], years: f32) -> Vec<bool> {
+        let air = self.year.air;
+        let mut burnt = Vec::new();
+        for luck in wilds {
+            let [a, b, c, _] = luck.bytes(165).map(f32::from);
+            let inside = |v: f32| column(v * 0.156).unwrap_or(0);
+            let start = (
+                luck.x.saturating_add(inside(a)),
+                luck.y.saturating_add(inside(b)),
+            );
+            let Some(fuel) = self.fuel(start.0, start.1) else {
+                continue;
+            };
+            // Leaves under trees only catch fire in a drought.
+            let grass = self.slot(start.0, start.1).and_then(|slot| {
+                let Some(Spot::Soil { site, .. }) = self.spots.get(slot) else {
+                    return None;
+                };
+                self.site(*site).map(|site| site.burns)
+            });
+            let ready = if grass == Some(true) {
+                (air.dry * 2.0).min(1.6)
+            } else {
+                (air.dry - 0.6).max(0.0) * 3.0
+            };
+            let chance = years / 90.0 * ready * fuel * fuel;
+            if luck.share(164) >= chance {
+                continue;
+            }
+            let fire = Fire {
+                start,
+                reach: c.mul_add(0.03, 3.5) * air.dry.mul_add(0.8, 0.6),
+                wind: air.blaze,
+            };
+            if burnt.is_empty() {
+                burnt = vec![false; self.lives.len()];
+            }
+            for (x, y) in fire.burn(|x, y| self.fuel(x, y)) {
+                let slot = self.slot(x, y);
+                if let Some(own) = slot.and_then(|slot| burnt.get_mut(slot)) {
+                    *own = true;
+                }
             }
         }
-        blows
+        burnt
     }
 
     /// Lets some years pass.
@@ -731,8 +957,13 @@ impl Growth {
         let anchor = self
             .anchor
             .with(self.anchor.seed ^ turn.wrapping_add(4_421));
-        let blows = self.blows(anchor, years);
+        let wilds = self.wilds(anchor);
+        let harm = Harm {
+            blows: self.blows(&wilds, years),
+            burnt: self.fires(&wilds, years),
+        };
         let mut next = self.lives.clone();
+        let mut falls = Vec::new();
         for (slot, (x, y)) in self.columns().enumerate() {
             let Some(Spot::Soil { site, trail, .. }) = self.spots.get(slot).copied() else {
                 continue;
@@ -742,73 +973,120 @@ impl Growth {
             };
             let luck = Luck { anchor, x, y };
             let life = self.lives.get(slot).copied().flatten();
-            let dim = shade.dim.get(slot).copied().unwrap_or(0.0);
-            let roots = shade.roots.get(slot).copied().unwrap_or_default();
             let bank = self.banks.get(slot).copied().flatten();
-            let ground = Ground {
-                site,
-                humus: self.humus.get(slot).copied().unwrap_or(Humus::BARE),
-                water: self.year.water.clamp(0.4, 1.3),
-                under: bank.map_or(0.0, |turn| self.year.under(turn)),
-            };
             let full = shade.squares.get(self.square(x, y));
-            let full = full.copied().unwrap_or_default();
-            let struck = blows.iter().any(|blow| {
-                let (dx, dy) = (f32::from(x) - blow.x, f32::from(y) - blow.y);
-                dx.mul_add(dx, dy * dy) < blow.reach * blow.reach
-            });
-            let life = life.and_then(|life| {
-                let species = life.plant.species();
-                let dim = if species.tree() {
-                    self.over(luck, life.height(now), &shade, &crowns)
-                } else {
-                    dim
-                };
-                let needs = Needs::of(species, &ground, light(dim), roots);
-                let falls = struck && Self::falls(life, luck, site, now);
-                let closed = trail && species.tree();
-                let spell = ground.drowned(species);
-                let drowned = luck.share(163) < drowns(spell);
-                if falls || closed || drowned || self.dies(life, luck, needs, (now, years)) {
-                    return None;
-                }
-                let born = life
-                    .born
-                    .saturating_add(lost(life, luck, (needs, spell), (now, years)));
-                // Short-lived plants stand for their children too.
-                let born = if species.years < STAND {
-                    born.max(self.now.saturating_sub(species.years))
-                } else {
-                    born
-                };
-                Some(Life { born, ..life })
-            });
             let place = Place {
-                ground,
-                light: light(dim),
-                roots,
-                full,
+                ground: Ground {
+                    site,
+                    humus: self.humus.get(slot).copied().unwrap_or(Humus::BARE),
+                    water: self.year.water.clamp(0.4, 1.3),
+                    under: bank.map_or(0.0, |turn| self.year.under(turn)),
+                },
+                light: light(shade.dim.get(slot).copied().unwrap_or(0.0)),
+                roots: shade.roots.get(slot).copied().unwrap_or_default(),
+                full: full.copied().unwrap_or_default(),
                 trail,
+                burnt: harm.burnt.get(slot) == Some(&true),
             };
-            let sown = self.sown(luck, &place, life, (now, years));
+            let life = life.and_then(|life| {
+                let light = if life.plant.tree() {
+                    light(self.over(luck, life.height(now), &shade, &crowns))
+                } else {
+                    place.light
+                };
+                match self.fate(life, luck, &(&place, light, &harm), (now, years)) {
+                    Fate::Lives(life) => Some(life),
+                    Fate::Gone => None,
+                    Fate::Falls(way) => {
+                        let species = life.plant.species();
+                        falls.push(Fall {
+                            place: (x, y),
+                            plant: life.plant,
+                            height: life.height(now),
+                            wide: species.trunk(life.age(now)),
+                            way,
+                        });
+                        None
+                    }
+                }
+            });
+            // Nothing finds soil below a trunk before its wood is soft.
+            let log = self.logs.get(slot).copied().flatten();
+            let fresh = log.is_some_and(|log| log.left > fallen::SOFT);
+            let sown = if fresh {
+                None
+            } else {
+                self.sown(luck, &place, life, (now, years))
+            };
             if let Some(own) = next.get_mut(slot) {
                 *own = sown.or(life);
             }
         }
+        self.litter(&falls, years, &mut next);
         self.rot(now, years, &crowns);
+        for (humus, burnt) in self.humus.iter_mut().zip(harm.burnt) {
+            if burnt {
+                humus.burn();
+            }
+        }
         self.lives = next;
         self.widen();
     }
 
-    /// Whether a storm or a fire takes a plant that it strikes.
-    fn falls(life: Life, luck: Luck, site: &Site, now: f32) -> bool {
-        let (tree, height) = (life.plant.tree(), life.height(now));
-        if site.burns {
-            // A fire leaves the tallest trees, which have thick bark.
-            !tree || height < 6.0 || luck.share(155) < 0.3
-        } else {
-            tree && height > 9.0 && luck.share(155) < 0.85
+    /// What becomes of a plant, with the light that it gets.
+    fn fate(
+        &self,
+        life: Life,
+        luck: Luck,
+        (place, light, harm): &(&Place, f32, &Harm),
+        (now, years): (f32, f32),
+    ) -> Fate {
+        let species = life.plant.species();
+        let (tree, height) = (species.tree(), life.height(now));
+        let ground = &place.ground;
+        // Each tree falls a little aside.
+        let [turn, rest, ..] = luck.bytes(167).map(f32::from);
+        if tree && height > 9.0 {
+            let (x, y) = (f32::from(luck.x), f32::from(luck.y));
+            let blow = harm.blows.iter().find(|blow| {
+                let (dx, dy) = (x - blow.x, y - blow.y);
+                dx.mul_add(dx, dy * dy) < blow.reach * blow.reach
+            });
+            // Roots hold less well in ground full of water.
+            let wet = self.year.air.soaked.max((ground.under / 10.0).min(1.0));
+            let falls = blow.filter(|_| luck.share(155) < wet.mul_add(0.5, 0.6));
+            if let Some(blow) = falls {
+                return Fate::Falls(turned(blow.way, turn.mul_add(0.002, -0.25)));
+            }
         }
+        // A fire leaves the tallest trees, which have thick bark.
+        if place.burnt && (!tree || height < 6.0 || luck.share(155) < 0.3) {
+            return Fate::Gone;
+        }
+        let needs = Needs::of(species, ground, *light, place.roots);
+        let spell = ground.drowned(species);
+        let drowned = luck.share(163) < drowns(spell);
+        if place.trail && tree {
+            return Fate::Gone;
+        }
+        if drowned || self.dies(life, luck, needs, (now, years)) {
+            // Many dead trees fall to pieces while they stand.
+            return if tree && height > fallen::TALL && rest < 150.0 {
+                Fate::Falls(turned((1.0, 0.0), turn * std::f32::consts::TAU / 256.0))
+            } else {
+                Fate::Gone
+            };
+        }
+        let born = life
+            .born
+            .saturating_add(lost(life, luck, (needs, spell), (now, years)));
+        // Short-lived plants stand for their children too.
+        let born = if species.years < STAND {
+            born.max(self.now.saturating_sub(species.years))
+        } else {
+            born
+        };
+        Fate::Lives(Life { born, ..life })
     }
 
     fn dies(&self, life: Life, luck: Luck, needs: Needs, (now, years): (f32, f32)) -> bool {
@@ -901,7 +1179,7 @@ impl Growth {
             };
             place.ground.site.fit(plant) * lit * 2.0 * needs.roots().mul_add(0.9, 0.1) * bed * air
         };
-        let mut found = [(None, 0.0_f32); 10];
+        let mut found = [(None, 0.0_f32); 12];
         let mut slots = found.iter_mut();
         for draw in 0..DRAWS {
             let number = purpose.saturating_add(171).saturating_add(draw);
@@ -919,8 +1197,16 @@ impl Growth {
                 && far <= species.seeds.reach()
                 && species.ripe(life.age(now))
             {
+                // The wind carries light seeds away from their parent, and not further than others.
+                let (east, south) = self.year.air.breeze;
+                let along = f32::from(dx).mul_add(east, f32::from(dy) * south) / far.max(1.0);
+                let blown = if species.seeds == Seeds::Wind {
+                    (along * -0.8).clamp(-0.9, 0.9) + 1.0
+                } else {
+                    1.0
+                };
                 if let Some(slot) = slots.next() {
-                    *slot = (Some(life.plant), worth(life.plant));
+                    *slot = (Some(life.plant), worth(life.plant) * blown);
                 }
             }
         }
@@ -931,6 +1217,15 @@ impl Growth {
             if let Some((plant, slot)) = place.ground.site.draw(layer, pick).zip(slots.next()) {
                 let stray = plant.species().seeds.stray();
                 *slot = (Some(plant), worth(plant) * stray * few);
+            }
+        }
+        // A flood leaves the seeds that the river has carried.
+        for draw in [183_u8, 184] {
+            let bytes = luck.bytes(purpose.saturating_add(draw));
+            let sent = Some(bytes).filter(|_| place.ground.under > 0.0);
+            let plant = sent.and_then(|bytes| self.afloat(luck, (layer, now), bytes));
+            if let Some((plant, slot)) = plant.zip(slots.next()) {
+                *slot = (Some(plant), worth(plant) * 1.5);
             }
         }
         // Where a plant is common, so are the pests that feed on its seedlings. This leaves room for
@@ -952,6 +1247,82 @@ impl Growth {
     }
 }
 
+impl Growth {
+    /// A plant up the river whose seeds float to a bank.
+    fn afloat(
+        &self,
+        luck: Luck,
+        (layer, now): (Layer, f32),
+        [long, pick, ..]: [u8; 4],
+    ) -> Option<Plant> {
+        let long = long.rem_euclid(AFLOAT.saturating_sub(2)).saturating_add(3);
+        let (x, y) = self.upstream((luck.x, luck.y), long)?;
+        let sends = |(x, y, _): (i16, i16, f32)| {
+            let life = self.get(x, y)?;
+            let species = life.plant.species();
+            let sends = species.seeds == Seeds::Water && species.layer() == layer;
+            (sends && species.ripe(life.age(now))).then_some(life.plant)
+        };
+        let mut found: Vec<_> = crate::mapgen::disk(x, y, SHORE)
+            .filter_map(|at| Some(((at.0, at.1), sends(at)?)))
+            .collect();
+        if found.is_empty() {
+            return None;
+        }
+        // Another river may run close by, behind a ridge.
+        let bed = self.bed((x, y));
+        found.retain(|(at, _)| {
+            let water = self.water_by(*at, SHORE);
+            water.is_some_and(|water| bed.contains(&water))
+        });
+        let pick = usize::from(pick).checked_rem(found.len())?;
+        found.get(pick).map(|(_, plant)| *plant)
+    }
+
+    /// The closest running water to a column.
+    fn water_by(&self, (x, y): (i16, i16), reach: i16) -> Option<(i16, i16)> {
+        crate::mapgen::disk(x, y, reach)
+            .filter(|(u, v, _)| self.flows.contains_key(&(*u, *v)))
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(u, v, _)| (u, v))
+    }
+
+    /// The water of the same river around a part of its bed.
+    fn bed(&self, from: (i16, i16)) -> BTreeSet<(i16, i16)> {
+        let most = SHORE.unsigned_abs().saturating_mul(2);
+        let mut bed = BTreeSet::from([from]);
+        let mut open = vec![from];
+        while let Some((x, y)) = open.pop() {
+            for (u, v, _) in crate::mapgen::disk(x, y, 1) {
+                let close = u.abs_diff(from.0).max(v.abs_diff(from.1)) <= most;
+                if close && self.flows.contains_key(&(u, v)) && bed.insert((u, v)) {
+                    open.push((u, v));
+                }
+            }
+        }
+        bed
+    }
+
+    /// The water some columns up the river from a bank. It only follows the bed, so that no hill is
+    /// ever crossed.
+    fn upstream(&self, (x, y): (i16, i16), long: u8) -> Option<(i16, i16)> {
+        let mut at = self.water_by((x, y), SHORE)?;
+        let mut exact = (f32::from(at.0), f32::from(at.1));
+        for _ in 0..long {
+            let (east, south) = *self.flows.get(&at)?;
+            let force = length(east, south).max(1e-3);
+            exact = (exact.0 - east / force, exact.1 - south / force);
+            let near = (column(exact.0.round())?, column(exact.1.round())?);
+            let next = self.water_by(near, 1)?;
+            if next != near {
+                exact = (f32::from(next.0), f32::from(next.1));
+            }
+            at = next;
+        }
+        Some(at)
+    }
+}
+
 /// What a column offers to the seeds that fall there.
 struct Place<'a> {
     ground: Ground<'a>,
@@ -961,6 +1332,7 @@ struct Place<'a> {
     /// How much of the square around each layer covers.
     full: [f32; 3],
     trail: bool,
+    burnt: bool,
 }
 
 /// Years of growth that a tree or a bush loses when it lacks something. It stays small meanwhile,

@@ -1,6 +1,8 @@
 use crate::{
     camera::Camera,
     chart::{Chart, SIDE},
+    fallen::Log,
+    fire::Fire,
     ground::{ground_color, region_color},
     growth::{BESIDE, Growth, Life, PACE, Site as Kind, Spot, TRUNK, stunted},
     keys::{Action, Keys, Layout},
@@ -15,12 +17,12 @@ use crate::{
     scape::{Facing, Scape},
     sheets::{district_of, region_of, settle},
     sky::{Fall, Site, Sky},
-    tide::{Ledger, Tide},
+    tide::{Air, Ledger, Tide},
     timber::{self, DEPTH, SPREAD, Wood},
     view::{cell_at, flank_shows, veil},
     world::{
-        BOTTOM, Block, Cell, Column, Grade, HIGH, LOW, Ore, PLOT, Province, Region, Rock, SIDES,
-        TOP, Terrain, Turn, World,
+        BOTTOM, Block, Cell, Column, Direction, Grade, HIGH, LOW, Ore, PLOT, Province, Region,
+        Rock, SIDES, TOP, Terrain, Turn, World,
     },
 };
 use macroquad::prelude::KeyCode;
@@ -195,7 +197,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 976_201_911_193_946_354);
+    assert_eq!(print_of(&again), 4_950_333_342_905_431_082);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -2417,9 +2419,9 @@ fn bare_ground_turns_into_a_wood_step_by_step() {
     ];
     let mut growth = field(-64, 128, found, [1.2, 0.07, 0.4]);
     let mut seen = Vec::new();
-    for turn in 1..=150_u8 {
+    for turn in 1..=170_u8 {
         growth.step(PACE);
-        if [2, 16, 60, 150].contains(&turn) {
+        if [2, 16, 60, 170].contains(&turn) {
             let now = f32::from(growth.now());
             let tall = alive(&growth)
                 .filter(|(_, life)| life.plant.tree() && life.height(now) >= TRUNK)
@@ -2495,15 +2497,27 @@ fn plants_do_not_depend_on_where_the_ground_ends() {
     ];
     let mut wide = field(-96, 192, found, [1.0, 0.1, 0.5]);
     let mut close = field(-70, 130, found, [1.0, 0.1, 0.5]);
+    // Storms, fires in old leaves and fallen trunks do not change that.
+    let year = Ledger::default().with(Air {
+        gale: (6.0, 2.0),
+        dry: 1.0,
+        blaze: (1.5, 1.0),
+        breeze: (-0.8, 0.5),
+        ..Air::default()
+    });
     for growth in [&mut wide, &mut close] {
         growth.scatter();
+        growth.live(&year);
         for _ in 0..3 {
             growth.step(10);
         }
     }
+    assert!(wide.columns().any(|(x, y)| wide.log(x, y).is_some()));
+    assert!(wide.columns().any(|(x, y)| wide.humus(x, y).ash > 0.5));
     // A step carries nothing further than a square and a crown.
     for (x, y) in columns().filter(|(x, y)| x.abs().max(y.abs()) <= 24) {
         assert_eq!(wide.get(x, y), close.get(x, y), "{x}, {y}");
+        assert_eq!(wide.log(x, y), close.log(x, y), "{x}, {y}");
     }
     assert!(alive(&close).count() > 5_000);
 }
@@ -3708,4 +3722,404 @@ fn the_side_of_a_ramp_is_closed() {
         assert!(flank_shows(side, None));
         assert!(!flank_shows(side, Some(Block::Solid(Rock::Earth))));
     }
+}
+
+/// A wood of tall firs after a year with some gust over wet or dry ground.
+fn stormed(gale: (f32, f32), soaked: f32) -> Growth {
+    let mut growth = field(-200, 400, [&["Silver fir"], &[], &[]], [1.0, 0.0, 0.0]);
+    let fir = Plant::named("Silver fir").map(|plant| Life { plant, born: -90 });
+    for (x, y) in growth.columns() {
+        let stands = x.rem_euclid(5) == 2 && y.rem_euclid(5) == 2;
+        growth.put((x, y), growth_spot(0), fir.filter(|_| stands));
+    }
+    let air = Air {
+        gale,
+        soaked,
+        ..Air::default()
+    };
+    growth.live(&Ledger::default().with(air));
+    growth.step(PACE);
+    growth
+}
+
+/// The feet of the fallen trunks, and the ways where they lie.
+fn trunks(growth: &Growth) -> Vec<(Direction, Direction)> {
+    let logs = growth
+        .columns()
+        .filter_map(|(x, y)| Some(((x, y), growth.log(x, y)?)));
+    logs.filter(|(_, log)| log.foot == (0, 0))
+        .map(|(place, log)| (place, log.tip))
+        .collect()
+}
+
+#[test]
+fn gusts_bring_down_trees_that_lie_where_they_fell() {
+    let (calm, strong) = (stormed((0.0, 0.0), 1.0), stormed((7.0, 0.0), 1.0));
+    let (few, many) = (trunks(&calm), trunks(&strong));
+    assert!(many.len() > few.len() + 40, "{} {}", few.len(), many.len());
+    // Wet ground holds the roots less well.
+    let dry = trunks(&stormed((7.0, 0.0), 0.0));
+    assert!(dry.len() < many.len(), "{} {}", dry.len(), many.len());
+    // Most of them point where the wind blew.
+    let east = |all: &[(Direction, Direction)]| all.iter().filter(|(_, tip)| tip.0 > 0).count();
+    assert!(
+        share(east(&many), many.len()) > 0.75,
+        "{} of {}",
+        east(&many),
+        many.len()
+    );
+    let back = trunks(&stormed((-7.0, 0.0), 1.0));
+    assert!(share(east(&back), back.len()) < 0.25);
+    // A tree that lies there no longer stands, and each piece belongs to a tree that fell.
+    let fir = Plant::named("Silver fir");
+    for (x, y) in strong.columns() {
+        let Some(log) = strong.log(x, y) else {
+            continue;
+        };
+        assert!(strong.get(x, y).is_none(), "{x}, {y}");
+        let foot = (x + log.foot.0, y + log.foot.1);
+        assert!(foot.0.rem_euclid(5) == 2 && foot.1.rem_euclid(5) == 2);
+        assert!(strong.get(foot.0, foot.1).is_none_or(|life| life.born > 0));
+        assert!(Some(log.plant) == fir && log.foot.0.abs().max(log.foot.1.abs()) <= 8);
+    }
+}
+
+#[test]
+fn fallen_trunks_rot_faster_where_it_is_warm_and_damp() {
+    let after = |rot: f32| {
+        let mut growth = stormed((7.0, 0.0), 1.0);
+        let first: Vec<_> = trunks(&growth).into_iter().map(|t| t.0).collect();
+        let air = Air {
+            gale: (0.0, 0.0),
+            rot,
+            ..Air::default()
+        };
+        growth.live(&Ledger::default().with(air));
+        for _ in 0..5 {
+            growth.step(PACE);
+        }
+        let left = first.iter().filter_map(|(x, y)| growth.log(*x, *y));
+        left.map(|log| log.left).sum::<f32>()
+    };
+    let (cold, mild, warm) = (after(0.3), after(1.0), after(2.5));
+    assert!(
+        cold > mild * 1.2 && mild > warm * 1.5,
+        "{cold} {mild} {warm}"
+    );
+}
+
+/// The columns that burn around the middle of a field of dry grass.
+fn burnt(wind: (f32, f32), water: impl Fn(i16, i16) -> bool) -> Vec<(i16, i16)> {
+    let fire = Fire {
+        start: (0, 0),
+        reach: 7.0,
+        wind,
+    };
+    fire.burn(|x, y| (!water(x, y)).then_some(0.9))
+}
+
+#[test]
+fn fires_run_with_the_wind_and_stop_at_the_water() {
+    let none = |_, _| false;
+    let lean = |all: &[(i16, i16)]| {
+        let sum = all.iter().map(|(x, _)| i32::from(*x)).sum::<i32>();
+        sum.signum()
+    };
+    let (calm, east, west) = (
+        burnt((0.0, 0.0), none),
+        burnt((2.0, 0.0), none),
+        burnt((-2.0, 0.0), none),
+    );
+    assert_eq!((lean(&calm), lean(&east), lean(&west)), (0, 1, -1));
+    // The other wind burns the same ground the other way around.
+    let mut back: Vec<_> = west.iter().map(|(x, y)| (-x, *y)).collect();
+    back.sort_unstable();
+    assert_eq!(back, east);
+    // A band of water stops it, also one that only touches itself by its corners.
+    for band in [
+        burnt((2.0, 0.0), |x, _| x == 4),
+        burnt((2.0, 0.0), |x, y| x + y == 4),
+    ] {
+        assert!(band.len() > 20 && band.iter().all(|(x, y)| x + y.min(&0) < 4));
+    }
+    let river = burnt((2.0, 0.0), |x, y| x + y == 4);
+    assert!(river.iter().all(|(x, y)| x + y < 4));
+    // Nothing burns forever.
+    let storm = burnt((90.0, 0.0), none);
+    assert!(storm.iter().all(|(x, y)| x.abs() <= 16 && y.abs() <= 16));
+    assert!(burnt((0.0, 0.0), |x, y| (x, y) == (0, 0)).is_empty());
+}
+
+/// How far to the east young birches stand from a row of old ones, on the mean and at most.
+fn blown(breeze: (f32, f32)) -> (f32, i16) {
+    let mut growth = field(-60, 120, [&["Birch"], &[], &[]], [1.5, 0.0, 0.0]);
+    let birch = Plant::named("Birch").map(|plant| Life { plant, born: -40 });
+    for y in -60..60_i16 {
+        growth.put((0, y), growth_spot(0), birch.filter(|_| y % 2 == 0));
+    }
+    let air = Air {
+        breeze,
+        gale: (0.0, 0.0),
+        ..Air::default()
+    };
+    growth.live(&Ledger::default().with(air));
+    growth.step(PACE);
+    let young: Vec<_> = alive(&growth)
+        .filter(|((x, _), life)| life.born > 0 && x.abs() <= 7)
+        .map(|((x, _), _)| x)
+        .collect();
+    let sum: f32 = young.iter().map(|x| f32::from(*x)).sum();
+    let count = column(f32::from(u8::try_from(young.len()).unwrap_or(u8::MAX))).unwrap_or(1);
+    (
+        sum / f32::from(count.max(1)),
+        young.iter().map(|x| x.abs()).max().unwrap_or(0),
+    )
+}
+
+#[test]
+fn light_seeds_fly_with_the_wind() {
+    let (calm, east, west) = (blown((0.0, 0.0)), blown((1.5, 0.0)), blown((-1.5, 0.0)));
+    assert!(east.0 > calm.0 + 0.4, "{calm:?} {east:?} {west:?}");
+    assert!(west.0 < calm.0 - 0.4, "{calm:?} {east:?} {west:?}");
+    // Not further than without it.
+    assert!(east.1 <= 7 && west.1 <= 7);
+}
+
+/// Two rivers that run east on both sides of a ridge, after some floods. An alder stands at the
+/// start of the first one, if asked for.
+fn rivers(parent: bool) -> Growth {
+    let mut growth = field(-40, 80, [&["Alder"], &[], &[]], [1.2, 0.0, 0.0]);
+    for x in -40..40_i16 {
+        for y in [-10, -9, 9, 10_i16] {
+            growth.put((x, y), Spot::Barred, None);
+            growth.flow((x, y), (1.0, 0.0));
+        }
+        for y in [-12, -11, -8, -7, 7, 8, 11, 12_i16] {
+            let turn = Turn {
+                stage: 1.0,
+                flow: 1.0,
+            };
+            growth.bank((x, y), Some(turn));
+        }
+    }
+    let alder = Plant::named("Alder").map(|plant| Life { plant, born: -30 });
+    for x in [-30, -28, -26_i16] {
+        growth.put((x, -12), growth_spot(0), alder.filter(|_| parent));
+    }
+    growth.live(&Ledger::flood(3.0, 1.0));
+    growth.step(PACE);
+    growth
+}
+
+#[test]
+fn floods_carry_seeds_down_their_own_river() {
+    let (with, without) = (rivers(true), rivers(false));
+    let changed: Vec<_> = with
+        .columns()
+        .filter(|(x, y)| with.get(*x, *y) != without.get(*x, *y))
+        .filter(|(x, y)| !(-34..=-19).contains(x) || *y > 0)
+        .collect();
+    assert!(!changed.is_empty());
+    // Only down the river, on its banks, and never over the ridge.
+    for (x, y) in changed {
+        assert!(
+            (-19..10).contains(&x) && (-13..=-6).contains(&y),
+            "{x}, {y}"
+        );
+    }
+}
+
+#[test]
+fn a_ridge_between_two_close_rivers_holds_the_seeds_back() {
+    // Alders stand on the bank of the other river, further up.
+    let grown = |parents: bool| {
+        let mut growth = field(-40, 80, [&["Alder"], &[], &[]], [1.2, 0.0, 0.0]);
+        let alder = Plant::named("Alder").map(|plant| Life { plant, born: -30 });
+        for x in -40..40_i16 {
+            for y in [0, 6] {
+                growth.put((x, y), Spot::Barred, None);
+                growth.flow((x, y), (1.0, 0.0));
+            }
+            let turn = Turn {
+                stage: 1.0,
+                flow: 1.0,
+            };
+            growth.bank((x, 5), Some(turn));
+            if x < 0 {
+                growth.put((x, 2), growth_spot(0), alder.filter(|_| parents));
+            }
+        }
+        growth.live(&Ledger::flood(3.0, 1.0));
+        growth.step(PACE);
+        growth
+    };
+    let (with, without) = (grown(true), grown(false));
+    // Out of reach of seeds that fall.
+    for x in 8..40 {
+        assert_eq!(with.get(x, 5), without.get(x, 5), "{x}");
+    }
+}
+
+#[test]
+fn flooded_trunks_last_longer() {
+    let left = |flood: f32| {
+        let mut growth = stormed((7.0, 0.0), 1.0);
+        let turn = Turn {
+            stage: 1.0,
+            flow: 1.0,
+        };
+        for at in growth.columns() {
+            growth.bank(at, Some(turn));
+        }
+        let first: Vec<_> = trunks(&growth).into_iter().map(|t| t.0).collect();
+        let calm = Air {
+            gale: (0.0, 0.0),
+            ..Air::default()
+        };
+        growth.live(&Ledger::flood(flood, 1.0).with(calm));
+        growth.step(PACE);
+        let log = first.first().and_then(|(x, y)| growth.log(*x, *y));
+        log.map_or(0.0, |log| log.left)
+    };
+    assert!(left(60.0) > left(0.0) + 0.02);
+}
+
+#[test]
+fn old_leaves_feed_the_soil_where_they_rot() {
+    // The same leaves in a dry, a damp and a flooded place.
+    let after = |rot: f32, flood: f32| {
+        let mut growth = old_wood("Beech", (6.0, 1.0));
+        let before = under(&growth).1;
+        for at in growth.columns() {
+            growth.put(at, growth_spot(0), None);
+            let turn = Turn {
+                stage: 1.0,
+                flow: 1.0,
+            };
+            growth.bank(at, Some(turn));
+        }
+        let kind = Kind::new(Default::default(), [0.0; 3], 1.0, (6.0, 1.0), false);
+        let site = growth.list(&Arc::new(vec![kind]));
+        for at in growth.columns() {
+            let spot = Spot::Soil {
+                site,
+                trail: false,
+                level: 0,
+            };
+            growth.put(at, spot, None);
+        }
+        let air = Air {
+            rot,
+            ..Air::default()
+        };
+        growth.live(&Ledger::flood(flood, 1.0).with(air));
+        growth.step(PACE);
+        let food = growth.humus(-10, -10).food;
+        let left = under(&growth).1 / before;
+        // Once all is gone, the soil gets nothing more.
+        for _ in 0..40 {
+            growth.step(PACE);
+            assert!((0.0..=0.3).contains(&growth.humus(-10, -10).food));
+        }
+        assert!(growth.humus(-10, -10).food < 0.03);
+        (left, food)
+    };
+    let (dry, damp, flooded) = (after(0.2, 0.0), after(1.5, 0.0), after(1.5, 60.0));
+    assert!(
+        damp.0 < flooded.0 && flooded.0 < dry.0,
+        "{dry:?} {damp:?} {flooded:?}"
+    );
+    assert!(
+        damp.1 > flooded.1 && flooded.1 > dry.1,
+        "{dry:?} {damp:?} {flooded:?}"
+    );
+}
+
+/// The sky notes the storms, the wind and the warmth of each year for the plants.
+#[test]
+fn each_year_remembers_its_wind_and_its_warmth() {
+    let site = |warmth: f32, gales: [f32; 2]| Site {
+        year: Year {
+            warmth,
+            season: 8.0,
+            summer: 70.0,
+            winter: 70.0,
+        },
+        winds: [(1.0, 0.0); 2],
+        gales,
+        ..Site::default()
+    };
+    let usual = |warmth, gales| Sky::usual(site(warmth, gales), 0).air;
+    let (calm, stormy) = (usual(10.0, [0.0; 2]), usual(10.0, [1.0; 2]));
+    assert!(stormy.danger() > calm.danger() * 1.5, "{calm:?} {stormy:?}");
+    assert!(calm.breeze.0 > 0.5 && calm.breeze.1.abs() < 0.3, "{calm:?}");
+    let (cold, warm) = (usual(0.0, [0.0; 2]), usual(20.0, [0.0; 2]));
+    assert!(
+        cold.rot < calm.rot && calm.rot < warm.rot,
+        "{cold:?} {warm:?}"
+    );
+}
+
+#[test]
+fn a_trunk_on_the_way_slows_the_steps() {
+    let mut world = valley(|_| (Terrain::Ground, 0.0), false);
+    let cell = Cell(5, 0, 0);
+    let before = world.toll(cell);
+    let Some((mut column, plant)) = world.column(5, 0).zip(Plant::named("Oak")) else {
+        return;
+    };
+    column.log = Some(Log {
+        plant,
+        foot: (0, 0),
+        tip: (3, 1),
+        wide: 0.6,
+        left: 1.0,
+    });
+    world.set_column(5, 0, column);
+    assert!(world.open(cell) && world.toll(cell) > before * 1.3);
+    // The camera turns it with the ground.
+    let east = Scape::new(&world, Facing::East);
+    let seen = east.log(Facing::East.cell(cell)).map(|log| log.tip);
+    assert_eq!(seen, Some(Facing::East.way((3, 1))));
+}
+
+/// The floods of a thaw come while there is still thick ice on the lakes, and not on the rivers.
+#[test]
+fn a_flood_breaks_the_ice_of_its_river() {
+    let mut world = World::empty(0);
+    let turn = |stage| Some(Turn { stage, flow: 1.0 });
+    // A river, its bank and a pond.
+    for (x, kind, turn) in [
+        (0, Terrain::Water, turn(-2.0)),
+        (1, Terrain::Ground, turn(1.1)),
+        (5, Terrain::Water, None),
+    ] {
+        let cell = Cell(x, 0, 0);
+        world.set(cell, Block::Floor(kind));
+        if let Some(column) = world.column(x, 0) {
+            let column = Column {
+                ground: 0,
+                turn,
+                ..column
+            };
+            world.set_column(x, 0, column);
+        }
+    }
+    world.sky = sky(3.0, 15.0, (60.0, 60.0), false);
+    let [river, bank, pond] = [0, 1, 5].map(|x| Cell(x, 0, 0));
+    let (mut bound, mut floods, mut icy) = (0_u32, 0_u32, 0_u32);
+    for _ in 0..2_304 * 3 {
+        world.sky.tick(50.0);
+        bound = bound.saturating_add(u32::from(world.frozen(river)));
+        if world.flooded(bank) {
+            floods = floods.saturating_add(1);
+            icy = icy.saturating_add(u32::from(world.frozen(pond)));
+            assert!(!world.frozen(river) && !world.frozen(bank));
+            assert!(world.wet(river) && world.wet(bank));
+        }
+    }
+    assert!(
+        bound > 1_000 && floods > 50 && icy > 0,
+        "{bound} {floods} {icy}"
+    );
 }

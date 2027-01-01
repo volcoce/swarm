@@ -2,7 +2,10 @@
 //! count how long their roots had no air. All that depends only on the height of a bank above its
 //! river, so that it is noted for some heights, and not for each column.
 
-use crate::{mapgen::column, world::Turn};
+use crate::{
+    mapgen::{column, length},
+    world::Turn,
+};
 
 /// Heights that are followed, from the usual stage of the river up, and how many in a step of it.
 const MARKS: usize = 25;
@@ -77,6 +80,143 @@ pub struct Ledger {
     floods: [[f32; MARKS]; 2],
     /// The water in the ground while the plants grew, 1 for a usual year.
     pub water: f32,
+    pub air: Air,
+}
+
+/// What the wind, the warmth and the drought of a year came to. Winds blow east and south.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Air {
+    /// The gust that was the most dangerous for the trees, and how full of water the ground was at
+    /// that time, from 0 to 1.
+    pub gale: (f32, f32),
+    pub soaked: f32,
+    /// The mean wind while the plants grow and carry seeds.
+    pub breeze: (f32, f32),
+    /// How dry the driest weeks were, from 0 to 1, and the wind of the dry weather.
+    pub dry: f32,
+    pub blaze: (f32, f32),
+    /// How fast dead leaves and wood rot, 1 in a mild and damp climate.
+    pub rot: f32,
+}
+
+impl Default for Air {
+    /// A year without a wind of its own.
+    fn default() -> Self {
+        Self {
+            gale: (USUAL_GALE, 0.0),
+            soaked: 0.5,
+            breeze: (0.0, 0.0),
+            dry: 0.5,
+            blaze: (0.0, 0.0),
+            rot: 1.0,
+        }
+    }
+}
+
+/// How strong the worst gust of a usual year is.
+const USUAL_GALE: f32 = 3.5;
+/// Days of weather that make the ground dry enough to burn.
+const PARCH: f32 = 20.0;
+
+/// How much danger a gust brings. Roots hold less well in ground full of water.
+fn danger((east, south): (f32, f32), soaked: f32) -> f32 {
+    let force = length(east, south) / USUAL_GALE;
+    force * force * soaked.mul_add(0.8, 0.6)
+}
+
+impl Air {
+    /// How many times more trees the storms of the year bring down than those of a usual one.
+    pub fn danger(&self) -> f32 {
+        danger(self.gale, self.soaked).min(4.0)
+    }
+}
+
+/// The weather of a year that is not over yet.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Tally {
+    /// The water in the ground while the plants grow: its sum, and the hours.
+    store: (f32, f32),
+    gale: (f32, f32),
+    soaked: f32,
+    breeze: (f32, f32),
+    /// The hours of the year that were looked at, and those while the plants grow.
+    hours: (f32, f32),
+    /// How parched the ground is, and the most in the year.
+    parched: f32,
+    dry: f32,
+    blaze: (f32, f32, f32),
+    rot: f32,
+}
+
+impl Tally {
+    /// The water in the ground in an hour.
+    pub fn water(&mut self, warmth: f32, store: f32) {
+        if warmth > AWAKE {
+            self.store.0 += store;
+            self.store.1 += 1.0;
+        }
+    }
+
+    /// The wind, the temperature and how full of water the ground is, for some days.
+    pub fn air(&mut self, wind: (f32, f32), warmth: f32, full: f32, days: f32) {
+        if danger(wind, full) > danger(self.gale, self.soaked) {
+            (self.gale, self.soaked) = (wind, full);
+        }
+        self.hours.0 += 1.0;
+        if warmth > AWAKE {
+            self.breeze = (self.breeze.0 + wind.0, self.breeze.1 + wind.1);
+            self.hours.1 += 1.0;
+        }
+        let now = ((warmth - AWAKE) / 15.0).clamp(0.0, 1.0) * full.mul_add(-1.6, 1.0).max(0.0);
+        self.parched = (now - self.parched).mul_add((days / PARCH).min(1.0), self.parched);
+        self.dry = self.dry.max(self.parched);
+        // Most fires start in the driest days.
+        let part = self.parched * self.parched * self.parched;
+        self.blaze.0 += wind.0 * part;
+        self.blaze.1 += wind.1 * part;
+        self.blaze.2 += part;
+        // Twice as fast for ten degrees more. It stops in the frost, and where all is dry. Without
+        // air under water, it is slow again.
+        if warmth > 0.0 {
+            let damp = (full * 4.0).min(1.0).mul_add(0.9, 0.1);
+            let choked = (full - 0.85).max(0.0).mul_add(-3.0, 1.0);
+            self.rot += ((warmth - 11.0) * 0.07).exp() * damp * choked;
+        }
+    }
+
+    /// The mean water in the ground while the plants grew.
+    pub fn store(&self) -> f32 {
+        self.store.0 / self.store.1.max(1.0)
+    }
+
+    /// The air of the year, which is over.
+    pub fn close(&mut self) -> Air {
+        let Self {
+            gale,
+            soaked,
+            breeze,
+            hours,
+            dry,
+            blaze,
+            rot,
+            parched,
+            ..
+        } = *self;
+        *self = Self {
+            parched,
+            ..Self::default()
+        };
+        let all = hours.1.max(1.0);
+        let fires = blaze.2.max(1e-6);
+        Air {
+            gale,
+            soaked,
+            breeze: (breeze.0 / all, breeze.1 / all),
+            dry,
+            blaze: (blaze.0 / fires, blaze.1 / fires),
+            rot: rot / hours.0.max(1.0),
+        }
+    }
 }
 
 impl Default for Ledger {
@@ -84,6 +224,7 @@ impl Default for Ledger {
         Self {
             floods: [[0.0; MARKS]; 2],
             water: 1.0,
+            air: Air::default(),
         }
     }
 }
@@ -93,15 +234,21 @@ impl Ledger {
         Self {
             floods: [near.close(), great.close()],
             water,
+            air: Air::default(),
         }
+    }
+
+    pub const fn with(self, air: Air) -> Self {
+        Self { air, ..self }
     }
 
     /// A year with a flood of some days over all banks, and some water in the ground.
     #[cfg(test)]
-    pub const fn flood(days: f32, water: f32) -> Self {
+    pub fn flood(days: f32, water: f32) -> Self {
         Self {
             floods: [[days; MARKS]; 2],
             water,
+            ..Self::default()
         }
     }
 
