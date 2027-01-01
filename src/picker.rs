@@ -3,14 +3,17 @@
 
 use crate::{
     camera::{Camera, Point, within},
+    chart::Chart,
     flow::Flow,
     hud::{letters, panel, plate},
     keys::{Action, Keys},
     layers::{Layer, Legend, along},
+    loading::{Bar, REST},
     mapgen::{
         Atlas, Climate, HALF, INNER, LEVEL, Planet, Scene, TILE, Tile, Year, column, columns, hash,
         length,
     },
+    progress::Progress,
     sheets::{Sheets, lay, region_of, settle, texture},
     view::{GOLD, INK, WHITE, dpi, label},
     world::{Direction, Province, Region, World},
@@ -20,12 +23,9 @@ use macroquad::prelude::{
     draw_rectangle, draw_triangle, is_key_down, is_key_pressed, is_mouse_button_down,
     is_mouse_button_pressed, is_mouse_button_released, screen_height, screen_width, vec2,
 };
-use std::{
-    sync::{
-        Arc,
-        mpsc::{Receiver, TryRecvError, channel},
-    },
-    time::Duration,
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, TryRecvError, channel},
 };
 
 const SIDE: u16 = 512;
@@ -51,8 +51,6 @@ const PAN: f32 = 700.0;
 const FREE: f32 = 120_000.0;
 /// Lengths of 80 km shown around a place that was found for the player.
 const AROUND: f32 = 40.0;
-/// The pause between two images while the ground is being made.
-const REST: Duration = Duration::from_millis(25);
 const BLANK: Color = Color::new(0.0, 0.0, 0.0, 0.0);
 const EDGE: Color = Color::from_hex(0x2c_46_4b);
 
@@ -112,7 +110,8 @@ pub struct Picker {
     since: f32,
     /// Places found for the player so far.
     found: i16,
-    starting: Option<Receiver<Ready>>,
+    /// The ground that is being made, and how far it has come.
+    starting: Option<(Receiver<Ready>, Bar)>,
 }
 
 fn screen() -> Point {
@@ -121,10 +120,10 @@ fn screen() -> Point {
 
 impl Picker {
     /// The whole planet with a good place, or the ground around the player who is already there.
-    pub fn of(planet: &Planet, home: Option<Point>) -> Self {
+    pub fn of(planet: &Planet, chart: &Chart, home: Option<Point>) -> Self {
         let mut picker = Self {
             camera: Camera::of(planet, screen()),
-            sheets: Sheets::of(planet),
+            sheets: Sheets::of(chart),
             pin: None,
             home,
             layer: Layer::Regions,
@@ -289,12 +288,14 @@ impl Picker {
         let region = self.sheets.region(region_of(planet, place));
         let (send, ready) = channel();
         let maker = Arc::clone(planet);
+        let progress = Arc::new(Progress::ground());
+        let bar = Bar::new(Arc::clone(&progress));
         std::thread::spawn(move || {
-            let atlas = settle(&maker, place, around, region);
+            let atlas = settle(&maker, place, around, region, progress);
             let world = World::new(&atlas);
             send.send((atlas, world))
         });
-        self.starting = Some(ready);
+        self.starting = Some((ready, bar));
     }
 
     /// Starts at once where the pin is, to check that everything works.
@@ -306,7 +307,7 @@ impl Picker {
 
     /// The ground that was asked for, once it is made.
     pub fn ready(&mut self) -> Option<Ready> {
-        match self.starting.as_ref()?.try_recv() {
+        match self.starting.as_ref()?.0.try_recv() {
             Ok(ready) => Some(ready),
             Err(TryRecvError::Empty) => {
                 // Without a graphics card, drawing the map over and over would slow the ground down.
@@ -547,6 +548,9 @@ impl Picker {
             "Start here        Enter"
         };
         self.press(Wish::Start, text, [x + 12.0, y, CARD - 24.0, 36.0]);
+        if let Some((_, bar)) = &mut self.starting {
+            bar.draw([x + 12.0, y + 36.0, CARD - 24.0, 8.0]);
+        }
     }
 
     /// A button with its words.

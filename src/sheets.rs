@@ -6,6 +6,7 @@ use crate::{
     chart::{self, Chart},
     mapgen::{Atlas, Frame, HIGH, INNER, LIMIT, LOW, Planet, Scene, column, columns},
     overview::scene_color,
+    progress::Progress,
     world::Direction,
 };
 use macroquad::prelude::{Color, DrawTextureParams, FilterMode, Texture2D, draw_texture_ex, vec2};
@@ -178,8 +179,7 @@ impl Kind {
 }
 
 impl Sheets {
-    pub fn of(planet: &Planet) -> Self {
-        let chart = Chart::planet(planet);
+    pub fn of(chart: &Chart) -> Self {
         let whole = Sheet {
             kind: Kind::Wide((0.0, 0.0), 512.0),
             edges: chart.edges(),
@@ -372,6 +372,7 @@ pub fn settle(
     place: Point,
     around: f32,
     region: Option<Arc<Scene>>,
+    progress: Arc<Progress>,
 ) -> Atlas {
     let tile = region_of(planet, place);
     let wide = region.unwrap_or_else(|| Arc::new(Scene::region(planet, tile)));
@@ -399,5 +400,5 @@ pub fn settle(
     } else {
         close.suggest(planet)
     };
-    Atlas::new(Arc::clone(planet), wide, close, spot)
+    Atlas::new(Arc::clone(planet), wide, close, spot, progress)
 }
