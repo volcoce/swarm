@@ -165,7 +165,7 @@ Only the season, the temperature, the weather and a compass stay on the screen. 
 | --- | --- |
 | WASD, which is ZQSD on an AZERTY keyboard | Tap for one step or hold to walk, toward the sides of the screen. Combine two keys for diagonals. Walk up a ramp to climb. |
 | Shift | Hold to run |
-| Q / E, which is A / E on an AZERTY keyboard | Turn the camera by a quarter to the left / to the right. The compass at the top right shows the north |
+| Q / E, which is A / E on an AZERTY keyboard | Turn the camera by a quarter to the left / to the right. The red tip of the compass, at the top right, points to the north |
 | Left click | Walk to a tile along a shortest accessible path, on any level. A key takes over after the current step. |
 | R / F | Cut the view one level up / down. Walking or Space returns to the player's view. |
 | Right drag | Pan |
