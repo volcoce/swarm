@@ -164,16 +164,26 @@ impl Coarse<f32> {
 
     /// The mean of each cell and of those around it, taken several times.
     pub fn soften(&self, times: u8) -> Self {
+        let mean = |(own, beside): (&f32, f32)| own.mul_add(0.5, beside * 0.25);
         let mut own = self.clone();
         for _ in 0..times {
-            let row = Self::from_fn(|x, y| {
-                let beside = own.get(x.saturating_sub(1), y) + own.get(x.saturating_add(1), y);
-                own.get(x, y).mul_add(0.5, beside * 0.25)
-            });
-            own = Self::from_fn(|x, y| {
-                let beside = row.get(x, y.saturating_sub(1)) + row.get(x, y.saturating_add(1));
-                row.get(x, y).mul_add(0.5, beside * 0.25)
-            });
+            let mut across = Vec::with_capacity(own.0.len());
+            for row in own.0.chunks_exact(COUNT) {
+                let (west, east) = (
+                    row.iter().cycle().skip(COUNT - 1),
+                    row.iter().cycle().skip(1),
+                );
+                let beside = west.zip(east).map(|(west, east)| west + east);
+                across.extend(row.iter().zip(beside).map(mean));
+            }
+            let row = |at: usize| across.chunks_exact(COUNT).nth(at.min(COUNT - 1));
+            own.0.clear();
+            for at in 0..COUNT {
+                let [north, here, south] = [at.saturating_sub(1), at, at.saturating_add(1)]
+                    .map(|at| row(at).unwrap_or(&[]));
+                let beside = north.iter().zip(south).map(|(north, south)| north + south);
+                own.0.extend(here.iter().zip(beside).map(mean));
+            }
         }
         own
     }

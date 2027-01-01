@@ -1,0 +1,5 @@
+# The maps are made with many fused multiplications. Apple Silicon always has an instruction for them,
+# but plain x86-64 calls a library for each one. Both round the same way, so the maps do not change.
+# Every x86-64 processor made since about 2013 has the instruction.
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "target-feature=+fma"]

@@ -981,6 +981,7 @@ impl World {
     }
 
     /// Every cell of a column that is neither plain rock nor open air for a whole slice around.
+    #[cfg(test)]
     pub fn detail(&self, x: i16, y: i16) -> impl Iterator<Item = (Cell, Block)> + '_ {
         let known = locate(x, y).and_then(|(c, column)| Some((self.slots.get(c)?, column)));
         known.into_iter().flat_map(move |(slot, column)| {
@@ -997,6 +998,35 @@ impl World {
                 })
             })
         })
+    }
+
+    /// Shows every open cell, one piece after the other. Most slices hold only rock and air, and are
+    /// passed over at once.
+    pub fn each_open(&self, mut show: impl FnMut(Cell)) {
+        for corner in Self::pieces() {
+            let slot = locate(corner.0, corner.1).and_then(|(slot, _)| self.slots.get(slot));
+            let Some(Slot { chunk, lift, .. }) = slot else {
+                continue;
+            };
+            for (n, slice) in chunk.slices.iter().enumerate() {
+                let Slice::Each(kinds, cells) = slice else {
+                    continue;
+                };
+                let open: Vec<bool> = kinds.iter().map(|kind| kind.open()).collect();
+                if !open.contains(&true) {
+                    continue;
+                }
+                let from = n.saturating_mul(SLICE);
+                for (h, layer) in cells.chunks(CHUNK_AREA).enumerate() {
+                    let level = level_at(from.saturating_add(h)).saturating_add(*lift);
+                    for ((x, y), kind) in Self::piece(corner).zip(layer) {
+                        if open.get(usize::from(*kind)) == Some(&true) {
+                            show(Cell(x, y, level));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// The slice of the map that holds a cell, and the place of the cell in it.
@@ -1225,11 +1255,17 @@ impl World {
                 && self.open(from.offset((0, way.1), 0));
             return clear.then_some(flat);
         }
+        self.straight(from, way, self.open(flat))
+    }
+
+    /// Takes one step to a side whose next cell is known to be open or not.
+    fn straight(&self, from: Cell, way: Direction, open: bool) -> Option<Cell> {
+        let flat = from.offset(way, 0);
         if self.block(from) == Some(Block::Ramp(way)) {
             let up = from.offset(way, 1);
             return self.open(up).then_some(up);
         }
-        if self.open(flat) {
+        if open {
             return Some(flat);
         }
         let down = from.offset(way, -1);
@@ -1239,11 +1275,19 @@ impl World {
     }
 
     pub fn neighbors(&self, cell: Cell) -> impl Iterator<Item = (Cell, u32)> + '_ {
-        let straight = SIDES.into_iter().map(|way| (way, STRAIGHT));
-        let diagonal = CORNERS.into_iter().map(|way| (way, DIAGONAL));
-        straight
-            .chain(diagonal)
-            .filter_map(move |(way, cost)| Some((self.step(cell, way)?, cost)))
+        // Each corner needs both sides next to it, so they are looked at only once.
+        let sides = SIDES.map(|way| (way, self.open(cell.offset(way, 0))));
+        let open = move |way: Direction| sides.contains(&(way, true));
+        let straight = sides.into_iter().filter_map(move |(way, open)| {
+            let next = self.straight(cell, way, open)?;
+            Some((next, STRAIGHT))
+        });
+        let diagonal = CORNERS.into_iter().filter_map(move |way| {
+            let next = cell.offset(way, 0);
+            let clear = open((way.0, 0)) && open((0, way.1)) && self.open(next);
+            clear.then_some((next, DIAGONAL))
+        });
+        straight.chain(diagonal)
     }
 
     /// Whether a small closed place surrounds one cell but not the other. This saves a search
