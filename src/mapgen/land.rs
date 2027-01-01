@@ -84,6 +84,12 @@ struct Delta {
     arms: Vec<(f32, f32)>,
 }
 
+/// An arm of a delta: its water, and where it goes out to sea.
+struct Arm {
+    flow: f32,
+    end: (f32, f32),
+}
+
 impl Delta {
     /// 1 in the middle of a delta, 0 on its coast, and less in the sea.
     fn at(&self, x: f32, y: f32) -> f32 {
@@ -109,8 +115,27 @@ pub struct Course {
     pub points: Vec<Point>,
     /// Cubic meters in a second.
     pub flow: f32,
+    /// The same at its start, before the last rivers that met there have widened it.
+    pub from: f32,
+    /// Whether it leaves a larger river, as the arms of a delta do, and whether it ends in one.
+    pub leaves: bool,
+    pub joins: bool,
     /// Whether water comes in at its start that no other part brings.
     pub spring: bool,
+}
+
+impl Course {
+    /// A river that goes on from another part of it, as large all along.
+    pub const fn new(points: Vec<Point>, flow: f32) -> Self {
+        Self {
+            points,
+            flow,
+            from: flow,
+            leaves: false,
+            joins: false,
+            spring: false,
+        }
+    }
 }
 
 pub struct Land {
@@ -244,15 +269,9 @@ impl Land {
         land
     }
 
-    /// Lays the rivers from one tile to the next.
-    fn dig(&mut self, tiles: &Tiles) {
+    /// The height of the rivers. The tiles are given from the lowest to the highest.
+    fn levels(&self, tiles: &Tiles, order: &[(f32, (i16, i16))]) -> Grid<f32> {
         let is = |grid: &Grid<bool>, at: (i16, i16)| grid.get(at.0, at.1) == Some(true);
-        let still = |at| is(tiles.sea, at) || is(tiles.lake, at);
-        let mut order: Vec<_> = columns()
-            .filter(|at| is(tiles.river, *at) && !is(tiles.sea, *at))
-            .map(|at| (tiles.surface.get(at.0, at.1).unwrap_or(0.0), at))
-            .collect();
-        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         // Rivers run at the bottom of the relief, and always down.
         let mut level = Grid::from_fn(|x, y| {
             if is(tiles.sea, (x, y)) {
@@ -266,7 +285,7 @@ impl Land {
         });
         // Several tiles of a filled hollow have the same height, and each needs the next one.
         for _ in 0..12 {
-            for (_, (x, y)) in &order {
+            for (_, (x, y)) in order {
                 if let Some((u, v)) = tiles.outlet.get(*x, *y).filter(|o| o != &(*x, *y)) {
                     let below = level.get(u, v).unwrap_or(0.0);
                     if !is(tiles.lake, (*x, *y)) && level.get(*x, *y).is_some_and(|l| l < below) {
@@ -275,6 +294,19 @@ impl Land {
                 }
             }
         }
+        level
+    }
+
+    /// Lays the rivers from one tile to the next.
+    fn dig(&mut self, tiles: &Tiles) {
+        let is = |grid: &Grid<bool>, at: (i16, i16)| grid.get(at.0, at.1) == Some(true);
+        let still = |at| is(tiles.sea, at) || is(tiles.lake, at);
+        let mut order: Vec<_> = columns()
+            .filter(|at| is(tiles.river, *at) && !is(tiles.sea, *at))
+            .map(|at| (tiles.surface.get(at.0, at.1).unwrap_or(0.0), at))
+            .collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let level = self.levels(tiles, &order);
         let middle = |at: (i16, i16)| {
             let aside = |purpose| (chance(at.0, at.1, purpose, tiles.seed) - 0.5) * 0.5;
             (
@@ -284,21 +316,25 @@ impl Land {
             )
         };
         let ground = TILE * TILE * WATER;
+        let mut mouths = Vec::new();
         for (_, from) in order {
             let Some(to) = tiles.outlet.get(from.0, from.1).filter(|o| *o != from) else {
                 continue;
             };
+            // A lake needs no river in it, and the one that leaves it starts in its middle.
+            let spring = is(tiles.lake, from);
+            if spring && still(to) {
+                continue;
+            }
             let water = |at: (i16, i16)| tiles.flow.get(at.0, at.1).unwrap_or(0.0);
             let above: Vec<_> = AROUND
                 .iter()
                 .map(|(dx, dy)| (from.0.saturating_add(*dx), from.1.saturating_add(*dy)))
-                .filter(|at| is(tiles.river, *at) && !is(tiles.sea, *at))
+                .filter(|at| is(tiles.river, *at) && !is(tiles.sea, *at) && !spring)
                 .filter(|at| tiles.outlet.get(at.0, at.1) == Some(from))
                 .collect();
-            let total: f32 = above.iter().map(|at| water(*at)).sum();
             let own = water(from) * ground;
             let (here, next) = (middle(from), middle(to));
-            let spring = is(tiles.lake, from);
             let main = above
                 .iter()
                 .copied()
@@ -313,18 +349,22 @@ impl Land {
             // It goes on to the middle of a lake or of the sea.
             let end = if still(to) { next } else { half(here, next) };
             let first = main.map_or(here, start);
+            // A river that rises there starts small.
+            let least = if spring { own } else { own * 0.03 };
+            let larger = main.map_or(least, |at| water(at) * ground).min(own);
             let mouth = is(tiles.sea, to);
             if above.len() < 2 {
+                let points = self.bend((first, here, end), (0.0, 1.0));
                 self.courses.push(Course {
-                    points: self.bend((first, here, end), (0.0, 1.0)),
-                    flow: own,
+                    from: larger,
                     spring,
+                    ..Course::new(points, own)
                 });
             } else {
                 // The smaller rivers join the largest one in the middle of the tile.
                 let joint = bent((first, here, end), 0.5);
                 for at in &above {
-                    let flow = own * water(*at) / total.max(0.001);
+                    let flow = (water(*at) * ground).min(own);
                     let (ends, span) = if Some(*at) == main {
                         ((first, here, end), (0.0, 0.5))
                     } else {
@@ -333,21 +373,29 @@ impl Land {
                         ((start, (here.0, here.1, level), joint), (0.0, 1.0))
                     };
                     self.courses.push(Course {
-                        points: self.bend(ends, span),
-                        flow,
-                        spring,
+                        joins: Some(*at) != main,
+                        ..Course::new(self.bend(ends, span), flow)
                     });
                 }
+                let points = self.bend((first, here, end), (0.5, 1.0));
                 self.courses.push(Course {
-                    points: self.bend((first, here, end), (0.5, 1.0)),
-                    flow: own,
-                    spring: false,
+                    from: larger,
+                    ..Course::new(points, own)
                 });
             }
             let size = tiles.delta.get(from.0, from.1).unwrap_or(0.0);
             if mouth && self.globe.is_none() {
+                let count = self.courses.len();
                 self.build(size);
+                // The arms of a delta come after the river that they leave.
+                let arms = self.courses.len() > count;
+                let first = count.saturating_sub(usize::from(!arms));
+                mouths.extend(first..self.courses.len());
             }
+        }
+        // The land of a delta may have covered the mouth of another river.
+        for number in mouths {
+            self.reopen(number);
         }
         self.sort();
     }
@@ -362,6 +410,63 @@ impl Land {
                 (x, y, level)
             })
             .collect()
+    }
+
+    /// Leads a river on to the closest sea, if it should end there and does not.
+    fn reopen(&mut self, number: usize) {
+        let Some(course) = self.courses.get(number) else {
+            return;
+        };
+        let (Some(end), Some(before)) = (course.points.last(), course.points.iter().rev().nth(1))
+        else {
+            return;
+        };
+        let (end, before) = (*end, *before);
+        let meets = |other: &Course| {
+            let first = other.points.first();
+            first.is_some_and(|p| length(p.0 - end.0, p.1 - end.1) < 1.0e-4)
+        };
+        if self.at(end.0, end.1, 0.01).sea || self.courses.iter().any(meets) {
+            return;
+        }
+        let around = (0..=16_u8).flat_map(|v| (0..=16_u8).map(move |u| (u, v)));
+        let side = |v: u8| f32::from(v).mul_add(0.125, -1.0);
+        let ways = around.filter_map(|(u, v)| {
+            let far = length(side(u), side(v));
+            (far > 0.1).then(|| (side(u) / far, side(v) / far))
+        });
+        let found = (1..=30_u8).find_map(|step| {
+            let far = f32::from(step) * 0.1;
+            ways.clone()
+                .find(|way| {
+                    // Not a pond behind the coast.
+                    [far, far + 0.06, far + 0.12].iter().all(|far| {
+                        let (x, y) = (way.0.mul_add(*far, end.0), way.1.mul_add(*far, end.1));
+                        self.at(x, y, 0.01).sea
+                    })
+                })
+                .map(|way| {
+                    let far = far + 0.06;
+                    (way.0.mul_add(far, end.0), way.1.mul_add(far, end.1))
+                })
+        });
+        let Some((x, y)) = found else {
+            return;
+        };
+        let ahead = length(x - end.0, y - end.1) * 0.4;
+        let pace = length(end.0 - before.0, end.1 - before.1).max(1.0e-6);
+        let bend = (
+            ((end.0 - before.0) / pace).mul_add(ahead, end.0),
+            ((end.1 - before.1) / pace).mul_add(ahead, end.1),
+            end.2,
+        );
+        let to = (x, y, 0.0);
+        if let Some(course) = self.courses.get_mut(number) {
+            let more = (1..=16_u8).map(|step| bent((end, bend, to), f32::from(step) / 16.0));
+            course.points.extend(more);
+            // It may meet the river of that delta on its way.
+            course.joins = true;
+        }
     }
 
     /// The land that the last of the courses has built at its mouth, and its arms through it.
@@ -417,56 +522,126 @@ impl Land {
                 let aside = place.mul_add(2.0, -1.0) * 1.5;
                 unit(((-out.1).mul_add(aside, out.0), out.0.mul_add(aside, out.1)))
             })
+            // Each one has to come to the sea.
+            .filter(|arm| {
+                let far = reach * 1.2;
+                let end = (arm.0.mul_add(far, x), arm.1.mul_add(far, y), 0.0);
+                sea(&end)
+            })
             .collect();
-        let shares: Vec<_> = (0..count)
+        if arms.is_empty() {
+            return;
+        }
+        let shares: Vec<_> = (0_u8..)
+            .take(arms.len())
             .map(|arm| luck(arm, 100).mul_add(luck(arm, 100), 0.12))
             .collect();
         let whole: f32 = shares.iter().sum();
-        let ways: Vec<_> = arms
+        let list: Vec<_> = arms
             .iter()
             .zip(shares)
-            .zip(0_u8..)
-            .map(|((arm, share), number)| {
-                let far = reach * 1.2;
-                let end = (arm.0.mul_add(far, x), arm.1.mul_add(far, y), 0.0);
-                // Each arm soon takes its own way.
-                let bend = reach * 0.25;
-                let bend = (
-                    (along.0 + arm.0).mul_add(bend, top.0),
-                    (along.1 + arm.1).mul_add(bend, top.1),
-                    top.2 * 0.5,
-                );
-                let points = (0..=24_u8).map(|step| {
-                    let share = f32::from(step) / 24.0;
-                    let point = bent((top, bend, end), share);
-                    let aside = share * share * (1.0 - share) * reach * 0.9;
-                    let wind = |purpose: u8| {
-                        smooth(
-                            point.0,
-                            point.1,
-                            reach * 0.5,
-                            purpose.wrapping_add(number),
-                            self.seed,
-                        ) * aside
-                    };
-                    (point.0 + wind(110), point.1 + wind(120), point.2)
-                });
-                Course {
-                    points: points.collect(),
-                    flow: flow * share / whole,
-                    spring: true,
-                }
+            .map(|(arm, share)| Arm {
+                flow: flow * share / whole,
+                end: (arm.0.mul_add(reach * 1.2, x), arm.1.mul_add(reach * 1.2, y)),
             })
             .collect();
         if let Some(course) = self.courses.last_mut() {
             course.points.truncate(apex.saturating_add(1));
         }
-        self.courses.extend(ways);
+        self.part((&list, flow, false), (top, along), reach, 0);
         self.deltas.push(Delta {
             middle: (x, y),
             reach,
             arms,
         });
+    }
+
+    /// The arms of a delta part one after the other. This lays those that are still together at a
+    /// place, and then each of their two halves.
+    fn part(
+        &mut self,
+        (arms, from, leaves): (&[Arm], f32, bool),
+        (top, along): (Point, (f32, f32)),
+        reach: f32,
+        depth: u8,
+    ) {
+        let flow: f32 = arms.iter().map(|arm| arm.flow).sum();
+        let count = u8::try_from(arms.len()).unwrap_or(u8::MAX);
+        let (Some(first), true) = (arms.first(), depth < 8) else {
+            return;
+        };
+        let key = |v: f32| column(v * 64.0).unwrap_or(0);
+        let luck = |purpose: u8| {
+            let (x, y) = (key(top.0), key(top.1));
+            chance(x, y, purpose.wrapping_add(count), self.seed)
+        };
+        let single = arms.len() == 1;
+        // They go on together toward the middle of their ends, and then part.
+        let mean = |get: fn(&Arm) -> f32| {
+            let sum: f32 = arms.iter().map(|arm| get(arm) * arm.flow).sum();
+            sum / flow.max(0.001)
+        };
+        let (x, y) = (mean(|arm| arm.end.0), mean(|arm| arm.end.1));
+        let left = length(x - top.0, y - top.1).max(0.001);
+        let far = if single {
+            1.0
+        } else {
+            luck(130).mul_add(0.25, 0.16)
+        };
+        let end = if single {
+            (first.end.0, first.end.1, 0.0)
+        } else {
+            let (x, y) = (x - top.0, y - top.1);
+            (
+                x.mul_add(far, top.0),
+                y.mul_add(far, top.1),
+                top.2 * (1.0 - far),
+            )
+        };
+        // The arm that leaves turns away at once.
+        let keeps = if leaves { 0.35 } else { 1.0 };
+        let way = ((x - top.0) / left, (y - top.1) / left);
+        let hand = left * far * 0.35;
+        let bend = (
+            along.0.mul_add(keeps, way.0).mul_add(hand, top.0),
+            along.1.mul_add(keeps, way.1).mul_add(hand, top.1),
+            (top.2 + end.2) * 0.5,
+        );
+        let wide = (left * far).min(reach * 0.5);
+        let points: Vec<_> = (0..=24_u8)
+            .map(|step| {
+                let share = f32::from(step) / 24.0;
+                let point = bent((top, bend, end), share);
+                let aside = share * (1.0 - share) * wide * 1.1;
+                let wind =
+                    |purpose: u8| smooth(point.0, point.1, wide * 0.6, purpose, self.seed) * aside;
+                (point.0 + wind(110), point.1 + wind(120), point.2)
+            })
+            .collect();
+        let turned = (end.0 - bend.0, end.1 - bend.1);
+        let size = length(turned.0, turned.1).max(0.001);
+        let next = (end, (turned.0 / size, turned.1 / size));
+        self.courses.push(Course {
+            from: if leaves { flow } else { from },
+            leaves,
+            ..Course::new(points, flow)
+        });
+        if single {
+            return;
+        }
+        // Most often a single arm leaves, on one side or the other.
+        let at = match arms.len() {
+            2 => 1,
+            long if luck(140) < 0.4 => long.saturating_sub(1),
+            _ if luck(150) < 0.6 => 1,
+            _ => 2,
+        };
+        let (some, others) = arms.split_at(at);
+        let water = |arms: &[Arm]| arms.iter().map(|arm| arm.flow).sum::<f32>();
+        let less = water(some) < water(others);
+        let depth = depth.saturating_add(1);
+        self.part((some, flow, less), next, reach, depth);
+        self.part((others, flow, !less), next, reach, depth);
     }
 
     /// How much a place belongs to a delta: 1 in its middle, 0 on its coast, and less in the sea.

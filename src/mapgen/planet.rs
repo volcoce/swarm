@@ -588,8 +588,10 @@ impl Planet {
     /// The rock at any place. Provinces do not end along the sides of a tile.
     pub fn province_at(&self, x: f32, y: f32) -> Province {
         let (x, y) = self.land.stray(x, y);
-        let tile = |v: f32| column(v).unwrap_or(0);
-        let own = self.province.get(tile(x), tile(y));
+        let tile = |v: f32, purpose| {
+            column(rough(x, y, 0.17, 3, purpose, self.seed).mul_add(0.09, v)).unwrap_or(0)
+        };
+        let own = self.province.get(tile(x, 67), tile(y, 68));
         own.unwrap_or(Province::Basin)
     }
 

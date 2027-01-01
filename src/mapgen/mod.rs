@@ -24,6 +24,7 @@ mod relief;
 mod scene;
 mod sheet;
 mod soil;
+mod streams;
 mod survey;
 mod tables;
 mod wander;
@@ -46,6 +47,8 @@ pub use soil::Ground;
 pub use survey::Frame;
 #[cfg(test)]
 pub use survey::WIDE;
+#[cfg(test)]
+pub use wander::{Bed, Knot};
 
 use crate::{
     growth::Growth,

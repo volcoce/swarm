@@ -3,7 +3,7 @@
 //! through its neck and leaves an old arm behind. The rates are those of Howard and Knutson (1984).
 
 use super::{
-    land::{Course, Point},
+    land::Course,
     noise::{chance, column, length},
     scene::TILE,
     water::AROUND,
@@ -33,11 +33,53 @@ struct Bead {
     along: f32,
 }
 
-/// The way of a river after all these years, and what it left behind.
+/// A place along a river.
+#[derive(Clone, Copy, Debug)]
+pub struct Knot {
+    pub x: f32,
+    pub y: f32,
+    pub level: f32,
+    /// Cubic meters in a second. This gives its width.
+    pub flow: f32,
+    /// How freely its small bends go around it, from 0 to 1. They are too small to be here.
+    pub loose: f32,
+}
+
+impl Knot {
+    /// A place on the way to another one.
+    pub fn to(self, other: Self, share: f32) -> Self {
+        let along = |a: f32, b: f32| (b - a).mul_add(share, a);
+        Self {
+            x: along(self.x, other.x),
+            y: along(self.y, other.y),
+            level: along(self.level, other.level),
+            flow: along(self.flow, other.flow),
+            loose: along(self.loose, other.loose),
+        }
+    }
+
+    pub fn far(self, other: Self) -> f32 {
+        length(self.x - other.x, self.y - other.y)
+    }
+}
+
+/// The way of a river, or of an old arm of one.
+#[derive(Clone, Debug, Default)]
+pub struct Bed {
+    pub points: Vec<Knot>,
+    /// The most water that it holds.
+    pub flow: f32,
+    /// It only holds still water.
+    pub old: bool,
+}
+
+/// A river after all these years, and how its ends meet the others.
 struct Wandered {
-    river: Course,
+    bed: Bed,
+    leaves: bool,
+    joins: bool,
     /// Old arms, that only hold still water. Their flow gives their width.
-    arms: Vec<Course>,
+    arms: Vec<Bed>,
 }
 
 /// Width of a river in meters.
@@ -97,7 +139,7 @@ fn spaced(beads: &[Bead], gap: f32) -> Vec<Bead> {
 }
 
 /// Moves each place of a river by what the bends above it and its own do to the banks.
-fn shift(beads: &mut [Bead], wide: f32, free: &[f32], first_way: &[(f32, f32)]) {
+fn shift(beads: &mut [Bead], wide: f32, hold: f32, (free, first_way): (&[f32], &[(f32, f32)])) {
     let ends = beads.first().copied().zip(beads.last().copied());
     let Some((first, last)) = ends else {
         return;
@@ -120,9 +162,12 @@ fn shift(beads: &mut [Bead], wide: f32, free: &[f32], first_way: &[(f32, f32)]) 
         weight = weight.mul_add(fades, near);
         let push = (felt / weight.max(0.001)).mul_add(2.5, -turn);
         // Both ends stay, for the rivers that go on from there.
-        let end = length(b.x - first.x, b.y - first.y).min(length(b.x - last.x, b.y - last.y));
-        let held = (end / (wide * 6.0)).min(1.0);
-        let much = push * PACE * wide * held * between(free, b.along);
+        let (start, end) = (
+            length(b.x - first.x, b.y - first.y) / (wide * hold),
+            length(b.x - last.x, b.y - last.y) / (wide * 6.0),
+        );
+        let eased = start.min(end).min(1.0);
+        let much = push * PACE * wide * eased * between(free, b.along);
         let (east, south) = (c.x - a.x, c.y - a.y);
         let long = length(east, south).max(0.001);
         // The sides of the valley stop it.
@@ -135,7 +180,7 @@ fn shift(beads: &mut [Bead], wide: f32, free: &[f32], first_way: &[(f32, f32)]) 
         } else {
             much
         };
-        let mean = |a: f32, b: f32, c: f32| (a + c).mul_add(0.5, -b) * 0.05 * held;
+        let mean = |a: f32, b: f32, c: f32| (a + c).mul_add(0.5, -b) * 0.05 * eased;
         bead.x = (south / long).mul_add(much, b.x) + mean(a.x, b.x, c.x);
         bead.y = (east / long).mul_add(-much, b.y) + mean(a.y, b.y, c.y);
     }
@@ -176,16 +221,12 @@ fn cut(beads: &mut Vec<Bead>, wide: f32, gap: f32) -> Vec<Vec<Bead>> {
 }
 
 /// The same way without corners.
-pub fn eased(points: &[Point]) -> Vec<Point> {
-    let along = |a: &Point, b: &Point, share: f32| {
-        let mix = |a: f32, b: f32| (b - a).mul_add(share, a);
-        (mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2))
-    };
+pub fn eased(points: &[Knot]) -> Vec<Knot> {
     let inner = points
         .windows(2)
-        .filter_map(<[Point]>::split_first)
+        .filter_map(<[Knot]>::split_first)
         .filter_map(|(a, rest)| Some((a, rest.first()?)))
-        .flat_map(|(a, b)| [along(a, b, 0.25), along(a, b, 0.75)]);
+        .flat_map(|(a, b)| [a.to(*b, 0.25), a.to(*b, 0.75)]);
     let first = points.first().copied();
     let last = points.last().copied();
     first.into_iter().chain(inner).chain(last).collect()
@@ -198,17 +239,7 @@ fn wander(course: &Course, seed: u16, free: impl Fn(f32, f32) -> f32) -> Wandere
     let wide = gap / 0.8;
     let (east, south, _) = course.points.first().copied().unwrap_or_default();
     let levels: Vec<f32> = course.points.iter().map(|point| point.2).collect();
-    // The arms of a delta all start at the same place, and first have to part.
-    let parted = |number: u8| {
-        let share = (f32::from(number) / 7.0).min(1.0);
-        if course.spring { share * share } else { 1.0 }
-    };
-    let free: Vec<f32> = course
-        .points
-        .iter()
-        .zip(0_u8..)
-        .map(|(point, number)| free(point.0, point.1) * parted(number))
-        .collect();
+    let free: Vec<f32> = course.points.iter().map(|p| free(p.0, p.1)).collect();
     let mut along = -1.0_f32;
     let beads: Vec<_> = course
         .points
@@ -235,16 +266,18 @@ fn wander(course: &Course, seed: u16, free: impl Fn(f32, f32) -> f32) -> Wandere
         bead.x += aside(84);
         bead.y += aside(85);
     }
-    let point = |bead: &Bead| {
-        (
-            bead.x / TILE + east,
-            bead.y / TILE + south,
-            between(&levels, bead.along),
-        )
+    let knot = |bead: &Bead, flow: f32| Knot {
+        x: bead.x / TILE + east,
+        y: bead.y / TILE + south,
+        level: between(&levels, bead.along),
+        flow,
+        loose: 0.0,
     };
+    // An arm that leaves a river first has to get away from it.
+    let hold = if course.leaves { 16.0 } else { 6.0 };
     let mut arms = Vec::new();
     for step in 0..STEPS {
-        shift(&mut beads, wide, &free, &first_way);
+        shift(&mut beads, wide, hold, (&free, &first_way));
         if step.rem_euclid(4) != 3 {
             continue;
         }
@@ -257,78 +290,489 @@ fn wander(course: &Course, seed: u16, free: impl Fn(f32, f32) -> f32) -> Wandere
             }
             // Mud closes both ends first, and then the rest.
             let left = (f32::from(age) / f32::from(LASTS)).mul_add(-0.6, 1.0);
+            let flow = course.flow * left * left;
             let inside = arm.len().saturating_sub(2);
-            let points: Vec<_> = arm.iter().skip(1).take(inside).map(point).collect();
-            let level = points.iter().map(|p| p.2).fold(f32::MAX, f32::min);
-            arms.push(Course {
-                points: eased(&points).iter().map(|p| (p.0, p.1, level)).collect(),
-                flow: course.flow * left * left,
-                spring: false,
-            });
+            let points = arm.iter().skip(1).take(inside);
+            arms.push(still(points.map(|bead| knot(bead, flow)).collect(), flow));
         }
     }
-    let points: Vec<_> = beads.iter().map(point).collect();
+    // The water of the rivers that have just met only widens the bed little by little.
+    let long = if course.from < course.flow * 0.1 {
+        let pairs = beads.iter().zip(beads.iter().skip(1));
+        pairs.map(|(a, b)| length(b.x - a.x, b.y - a.y)).sum()
+    } else {
+        width(course.flow.max(course.from)) * 12.0
+    };
+    let (mut gone, mut last) = (0.0, beads.first().copied());
+    let points = beads.iter().map(|bead| {
+        gone += last.map_or(0.0, |last| length(bead.x - last.x, bead.y - last.y));
+        last = Some(*bead);
+        let share = (gone / long.max(1.0)).min(1.0);
+        knot(
+            bead,
+            (course.flow - course.from).mul_add(share, course.from),
+        )
+    });
     Wandered {
-        river: Course {
-            points,
-            flow: course.flow,
-            spring: course.spring,
+        bed: Bed {
+            points: points.collect(),
+            flow: course.flow.max(course.from),
+            old: false,
         },
+        leaves: course.leaves,
+        joins: course.joins,
         arms,
     }
 }
 
-/// Squares for each tile, to find the rivers close to a place. None is as wide as one of them.
-const SQUARES: f32 = 100.0;
-
-/// Ends each river where it first meets a larger one, since both have moved.
-fn join(rivers: &mut [Course]) {
-    rivers.sort_by(|a, b| b.flow.total_cmp(&a.flow));
-    let mut close: BTreeMap<(i16, i16), Vec<(f32, Point)>> = BTreeMap::new();
-    let square = |(x, y, _): &Point| {
-        let along = |v: f32| column(v * SQUARES).unwrap_or(0);
-        (along(*x), along(*y))
-    };
-    for river in rivers {
-        let met = |point: &Point| {
-            let (x, y) = square(point);
-            AROUND
-                .iter()
-                .chain(&[(0, 0)])
-                .filter_map(|(u, v)| close.get(&(x.saturating_add(*u), y.saturating_add(*v))))
-                .flatten()
-                .map(|(half, place)| (length(place.0 - point.0, place.1 - point.1) - half, place))
-                .filter(|(far, _)| *far <= 0.0)
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(_, place)| *place)
-        };
-        // The arms of a delta all start from a larger river, and go their own way.
-        let mut points = river.points.iter().enumerate().skip(1);
-        let met = points
-            .find_map(|(at, point)| Some((at, point.2, met(point)?)))
-            .filter(|_| !river.spring);
-        if let Some((at, level, (x, y, other))) = met {
-            river.points.truncate(at);
-            river.points.push((x, y, level.min(other)));
-        }
-        let half = (width(river.flow) * 0.5).max(LEAST) / TILE;
-        let half = half.min(1.0 / SQUARES);
-        for point in &river.points {
-            close.entry(square(point)).or_default().push((half, *point));
-        }
-        river.points = eased(&river.points);
+/// An old arm. Its water is level.
+fn still(points: Vec<Knot>, flow: f32) -> Bed {
+    let level = points
+        .iter()
+        .map(|knot| knot.level)
+        .fold(f32::MAX, f32::min);
+    let points: Vec<_> = points
+        .into_iter()
+        .map(|knot| Knot { level, ..knot })
+        .collect();
+    Bed {
+        points: eased(&points),
+        flow,
+        old: true,
     }
 }
 
+/// Takes the corners away where a river goes on into the next part of it.
+fn round(rivers: &mut [Wandered]) {
+    /// Points that move on each side.
+    const SIDE: usize = 9;
+    for up in 0..rivers.len() {
+        let Some(below) = next_part(rivers, up) else {
+            continue;
+        };
+        let (Some(above), Some(own)) = (rivers.get(up), rivers.get(below)) else {
+            continue;
+        };
+        let first = above.bed.points.len().saturating_sub(SIDE);
+        let mut way: Vec<_> = above.bed.points.iter().skip(first).copied().collect();
+        let joint = way.len();
+        way.extend(own.bed.points.iter().skip(1).take(SIDE));
+        for _ in 0..24 {
+            let old = way.clone();
+            for (three, knot) in old.windows(3).zip(way.iter_mut().skip(1)) {
+                if let [a, b, c] = three {
+                    let mean = a.to(*c, 0.5).to(*b, 0.5);
+                    (knot.x, knot.y) = (mean.x, mean.y);
+                }
+            }
+        }
+        let rest = way.split_off(joint);
+        let corner = way.last().copied();
+        if let Some(above) = rivers.get_mut(up) {
+            above.bed.points.truncate(first);
+            above.bed.points.extend(way);
+        }
+        if let Some(own) = rivers.get_mut(below) {
+            let moved = corner.into_iter().chain(rest);
+            for (knot, to) in own.bed.points.iter_mut().zip(moved) {
+                (knot.x, knot.y) = (to.x, to.y);
+            }
+        }
+    }
+}
+
+/// The part of a river that goes on from the end of another one.
+fn next_part(rivers: &[Wandered], up: usize) -> Option<usize> {
+    let own = rivers.get(up).filter(|river| !river.joins)?;
+    let end = own.bed.points.last()?;
+    let starts = |river: &Wandered| {
+        let first = river.bed.points.first();
+        !river.leaves && first.is_some_and(|knot| knot.far(*end) * TILE < 8.0)
+    };
+    rivers.iter().position(starts).filter(|down| *down != up)
+}
+
+/// Cuts the bends that come back from one part of a river to the next one.
+fn knit(rivers: &mut [Wandered]) -> Vec<Bed> {
+    let mut arms = Vec::new();
+    let close = |a: &Knot, b: &Knot| a.far(*b) * TILE < 8.0;
+    for up in 0..rivers.len() {
+        let Some(down) = next_part(rivers, up) else {
+            continue;
+        };
+        let (Some(above), Some(below)) = (rivers.get(up), rivers.get(down)) else {
+            continue;
+        };
+        let Some(end) = above.bed.points.last().copied() else {
+            continue;
+        };
+        let wide = width(above.bed.flow) / TILE;
+        let near = |knot: &Knot| (wide * 4.0..wide * 90.0).contains(&knot.far(end));
+        let found = above.bed.points.iter().enumerate().find_map(|(i, a)| {
+            let back = |b: &Knot| a.far(*b) < wide * 1.6;
+            let j = near(a).then(|| below.bed.points.iter().rposition(back))??;
+            Some((i, j))
+        });
+        let Some((i, j)) = found.filter(|(i, j)| *i > 0 && *j > 0) else {
+            continue;
+        };
+        let (mut tail, mut head) = (Vec::new(), Vec::new());
+        if let Some(below) = rivers.get_mut(down) {
+            let kept = below.bed.points.split_off(j);
+            head = std::mem::replace(&mut below.bed.points, kept);
+            head.extend(below.bed.points.first());
+        }
+        if let Some(above) = rivers.get_mut(up) {
+            tail = above.bed.points.split_off(i);
+            above.bed.points.extend(tail.first());
+            above.bed.points.extend(head.last());
+        }
+        // The rivers that met there now run through what is left of the bend.
+        let mut used = false;
+        for river in rivers.iter_mut() {
+            let own = river.bed.points.last().copied().filter(|_| river.joins);
+            if let Some(own) = own.filter(|own| close(own, &end)) {
+                let flow = own.flow;
+                river
+                    .bed
+                    .points
+                    .extend(head.iter().map(|k| Knot { flow, ..*k }));
+                used = true;
+            }
+            let own = river.bed.points.first().copied().filter(|_| river.leaves);
+            if let Some(own) = own.filter(|own| close(own, &end)) {
+                let flow = own.flow;
+                let rest = std::mem::take(&mut river.bed.points);
+                let first = tail.iter().map(|k| Knot { flow, ..*k });
+                river.bed.points = first.chain(rest).collect();
+                used = true;
+            }
+        }
+        if !used {
+            let flow = end.flow * 0.8;
+            let bend = tail.iter().chain(&head).map(|k| Knot { flow, ..*k });
+            arms.push(still(bend.collect(), flow));
+        }
+    }
+    arms
+}
+
+/// Squares for each tile, to find the rivers close to a place. None is as wide as one of them.
+const SQUARES: f32 = 60.0;
+
+/// Where rivers are, to find those close to a place.
+pub struct Near {
+    /// Squares for each length, and meters in it.
+    fine: f32,
+    meters: f32,
+    squares: BTreeMap<(i16, i16), Vec<(usize, usize)>>,
+}
+
+impl Near {
+    pub const fn new(fine: f32, meters: f32) -> Self {
+        Self {
+            fine,
+            meters,
+            squares: BTreeMap::new(),
+        }
+    }
+
+    fn square(&self, knot: &Knot) -> (i16, i16) {
+        let along = |v: f32| column(v * self.fine).unwrap_or(0);
+        (along(knot.x), along(knot.y))
+    }
+
+    pub fn add(&mut self, number: usize, bed: &Bed) {
+        for (at, knot) in bed.points.iter().enumerate() {
+            let square = self.square(knot);
+            self.squares.entry(square).or_default().push((number, at));
+        }
+    }
+
+    /// The river whose water reaches the closest to that of a knot, if there is less than some
+    /// meters of ground between them, and where.
+    pub fn met(&self, beds: &[Bed], knot: &Knot, apart: f32) -> Option<(usize, usize)> {
+        let (x, y) = self.square(knot);
+        let own = width(knot.flow).mul_add(0.5, apart);
+        AROUND
+            .iter()
+            .chain(&[(0, 0)])
+            .filter_map(|(u, v)| {
+                let at = (x.saturating_add(*u), y.saturating_add(*v));
+                self.squares.get(&at)
+            })
+            .flatten()
+            .filter_map(|(number, at)| {
+                let other = beds.get(*number)?.points.get(*at)?;
+                let wide = width(other.flow).mul_add(0.5, own);
+                let gap = knot.far(*other).mul_add(self.meters, -wide);
+                (gap <= 0.0).then_some((gap, (*number, *at)))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, at)| at)
+    }
+}
+
+/// The rest of a river from one of its points, and always some of it.
+pub fn onward(points: &[Knot], place: usize) -> &[Knot] {
+    let last = points.len().saturating_sub(4);
+    points.get(place.min(last)..).unwrap_or(&[])
+}
+
+/// Lets a river come into a larger one along its current. It touches it at one of its points.
+/// `ahead` is the larger river from there on. Both are given against their current where the
+/// river leaves the larger one instead.
+pub fn tied(points: &[Knot], touch: usize, ahead: &[Knot], meters: f32, leaves: bool) -> Vec<Knot> {
+    let (Some(own), Some(first)) = (points.get(touch).copied(), ahead.first().copied()) else {
+        return points.to_vec();
+    };
+    let (large, small) = (width(first.flow) / meters, width(own.flow) / meters);
+    // It starts to turn before they touch, and ends in the middle of the other one.
+    let walked = |way: &mut dyn Iterator<Item = (usize, Knot)>, most: f32| {
+        let (mut gone, mut last, mut at) = (0.0, None::<Knot>, 0);
+        for (number, knot) in way {
+            gone += last.map_or(0.0, |last| knot.far(last));
+            last = Some(knot);
+            at = number;
+            if gone >= most {
+                break;
+            }
+        }
+        at
+    };
+    let mut back = points
+        .iter()
+        .copied()
+        .enumerate()
+        .take(touch.saturating_add(1))
+        .rev();
+    let from = walked(&mut back, large.mul_add(1.2, small * 2.5));
+    let mut on = ahead.iter().copied().enumerate();
+    let to = walked(&mut on, large.mul_add(0.9, small * 2.0)).max(1);
+    let (Some(start), Some(end)) = (points.get(from).copied(), ahead.get(to).copied()) else {
+        return points.to_vec();
+    };
+    let toward = |a: Option<&Knot>, b: Option<&Knot>| {
+        let (a, b) = a.zip(b)?;
+        let far = a.far(*b).max(1.0e-9);
+        Some(((b.x - a.x) / far, (b.y - a.y) / far))
+    };
+    let before = from.saturating_sub(1);
+    let first_way = toward(points.get(before), points.get(before.saturating_add(1)));
+    let last_way = toward(ahead.get(to.saturating_sub(1)), ahead.get(to));
+    let (Some(out), Some(into)) = (first_way, last_way) else {
+        return points.to_vec();
+    };
+    let level = if leaves {
+        end.level.max(start.level)
+    } else {
+        end.level.min(start.level)
+    };
+    let hand = start.far(end) * 0.4;
+    let hands = (
+        (out.0.mul_add(hand, start.x), out.1.mul_add(hand, start.y)),
+        (into.0.mul_add(-hand, end.x), into.1.mul_add(-hand, end.y)),
+    );
+    let mut way: Vec<_> = points.iter().copied().take(from).collect();
+    for step in 0..=12_u8 {
+        let share = f32::from(step) / 12.0;
+        let rest = 1.0 - share;
+        let curve = |a: f32, b: f32, c: f32, d: f32| {
+            let near = rest * rest * rest.mul_add(a, 3.0 * share * b);
+            (share * share).mul_add(share.mul_add(d, 3.0 * rest * c), near)
+        };
+        way.push(Knot {
+            x: curve(start.x, hands.0.0, hands.1.0, end.x),
+            y: curve(start.y, hands.0.1, hands.1.1, end.y),
+            level: (level - start.level).mul_add(share, start.level),
+            flow: start.flow,
+            loose: 0.0,
+        });
+    }
+    way
+}
+
+/// Puts together the parts of each river that comes into a larger one, so that it can end anywhere
+/// along its way.
+fn gathered(mut rivers: Vec<Wandered>) -> Vec<Wandered> {
+    let mut next: Vec<_> = (0..rivers.len()).map(|up| next_part(&rivers, up)).collect();
+    let ends = |from: usize, next: &[Option<usize>]| {
+        let mut last = from;
+        for _ in 0..next.len() {
+            match next.get(last).copied().flatten() {
+                Some(down) => last = down,
+                None => break,
+            }
+        }
+        last
+    };
+    let tails: Vec<_> = (0..rivers.len()).map(|up| ends(up, &next)).collect();
+    let joins: Vec<_> = rivers.iter().map(|river| river.joins).collect();
+    for (down, tail) in next.iter_mut().zip(&tails) {
+        *down = down.filter(|_| joins.get(*tail) == Some(&true));
+    }
+    let fed: Vec<_> = next.iter().flatten().copied().collect();
+    for top in 0..rivers.len() {
+        if fed.contains(&top) {
+            continue;
+        }
+        let mut here = top;
+        for _ in 0..next.len() {
+            let Some(down) = next.get(here).copied().flatten() else {
+                break;
+            };
+            let rest = rivers
+                .get_mut(down)
+                .map(|river| std::mem::take(&mut river.bed));
+            if let (Some(own), Some(rest)) = (rivers.get_mut(top), rest) {
+                own.bed.points.extend(rest.points.iter().skip(1));
+                own.bed.flow = own.bed.flow.max(rest.flow);
+                own.joins = true;
+            }
+            here = down;
+        }
+    }
+    rivers.retain(|river| !river.bed.points.is_empty());
+    rivers
+}
+
+/// Ends each river where it first meets a larger one, since both have moved, and starts the arms of
+/// a delta where they last leave theirs.
+fn join(rivers: Vec<Wandered>) -> (Vec<Bed>, Near) {
+    let mut near = Near::new(SQUARES, TILE);
+    let mut beds: Vec<Bed> = Vec::with_capacity(rivers.len());
+    for Wandered {
+        mut bed,
+        leaves,
+        joins,
+        ..
+    } in rivers
+    {
+        let met = |knot: &Knot, apart: f32| near.met(&beds, knot, apart);
+        // The other one may have moved away from its end.
+        let astray = |points: &[Knot]| {
+            let last = points.last()?;
+            let found = met(last, width(last.flow).mul_add(6.0, 200.0))?;
+            Some((points.len().saturating_sub(1), found))
+        };
+        if joins {
+            let mut way = bed.points.iter().enumerate().skip(1);
+            let found = way.find_map(|(at, k)| Some((at, met(k, 0.0)?)));
+            if let Some((at, (river, place))) = found.or_else(|| astray(&bed.points)) {
+                let other = beds.get(river).map_or(&[][..], |bed| &bed.points);
+                let ahead: Vec<_> = onward(other, place).to_vec();
+                bed.points = tied(&bed.points, at, &ahead, TILE, false);
+            }
+        }
+        if leaves {
+            bed.points.reverse();
+            let half = bed.points.len().div_euclid(2);
+            let mut way = bed.points.iter().enumerate().skip(half);
+            let found = way.find_map(|(at, k)| Some((at, met(k, 0.0)?)));
+            if let Some((at, (river, place))) = found.or_else(|| astray(&bed.points)) {
+                let other = beds.get(river).map_or(&[][..], |bed| &bed.points);
+                // Against its current, and never from its very first point.
+                let ahead = other.iter().take(place.max(3).saturating_add(1)).rev();
+                let ahead: Vec<_> = ahead.copied().collect();
+                bed.points = tied(&bed.points, at, &ahead, TILE, true);
+            }
+            bed.points.reverse();
+        }
+        near.add(beds.len(), &bed);
+        beds.push(bed);
+    }
+    (beds, near)
+}
+
+/// Places along a river from one island to the next, at least.
+const APART: u8 = 24;
+
+/// Islands, as in the Seine: where the current slows down, the river leaves its sand in its middle
+/// and goes around it. The smaller of the two ways around is a river of its own.
+fn islands(beds: &mut Vec<Bed>, near: &Near, seed: u16) {
+    let mut sides = Vec::new();
+    for bed in beds.iter_mut().filter(|bed| !bed.old) {
+        let mut free = APART;
+        for (at, knot) in bed.points.iter().enumerate() {
+            free = free.saturating_sub(1);
+            // Only the place counts, and not how much of the river is known.
+            let key = |v: f32| column((v * 64.0).rem_euclid(1.0) * 250.0).unwrap_or(0);
+            let (x, y) = (key(knot.x), key(knot.y));
+            let luck = |purpose| chance(x, y, purpose, seed);
+            if free > 0 || luck(86) > 0.03 {
+                continue;
+            }
+            let long = column(luck(87).mul_add(7.0, 7.0)).unwrap_or(7);
+            let end = at.saturating_add(usize::from(long.unsigned_abs()));
+            let side = around(bed, at..=end, (luck(89), luck(85)));
+            if side.is_some() {
+                free = APART;
+            }
+            sides.extend(side);
+        }
+    }
+    for side in sides {
+        // No island reaches another river, nor the next bend.
+        let long = side.points.len();
+        let inner = side.points.iter().skip(long.div_euclid(4));
+        let mut inner = inner.take(long.div_euclid(2));
+        let apart = width(side.flow) * 0.3;
+        if inner.all(|knot| near.met(beds, knot, apart).is_none()) {
+            beds.push(side);
+        }
+    }
+}
+
+/// The smaller way around an island, if the river is straight enough there.
+fn around(
+    bed: &Bed,
+    piece: std::ops::RangeInclusive<usize>,
+    (size, share): (f32, f32),
+) -> Option<Bed> {
+    let points = bed.points.get(piece)?;
+    let (first, last) = (points.first()?, points.last()?);
+    let (east, south) = (last.x - first.x, last.y - first.y);
+    let straight = length(east, south);
+    let long: f32 = points
+        .windows(2)
+        .filter_map(|two| Some(two.first()?.far(*two.last()?)))
+        .sum();
+    if straight < long * 0.93 {
+        return None;
+    }
+    // It lies on the outside of the bend.
+    let middle = points.get(points.len().div_euclid(2))?;
+    let aside = (middle.x - first.x).mul_add(south, -(middle.y - first.y) * east);
+    let turn = if aside >= 0.0 { 1.0 } else { -1.0 };
+    let part = share.mul_add(0.2, 0.35);
+    let whole = first.flow.min(last.flow);
+    let (wide, flow) = (width(whole) / TILE, whole * part * part);
+    let most = size.mul_add(0.6, part.mul_add(0.5, 0.95)) * wide;
+    let count = f32::from(u16::try_from(points.len()).ok()?) - 1.0;
+    let (across, down) = (south / straight * turn, -(east / straight) * turn);
+    let way = points.iter().zip(0_u16..).map(|(knot, number)| {
+        let along = f32::from(number) / count;
+        let rise = (along.min(1.0 - along) * 3.0).min(1.0);
+        let aside = rise * rise * rise.mul_add(-2.0, 3.0) * most;
+        Knot {
+            x: across.mul_add(aside, knot.x),
+            y: down.mul_add(aside, knot.y),
+            flow,
+            ..*knot
+        }
+    });
+    Some(Bed {
+        points: eased(&way.collect::<Vec<_>>()),
+        flow,
+        old: false,
+    })
+}
+
 /// Lets some rivers wander, each on its own, and then meet.
-pub fn all(
-    courses: &[&Course],
-    seed: u16,
-    free: impl Fn(f32, f32) -> f32 + Sync,
-) -> (Vec<Course>, Vec<Course>) {
+pub fn all(courses: &[&Course], seed: u16, free: impl Fn(f32, f32) -> f32 + Sync) -> Vec<Bed> {
     let free = &free;
     let part = courses.len().div_ceil(4).max(1);
-    let (mut rivers, mut arms) = (Vec::new(), Vec::new());
+    let mut rivers: Vec<Wandered> = Vec::new();
     std::thread::scope(|scope| {
         let mut threads = Vec::new();
         for some in courses.chunks(part) {
@@ -337,11 +781,24 @@ pub fn all(
                 each.collect::<Vec<_>>()
             }));
         }
-        for done in threads.into_iter().filter_map(|t| t.join().ok()).flatten() {
-            rivers.push(done.river);
-            arms.extend(done.arms);
-        }
+        rivers.extend(threads.into_iter().filter_map(|t| t.join().ok()).flatten());
     });
-    join(&mut rivers);
-    (rivers, arms)
+    let mut arms = knit(&mut rivers);
+    round(&mut rivers);
+    arms.extend(
+        rivers
+            .iter_mut()
+            .flat_map(|river| std::mem::take(&mut river.arms)),
+    );
+    let mut rivers = gathered(rivers);
+    // The larger one keeps its way, and no river meets one that is not there yet.
+    let last = |river: &Wandered| river.leaves || river.joins;
+    rivers.sort_by(|a, b| {
+        let flow = b.bed.flow.total_cmp(&a.bed.flow);
+        flow.then(last(a).cmp(&last(b)))
+    });
+    let (mut beds, near) = join(rivers);
+    islands(&mut beds, &near, seed);
+    beds.extend(arms);
+    beds
 }
