@@ -22,15 +22,13 @@ impl Zones {
             size: HashMap::new(),
         };
         let mut last = 0_u32;
-        for (x, y) in columns() {
-            for (cell, block) in world.detail(x, y) {
-                if block.open() && zones.raw(cell) == 0 && fits(cell) {
-                    last = last.saturating_add(1);
-                    let size = zones.flood(world, cell, last, &fits);
-                    zones.size.insert(last, size);
-                }
+        world.each_open(|cell| {
+            if zones.raw(cell) == 0 && fits(cell) {
+                last = last.saturating_add(1);
+                let size = zones.flood(world, cell, last, &fits);
+                zones.size.insert(last, size);
             }
-        }
+        });
         zones
     }
 

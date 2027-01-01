@@ -1,6 +1,11 @@
 //! Repeatable randomness. Only exactly rounded operations are used, so that a seed gives
 //! the same map on every computer.
 
+use std::{
+    panic::resume_unwind,
+    thread::{self, ScopedJoinHandle},
+};
+
 /// First and last column, and first and last row, of a map.
 pub const LOW: i16 = -256;
 pub const HIGH: i16 = 255;
@@ -10,6 +15,9 @@ pub const HIGH: i16 = 255;
 pub struct Grid<T>(Vec<T>);
 
 const SIDE: usize = 512;
+
+/// How many threads fill a map.
+const SHARES: u16 = 4;
 
 fn slot(x: i16, y: i16) -> Option<usize> {
     if !(LOW..=HIGH).contains(&x) || !(LOW..=HIGH).contains(&y) {
@@ -25,8 +33,26 @@ impl<T: Copy> Grid<T> {
         Self(vec![value; SIDE.saturating_mul(SIDE)])
     }
 
-    pub fn from_fn(mut make: impl FnMut(i16, i16) -> T) -> Self {
-        Self(columns().map(|(x, y)| make(x, y)).collect())
+    /// Every value, worked out on a few threads at once. None depends on another one, so the result
+    /// is the same however many threads there are.
+    pub fn from_fn(make: impl Fn(i16, i16) -> T + Sync) -> Self
+    where
+        T: Send,
+    {
+        let make = &make;
+        let share = HIGH.abs_diff(LOW).saturating_add(1).div_ceil(SHARES);
+        let values = thread::scope(|scope| {
+            let mut jobs = Vec::new();
+            for top in (LOW..=HIGH).step_by(usize::from(share)) {
+                let rows = top..=top.saturating_add_unsigned(share.saturating_sub(1));
+                let row = move |y| (LOW..=HIGH).map(move |x| make(x, y));
+                jobs.push(scope.spawn(move || rows.flat_map(row).collect::<Vec<T>>()));
+            }
+            let done = jobs.into_iter().map(ScopedJoinHandle::join);
+            done.flat_map(|part| part.unwrap_or_else(|panic| resume_unwind(panic)))
+                .collect()
+        });
+        Self(values)
     }
 
     pub fn get(&self, x: i16, y: i16) -> Option<T> {

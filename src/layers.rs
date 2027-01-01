@@ -241,7 +241,7 @@ impl Layer {
 
     /// The movement of the air or of the water, if the layer shows it.
     pub fn field(self, planet: &Planet) -> Option<Field> {
-        let grid = |value: &dyn Fn(f32, f32) -> f32| {
+        let grid = |value: &(dyn Fn(f32, f32) -> f32 + Sync)| {
             Grid::from_fn(|x, y| value(f32::from(x), f32::from(y)))
         };
         match self {

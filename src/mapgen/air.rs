@@ -340,6 +340,7 @@ impl Season<'_> {
             let speed = super::noise::length(east, south).max(0.45);
             (east / speed, south / speed)
         };
+        let ways = Coarse::from_fn(way);
         // Where the winds part, air sinks, and where they meet, it rises.
         let parting = Coarse::from_fn(|x, y| {
             let turn = sine(north(y));
@@ -349,14 +350,14 @@ impl Season<'_> {
         .soften(4);
         let falls = Coarse::from_fn(|x, y| {
             let (across, down) = height.slope(x, y);
-            let (east, south) = way(x, y);
+            let (east, south) = ways.get(x, y);
             (-across.mul_add(east, down * south)).max(0.0)
         });
         let behind = |forget: f32| {
             let mut lee = Coarse::new(0.0_f32);
             for _ in 0..40 {
                 lee = Coarse::from_fn(|x, y| {
-                    lee.upstream((x, y), way(x, y))
+                    lee.upstream((x, y), ways.get(x, y))
                         .mul_add(1.0 - forget, falls.get(x, y))
                 });
             }
@@ -370,7 +371,7 @@ impl Season<'_> {
         let share = Coarse::from_fn(|x, y| {
             let spread = parting.get(x, y);
             let (across, down) = height.slope(x, y);
-            let (east, south) = way(x, y);
+            let (east, south) = ways.get(x, y);
             let climb = across.mul_add(east, down * south);
             let storm = stormy.get(x, y);
             let up = (-spread)
@@ -392,7 +393,6 @@ impl Season<'_> {
             (self.warmth.get(x, y) - WARM).clamp(0.0, 14.0) * CLOUDS * self.land.get(x, y)
         });
         let stirred = Coarse::from_fn(|x, y| (stormy.get(x, y) * STIR).min(0.6));
-        let ways = Coarse::from_fn(way);
         // Warm ground gives back more water than cold ground. The rest runs off to the rivers.
         let thirst = Coarse::from_fn(|x, y| {
             let warmth = height
@@ -457,20 +457,31 @@ fn answer(heat: &Coarse<f32>) -> Coarse<f32> {
     };
     let ease = |y: i16| AIRY / whole(y);
     let bend = |y: i16| sine(north(y)) / whole(y);
-    let mut air = Coarse::from_fn(|x, y| -heat.get(x, y));
-    for _ in 0..120 {
-        for (x, y) in cells() {
+    // All the cells of a row share these.
+    let rows: Vec<_> = (0..CELLS)
+        .map(|y| {
             let (up, down) = (y.saturating_sub(1), y.saturating_add(1));
             let own = ease(y);
             let [above, below] = [up, down].map(|y| (ease(y) + own) * 0.5);
+            let whole = REACH.mul_add(own.mul_add(2.0, above + below), 1.0);
+            (y, own, above, below, (bend(down) - bend(up)) * 0.25, whole)
+        })
+        .collect();
+    let mut air = Coarse::from_fn(|x, y| -heat.get(x, y));
+    for _ in 0..120 {
+        let cells = rows
+            .iter()
+            .flat_map(|row| (0..CELLS).map(move |x| (x, row)));
+        for (x, (y, own, above, below, bent, whole)) in cells {
+            let y = *y;
+            let (up, down) = (y.saturating_sub(1), y.saturating_add(1));
             let [before, after] = [x.saturating_sub(1), x.saturating_add(1)].map(|x| air.get(x, y));
             let near = own.mul_add(
                 before + after,
                 above.mul_add(air.get(x, up), below * air.get(x, down)),
             );
-            let drift = (bend(down) - bend(up)) * 0.25 * (after - before);
-            let goal = REACH.mul_add(near - drift, -heat.get(x, y))
-                / REACH.mul_add(own.mul_add(2.0, above + below), 1.0);
+            let drift = bent * (after - before);
+            let goal = REACH.mul_add(near - drift, -heat.get(x, y)) / whole;
             let old = air.get(x, y);
             air.set(x, y, (goal - old).mul_add(1.6, old));
         }
