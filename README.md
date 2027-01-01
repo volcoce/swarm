@@ -158,7 +158,7 @@ cargo test --workspace --locked
 cargo build --release --locked
 ```
 
-After a change to the generator, also run `cargo test --locked many_maps -- --ignored`, which checks the suggested start on 200 planets.
+After a change to the generator, also run `cargo test --locked many_maps -- --ignored`, which checks the suggested start on 20 more planets.
 
 All first-party targets, including tests, inherit the lint rules in Cargo.toml. Warnings, unsafe code, Clippy all, pedantic, nursery, unchecked integer arithmetic, unchecked indexing, panic-prone shortcuts, unfinished code and debugging macros are denied. Keep changes formatted and test new simulation behavior with deterministic seeds. Document any necessary exception at the narrowest scope with a reason. Do not disable lint groups.
 

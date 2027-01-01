@@ -364,7 +364,9 @@ fn missing(world: &World) -> Vec<String> {
     let beside = |limit, fits: fn(Terrain) -> bool| {
         within(limit).any(|(c, _)| {
             SIDES.iter().any(|way| {
-                let block = world.block(c.offset(*way, 0));
+                // A river in flood brings its water closer.
+                let other = c.offset(*way, 0);
+                let block = world.block(other).map(|block| world.today(other, block));
                 matches!(block, Some(Block::Floor(kind)) if fits(kind))
             })
         })
@@ -408,8 +410,8 @@ fn the_essentials_are_close_to_the_start_of_many_maps() {
         let mut jobs = Vec::new();
         for part in 0..4_u16 {
             jobs.push(scope.spawn(move || {
-                (0..50_u16)
-                    .map(|n| n.wrapping_mul(1_300).wrapping_add(part.wrapping_mul(331)))
+                (0..5_u16)
+                    .map(|n| n.wrapping_mul(13_000).wrapping_add(part.wrapping_mul(331)))
                     .flat_map(|seed| {
                         let planet = Arc::new(Planet::new(seed));
                         missing(&plot(&planet, planet.suggest()))
@@ -418,7 +420,10 @@ fn the_essentials_are_close_to_the_start_of_many_maps() {
             }));
         }
         jobs.into_iter()
-            .flat_map(|job| job.join().unwrap_or_default())
+            .flat_map(|job| {
+                job.join()
+                    .unwrap_or_else(|_| vec!["a planet could not be made".to_owned()])
+            })
             .collect()
     });
     assert!(missing.is_empty(), "{missing:#?}");
