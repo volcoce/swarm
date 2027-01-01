@@ -4696,6 +4696,53 @@ fn lightning_marks_trees_and_lights_dry_ground() {
 }
 
 #[test]
+fn ground_that_is_made_again_remembers_the_lightning() {
+    let Some(planet) = planets().nth(1) else {
+        return;
+    };
+    let atlas = Atlas::found(
+        Arc::clone(planet),
+        planet.suggest(),
+        None,
+        None,
+        Arc::default(),
+    );
+    let mut world = World::new(&atlas);
+    // The trunks and the soil of the plot where the player starts.
+    let look = |world: &World| -> Vec<_> {
+        (-150..150)
+            .flat_map(|y| (-150..150).map(move |x| (x, y)))
+            .filter_map(|(x, y)| world.column(x, y))
+            .map(|column| (column.log, column.humus))
+            .collect()
+    };
+    let old = look(&world);
+    world.sky = sky(28.0, 3.0, (120.0, 60.0), false);
+    for _ in 0..90 * 24 {
+        world.tick(50.0);
+    }
+    let struck = look(&world);
+    let logs =
+        |all: &[(Option<Log>, crate::growth::Humus)]| all.iter().map(|c| c.0).collect::<Vec<_>>();
+    assert_ne!(logs(&old), logs(&struck), "no tree has fallen");
+    let mut go = |middle| {
+        let plots = atlas.plots(world.missing(middle).into_iter(), &[]);
+        world.gather(&atlas, middle, &plots);
+        (middle == (0, 0)).then(|| look(&world))
+    };
+    // One plot aside, the ground stays at hand and must not burn twice.
+    go((1, 0));
+    assert!(go((0, 0)) == Some(struck.clone()), "the ground has changed");
+    go((9, 9));
+    let again = go((0, 0)).unwrap_or_default();
+    let same = again.iter().zip(&struck).filter(|(a, b)| a == b).count();
+    let changed = struck.len().saturating_sub(same);
+    let touched = struck.iter().zip(&old).filter(|(a, b)| a != b).count();
+    println!("{changed} of {touched} columns differ");
+    assert!(changed <= touched.div_euclid(20), "{changed} of {touched}");
+}
+
+#[test]
 fn dry_air_draws_more_water_than_humid_air() {
     use crate::vapor::{draws, fog};
     assert!(draws(0.2, 1.0) > draws(0.7, 1.0) * 1.3);

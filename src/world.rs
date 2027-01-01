@@ -697,9 +697,15 @@ impl World {
             inside == 0 || inside == PLOT.saturating_sub(1)
         };
         self.tidy(Self::columns().filter(|(x, y)| border(*x) || border(*y)));
-        if !plots.is_empty() {
-            self.mend(f32::MIN);
-        }
+        // The plots that were at hand have burnt already.
+        self.mend(|(x, y), _| {
+            let whole = |v: i16| v.saturating_add(PLOT.div_euclid(2)).div_euclid(PLOT);
+            let at = (
+                middle.0.saturating_add(whole(x)),
+                middle.1.saturating_add(whole(y)),
+            );
+            plots.iter().any(|plot| plot.at == at)
+        });
         Cell(aside.0, aside.1, down)
     }
 
@@ -917,7 +923,8 @@ impl World {
             }
         }
         // The lightning that struck while they grew.
-        self.mend(f32::from(grown.now()));
+        let now = f32::from(grown.now());
+        self.mend(|_, age| age >= now);
     }
 
     /// The years that the plants have lived through since the start of the game.

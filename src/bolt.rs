@@ -5,7 +5,7 @@
 use crate::{
     fallen::{Fall, TALL},
     fire::Fire,
-    growth::{PACE, fuel},
+    growth::{Life, PACE, fuel},
     mapgen::{hash, narrow},
     sky::{HOUR, Storm},
     world::{Block, Cell, HIGH, LOW, World},
@@ -36,7 +36,7 @@ const SHOWN: f32 = 5.0;
 type Place = (i32, i32);
 
 /// What lightning has left somewhere.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Mark {
     /// A tree that lives on, with a strip of bark torn off.
     Scar,
@@ -63,8 +63,8 @@ pub struct Thunder {
     strikes: Vec<Strike>,
     /// The columns on fire, and when each one starts to burn.
     flames: BTreeMap<Place, (f64, bool)>,
-    /// What is left of it, and since which year of the plants.
-    marks: BTreeMap<Place, (Mark, f32)>,
+    /// What is left of it, since which year of the plants, and the way a tree has fallen.
+    marks: BTreeMap<(Place, Mark), (f32, f32)>,
 }
 
 fn share([high, low]: [u8; 2]) -> f32 {
@@ -198,19 +198,20 @@ impl World {
             }
             let dies = strike.fate < DEADLY;
             let mark = if dies { Mark::Dead } else { Mark::Scar };
-            self.thunder.marks.insert(strike.place, (mark, self.age()));
+            self.thunder
+                .marks
+                .insert((strike.place, mark), (self.age(), strike.way));
             if dies {
-                self.fell((x, y), strike.way);
+                self.fell((x, y), strike.way, self.age());
             }
         }
     }
 
-    /// Lays a tree down.
-    fn fell(&mut self, (x, y): (i16, i16), angle: f32) {
+    /// Lays a tree down, as high as it was in a year of the plants.
+    fn fell(&mut self, (x, y): (i16, i16), angle: f32, now: f32) {
         let (Some(life), Some(column)) = (self.life(x, y), self.column(x, y)) else {
             return;
         };
-        let now = self.age();
         let fall = Fall {
             place: (x, y),
             plant: life.plant,
@@ -245,7 +246,7 @@ impl World {
         }
         let (lie, near) = self.lie(cell)?;
         let logs = column.log.is_some();
-        let fuel = fuel(self.burns(x, y), lie.shade, self.life(x, y), logs);
+        let fuel = fuel(self.burns(x, y), column.humus.leaves, self.life(x, y), logs);
         let wet = self.sky.moist(lie, cell.2);
         let fuel = fuel * wet.mul_add(-0.6, 1.1).min(1.0) * near.mul_add(-0.5, 1.0);
         (fuel > 0.2).then_some(fuel.min(1.0))
@@ -292,17 +293,14 @@ impl World {
         let age = self.age();
         for place in burnt {
             if let Some(at) = self.near(place) {
-                self.char(at);
+                self.char(at, age);
             }
-            self.thunder
-                .marks
-                .entry(place)
-                .or_insert((Mark::Burnt, age));
+            self.thunder.marks.insert((place, Mark::Burnt), (age, 0.0));
         }
     }
 
     /// Leaves ash where a column has burnt. The tallest trees have thick bark.
-    fn char(&mut self, (x, y): (i16, i16)) {
+    fn char(&mut self, (x, y): (i16, i16), now: f32) {
         let Some(column) = self.column(x, y) else {
             return;
         };
@@ -310,34 +308,39 @@ impl World {
         humus.burn();
         let log = column.log.and_then(|log| log.rotten(log.span() * 0.3));
         self.lay((x, y), (humus, log));
-        if self.life(x, y).is_some() && self.stands(x, y) < TALL {
+        let high = |life: Life| life.plant.tree() && life.height(now) >= TALL;
+        if self.life(x, y).is_some_and(|life| !high(life)) {
             self.sow((x, y), None, self.years.saturating_mul(PACE));
         }
     }
 
-    /// Does again what lightning has done since a year of the plants, over ground that was made
-    /// without knowing of it.
-    pub fn mend(&mut self, since: f32) {
+    /// Does again what lightning has done on ground that was made without knowing of it. The test gets
+    /// a column and the year of the plants when it was struck.
+    pub fn mend(&mut self, unaware: impl Fn((i16, i16), f32) -> bool) {
         let now = self.age();
         let marks = &mut self.thunder.marks;
-        marks.retain(|_, (mark, age)| *mark != Mark::Burnt || now - *age < SHOWN);
-        let marks: Vec<_> = marks
+        marks.retain(|(_, mark), (age, _)| *mark != Mark::Burnt || now - *age < SHOWN);
+        let mut marks: Vec<_> = self
+            .thunder
+            .marks
             .iter()
-            .filter(|(_, (mark, age))| *mark != Mark::Scar && *age >= since)
-            .map(|(place, mark)| (*place, *mark))
+            .filter(|((_, mark), _)| *mark != Mark::Scar)
+            .filter_map(|((place, mark), (age, way))| {
+                Some((self.near(*place)?, (*mark, *age, *way)))
+            })
+            .filter(|(at, (_, age, _))| unaware(*at, *age))
             .collect();
-        for (place, (mark, age)) in marks {
-            let Some(at) = self.near(place) else {
-                continue;
-            };
+        // In the order in which it happened, as one tree may fall over another.
+        marks.sort_by(|a, b| a.1.1.total_cmp(&b.1.1));
+        for (at, (mark, age, way)) in marks {
             // What has grown there later stays.
             let life = self.life(at.0, at.1);
             let old = life.is_some_and(|life| {
                 f32::from(life.born) < age && (mark == Mark::Burnt || life.height(age) >= TALL)
             });
             match mark {
-                Mark::Burnt if old || life.is_none() => self.char(at),
-                Mark::Dead if old => self.fell(at, age),
+                Mark::Burnt if old || life.is_none() => self.char(at, age),
+                Mark::Dead if old => self.fell(at, way, age),
                 _ => {}
             }
         }
@@ -345,10 +348,11 @@ impl World {
 
     /// Whether a tree carries the mark of lightning.
     pub fn scarred(&self, foot: Cell) -> bool {
-        let mark = self.thunder.marks.get(&self.anchor.at(foot.0, foot.1));
-        mark.is_some_and(|(mark, age)| {
+        let place = self.anchor.at(foot.0, foot.1);
+        let mark = self.thunder.marks.get(&(place, Mark::Scar));
+        mark.is_some_and(|(age, _)| {
             let life = self.life(foot.0, foot.1);
-            *mark == Mark::Scar && life.is_some_and(|life| f32::from(life.born) < *age)
+            life.is_some_and(|life| f32::from(life.born) < *age)
         })
     }
 
