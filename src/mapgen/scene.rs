@@ -260,7 +260,7 @@ pub fn meters(level: f32) -> f32 {
 }
 
 /// The closest cell with water, found by looking at each neighbor twice.
-pub fn shores(water: impl Fn(i16, i16) -> bool, ground: &Grid<f32>) -> Grid<Shore> {
+pub fn shores(water: impl Fn(i16, i16) -> bool + Sync, ground: &Grid<f32>) -> Grid<Shore> {
     let mut shores = Grid::from_fn(|x, y| Shore {
         far: if water(x, y) { 0.0 } else { 9_999.0 },
         height: ground.get(x, y).unwrap_or(0.0),
@@ -948,7 +948,6 @@ impl Draft<'_> {
     /// The lakes of the wider view, and the height of their water.
     fn lakes(&self, sea: &Grid<bool>) -> (Grid<bool>, Grid<Option<f32>>) {
         let parent = &self.parent;
-        let mut lake = Grid::new(false);
         let levels = Grid::from_fn(|x, y| {
             let share = parent.mix(x, y, |part, u, v| part.lake.part(u, v, parent.zoom));
             if share <= 0.0 || sea.get(x, y) == Some(true) {
@@ -964,9 +963,9 @@ impl Draft<'_> {
                 .filter(|(u, v, _)| parent.is(|p| p.lake, (*u, *v)))
                 .filter_map(|(u, v, _)| parent.get(|p| p.ground, (u, v)))
                 .max_by(f32::total_cmp)?;
-            lake.set(x, y, true);
             Some(full.max(0.5))
         });
+        let lake = Grid::from_fn(|x, y| levels.get(x, y).flatten().is_some());
         (lake, levels)
     }
 
