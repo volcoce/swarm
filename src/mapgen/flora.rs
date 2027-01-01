@@ -213,7 +213,7 @@ impl<'a> Flora<'a> {
 
     /// Finds the kind of each column, and lets the plants settle there.
     /// The years before the game were like a usual one.
-    pub fn cover(&mut self, relief: &Relief, usual: &Ledger) -> Growth {
+    pub fn cover(&mut self, relief: &Relief, usual: &Ledger, grown: impl Fn()) -> Growth {
         let side = HIGH.saturating_sub(LOW).saturating_add(1);
         let now = PAST.1.saturating_mul(i16::from(PAST.0));
         let mut growth = Growth::new(LOW, side, self.anchor, now.saturating_neg());
@@ -273,6 +273,7 @@ impl<'a> Flora<'a> {
         growth.scatter();
         for _ in 0..PAST.0 {
             growth.step(PAST.1);
+            grown();
         }
         growth
     }

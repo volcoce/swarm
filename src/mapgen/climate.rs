@@ -10,7 +10,10 @@ use super::{
     tables::between,
     water::MOUNTAIN,
 };
-use crate::region::{Region, Salt, Water, Zone};
+use crate::{
+    progress::{Progress, Step},
+    region::{Region, Salt, Water, Zone},
+};
 use std::{panic::resume_unwind, thread};
 
 /// Temperature of the sea over the year, by latitude. These tables follow what is measured on the
@@ -148,7 +151,13 @@ fn pair<A: Send, B>(first: impl FnOnce() -> A + Send, second: impl FnOnce() -> B
 const SUNS: [f32; 2] = [1.0, -1.0];
 
 impl Air {
-    pub fn over(sea: &Grid<bool>, height: &Grid<f32>, inland: &Grid<f32>, seed: u16) -> Self {
+    pub fn over(
+        sea: &Grid<bool>,
+        height: &Grid<f32>,
+        inland: &Grid<f32>,
+        seed: u16,
+        progress: &Progress,
+    ) -> Self {
         let relief = Coarse::mean(|x, y| height.get(x, y).unwrap_or(0.0).max(0.0));
         let land = Coarse::mean(|x, y| f32::from(u8::from(sea.get(x, y) == Some(false))));
         let far = Coarse::mean(|x, y| inland.get(x, y).unwrap_or(0.0));
@@ -179,7 +188,7 @@ impl Air {
                     sea: &cold,
                     seed,
                 };
-                season.wind(storms)
+                season.wind(storms, progress)
             })
         };
         let [summer, winter] = blow(&Coarse::new(0.0), false);
@@ -187,7 +196,7 @@ impl Air {
             let tile = |v: i16| v.saturating_mul(2).saturating_add(LOW);
             sea.get(tile(x), tile(y)) == Some(false)
         };
-        let sea = ocean::currents(&beach, &summer.mean(&winter), &open);
+        let sea = ocean::currents(&beach, &summer.mean(&winter), &open, progress);
         let (winds, days) = pair(|| blow(&sea.heat, false), || blow(&sea.heat, true));
         let warmth = Coarse::from_fn(|x, y| sea.heat.get(x, y).mul_add(1.1, dry.get(x, y)));
         Self {
@@ -201,7 +210,7 @@ impl Air {
         }
     }
 
-    pub fn weather(&self, height: &Grid<f32>, seed: u16) -> Weather {
+    pub fn weather(&self, height: &Grid<f32>, seed: u16, progress: &Progress) -> Weather {
         let coarse = Coarse::mean(|x, y| height.get(x, y).unwrap_or(0.0).max(0.0));
         let cold = Coarse::from_fn(|x, y| -self.sea.heat.get(x, y));
         let [july, january] = &self.winds;
@@ -245,6 +254,7 @@ impl Air {
             let local = rough(f32::from(x), f32::from(y), 50.0, 3, 50, seed);
             local.mul_add(2.6, own.get(x, y).unwrap_or(0.0))
         });
+        progress.tell(Step::Rain);
         Weather { warmth, rain }
     }
 }
