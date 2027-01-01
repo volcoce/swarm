@@ -2,32 +2,45 @@
 
 pub use crate::region::Region;
 use crate::{
-    mapgen::{Place, Planet, Scene},
+    mapgen::{Anchor, Atlas, Place, Stream, hash},
     plants::Plant,
-    region::Zone,
+    region::{Salt, Zone},
     sky::{Site, Sky},
 };
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, HashMap, HashSet, VecDeque},
+    sync::Arc,
 };
 
-/// First and last column, and first and last row.
-pub const LOW: i16 = -256;
-pub const HIGH: i16 = 255;
-/// First and last level. Level 0 is the lowest ground of the area, and a level is as high as a
-/// column is wide. Relief, caves and ores follow these numbers.
-pub const BOTTOM: i16 = -64;
-pub const TOP: i16 = 335;
+/// First and last column, and first and last row, of the ground around the player. It moves along
+/// when they walk.
+pub const LOW: i16 = -480;
+pub const HIGH: i16 = 479;
+/// First and last level. Level 0 is the lowest ground close to the player, and a level is as high as
+/// a column is wide.
+pub const BOTTOM: i16 = -264;
+pub const TOP: i16 = 735;
+/// First and last level of a single piece, counted from its own lowest ground. Below lies granite.
+pub const DEEP: i16 = -64;
+const PEAK: i16 = 335;
+/// Level 0 always lies a multiple of these above the sea.
+pub const STEP: i16 = 10;
 /// The levels are stored in slices, and a slice that is all rock or all air takes no room.
 const SLICE: usize = 8;
 const SLICES: usize = 50;
+/// Columns along the side of a plot, the ground that is made at once.
+pub const PLOT: i16 = 320;
 
 /// The map is stored in square pieces, so that it can grow without moving what exists.
 const CHUNK: i16 = 32;
 const CHUNK_AREA: usize = 1024;
-const CHUNKS_PER_SIDE: usize = 16;
-const CHUNKS: usize = 256;
+const CHUNKS_PER_SIDE: usize = 30;
+const CHUNKS: usize = 900;
+
+/// Stage at which a ford gets too deep, and how far above the ground a flood can be waded.
+const CLOSED: f32 = 1.6;
+const WADE: f32 = 0.7;
 
 /// Travel costs of a straight and a diagonal step, in tenths of a tile.
 const STRAIGHT: u32 = 10;
@@ -139,6 +152,11 @@ pub enum Terrain {
     Ford,
     /// The frozen sea.
     Ice,
+    /// A river that has spread over its banks, low enough to wade. It is never stored: the height of
+    /// the rivers decides where it lies.
+    Flood,
+    /// The bed of a river that has run dry.
+    Bed,
     Deposit(Ore, Grade),
 }
 
@@ -153,6 +171,8 @@ impl Terrain {
             Self::Water => "Water",
             Self::Ford => "Ford",
             Self::Ice => "Ice",
+            Self::Flood => "Flood water",
+            Self::Bed => "Dry river bed",
             Self::Deposit(ore, grade) => return format!("{} {}", grade.name(), ore.name()),
         }
         .to_owned()
@@ -212,7 +232,40 @@ impl Block {
 #[derive(Clone)]
 enum Slice {
     Same(Block),
-    Each(Vec<Block>),
+    /// The kinds of block found there, and the number of that of each cell. So few cells never hold as
+    /// many kinds as a byte can tell apart.
+    Each(Vec<Block>, Vec<u8>),
+}
+
+impl Slice {
+    fn get(&self, place: usize) -> Option<Block> {
+        match self {
+            Self::Same(block) => Some(*block),
+            Self::Each(kinds, cells) => kinds.get(usize::from(*cells.get(place)?)).copied(),
+        }
+    }
+
+    fn set(&mut self, place: usize, block: Block) {
+        if let Self::Same(known) = self {
+            if *known == block {
+                return;
+            }
+            *self = Self::Each(vec![*known], vec![0; World::slice()]);
+        }
+        let Self::Each(kinds, cells) = self else {
+            return;
+        };
+        let known = kinds.iter().position(|kind| *kind == block);
+        let Ok(kind) = u8::try_from(known.unwrap_or(kinds.len())) else {
+            return;
+        };
+        if known.is_none() {
+            kinds.push(block);
+        }
+        if let Some(cell) = cells.get_mut(place) {
+            *cell = kind;
+        }
+    }
 }
 
 /// What is known about a whole column.
@@ -226,6 +279,22 @@ pub struct Column {
     pub province: Province,
     /// Where the bottom of the sea is close.
     pub shallow: bool,
+    /// The salt of its water, and the distance from it to the bank.
+    pub salt: Salt,
+    pub bank: f32,
+    /// How its water runs.
+    pub stream: Option<Stream>,
+    /// Which height of its river changes it.
+    pub turn: Option<Turn>,
+}
+
+/// How a column answers to the height of a river.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Turn {
+    /// Above this stage the ground is flooded, and below it the bed runs dry.
+    pub stage: f32,
+    /// Cubic meters in a second for the whole river, which tell whose floods it follows.
+    pub flow: f32,
 }
 
 const BARE: Column = Column {
@@ -234,7 +303,27 @@ const BARE: Column = Column {
     region: Region::Grassland(Zone::Temperate),
     province: Province::Basin,
     shallow: false,
+    salt: Salt::Fresh,
+    bank: 1.0,
+    stream: None,
+    turn: None,
 };
+
+/// A piece in its place, and how many levels its own level 0 lies above that of the world.
+#[derive(Clone)]
+struct Slot {
+    chunk: Arc<Chunk>,
+    lift: i16,
+}
+
+/// A finished square of ground, that never changes whatever lies around it.
+pub struct Plot {
+    /// Which one it is, counted from the one where the player starts.
+    pub at: Direction,
+    /// Levels from the sea to its own level 0.
+    datum: i16,
+    chunks: Vec<Arc<Chunk>>,
+}
 
 /// One square piece of the map.
 #[derive(Clone)]
@@ -258,39 +347,25 @@ impl Chunk {
     fn new() -> Self {
         Self {
             slices: vec![Slice::Same(Block::Air); SLICES],
-            crest: vec![BOTTOM; CHUNK_AREA],
+            crest: vec![DEEP; CHUNK_AREA],
             columns: vec![BARE; CHUNK_AREA],
         }
     }
 
     fn get(&self, column: usize, height: usize) -> Option<Block> {
         let (slice, place) = cut(column, height)?;
-        match self.slices.get(slice)? {
-            Slice::Same(block) => Some(*block),
-            Slice::Each(blocks) => blocks.get(place).copied(),
-        }
+        self.slices.get(slice)?.get(place)
     }
 
     fn set(&mut self, column: usize, height: usize, block: Block) {
         let Some((slice, place)) = cut(column, height) else {
             return;
         };
-        let Some(slice) = self.slices.get_mut(slice) else {
-            return;
-        };
-        if let Slice::Same(known) = slice {
-            if *known == block {
-                return;
-            }
-            *slice = Slice::Each(vec![*known; CHUNK_AREA.saturating_mul(SLICE)]);
-        }
-        if let Slice::Each(blocks) = slice {
-            if let Some(slot) = blocks.get_mut(place) {
-                *slot = block;
-            }
+        if let Some(slice) = self.slices.get_mut(slice) {
+            slice.set(place, block);
         }
         let level = level_at(height);
-        let crest = self.crest.get(column).copied().unwrap_or(BOTTOM);
+        let crest = self.crest.get(column).copied().unwrap_or(DEEP);
         let crest = if block != Block::Air {
             crest.max(level)
         } else if level == crest {
@@ -311,11 +386,15 @@ impl Chunk {
     /// Gives back the room of slices that turned out to be all alike.
     fn pack(&mut self) {
         for slice in &mut self.slices {
-            if let Slice::Each(blocks) = slice {
-                if let Some(first) = blocks.first().copied() {
-                    if blocks.iter().all(|block| *block == first) {
-                        *slice = Slice::Same(first);
-                    }
+            let Slice::Each(kinds, cells) = slice else {
+                continue;
+            };
+            let Some(first) = cells.first().copied() else {
+                continue;
+            };
+            if cells.iter().all(|cell| *cell == first) {
+                if let Some(block) = kinds.get(usize::from(first)).copied() {
+                    *slice = Slice::Same(block);
                 }
             }
         }
@@ -323,7 +402,7 @@ impl Chunk {
 }
 
 fn level_at(height: usize) -> i16 {
-    BOTTOM.saturating_add(i16::try_from(height).unwrap_or(0))
+    DEEP.saturating_add(i16::try_from(height).unwrap_or(0))
 }
 
 /// The piece that holds a column, and the place of the column in it.
@@ -348,61 +427,236 @@ fn locate(x: i16, y: i16) -> Option<(usize, usize)> {
 }
 
 fn height_of(z: i16) -> Option<usize> {
-    (BOTTOM..=TOP)
+    (DEEP..=PEAK)
         .contains(&z)
-        .then(|| usize::from(z.abs_diff(BOTTOM)))
+        .then(|| usize::from(z.abs_diff(DEEP)))
 }
 
 pub struct World {
-    /// Every area of a planet has its own.
-    pub seed: u16,
-    /// The seed of the planet, and the place on it.
-    pub planet: u16,
+    /// The seed of the planet, and where column 0 lies on it.
+    pub anchor: Anchor,
+    /// The plot in the middle, counted from the one where the player starts.
+    pub middle: Direction,
+    /// The place chosen on the planet.
     pub place: Place,
-    /// Meters above the sea of level 0.
-    pub base: f32,
-    /// Where the player begins.
+    /// Levels from the sea to level 0.
+    pub datum: i16,
+    /// The same where the player began, from which they count the levels.
+    first: i16,
+    /// Where the player began.
     pub start: Cell,
     /// The date and the weather.
     pub sky: Sky,
-    chunks: Vec<Chunk>,
+    slots: Vec<Slot>,
+}
+
+impl Plot {
+    /// The piece of a plot that starts at a column, counted from the middle of the plot.
+    fn index(x: i16, y: i16) -> Option<usize> {
+        let half = PLOT.div_euclid(2);
+        let along = |v: i16| {
+            let v = v.saturating_add(half);
+            (0..PLOT).contains(&v).then(|| v.div_euclid(CHUNK))
+        };
+        let (x, y) = (along(x)?, along(y)?);
+        usize::try_from(y.saturating_mul(PLOT.div_euclid(CHUNK)).saturating_add(x)).ok()
+    }
+}
+
+/// A plot and those around it.
+pub fn around(middle: Direction) -> impl Iterator<Item = Direction> {
+    (-1..=1_i16).flat_map(move |dy| {
+        (-1..=1_i16).map(move |dx| (middle.0.saturating_add(dx), middle.1.saturating_add(dy)))
+    })
+}
+
+/// How far the second place lies from the first one.
+const fn between(from: Direction, to: Direction) -> Direction {
+    (to.0.saturating_sub(from.0), to.1.saturating_sub(from.1))
 }
 
 impl World {
-    /// The ground seen in the closest view.
-    pub fn new(planet: &Planet, scene: &Scene) -> Self {
-        let mut world = Self::empty(scene.seed(planet));
-        world.planet = planet.seed;
-        world.place = scene.place;
-        crate::mapgen::fill(&mut world, planet, scene);
-        let Cell(x, y, level) = world.start;
-        world.sky = Sky::over(Site::of(planet, scene, (x, y), level));
+    /// The ground around the place chosen on a planet.
+    pub fn new(atlas: &Atlas) -> Self {
+        Self::with(atlas, around((0, 0)))
+    }
+
+    /// The same, with only some of the plots.
+    pub fn with(atlas: &Atlas, plots: impl Iterator<Item = Direction>) -> Self {
+        let mut world = Self::empty(atlas.seed());
+        world.place = atlas.place();
+        world.gather(atlas, (0, 0), &atlas.plots(plots));
+        let (x, y) = atlas.start();
+        let level = world.top(x, y, TOP).map_or(0, |(cell, _)| cell.2);
+        world.start = Cell(x, y, level);
+        world.first = world.datum;
+        world.sky = Sky::over(atlas.site(world.anchor.at(x, y)), world.datum);
         world
     }
 
     pub fn empty(seed: u16) -> Self {
+        let bare = Slot {
+            chunk: Arc::new(Chunk::new()),
+            lift: 0,
+        };
         Self {
-            seed,
-            planet: seed,
+            anchor: Anchor {
+                seed,
+                ..Anchor::default()
+            },
+            middle: (0, 0),
             place: Place::default(),
-            base: 0.0,
+            datum: 0,
+            first: 0,
             start: Cell::default(),
-            sky: Sky::over(Site::default()),
-            chunks: vec![Chunk::new(); CHUNKS],
+            sky: Sky::over(Site::default(), 0),
+            slots: vec![bare; CHUNKS],
         }
     }
 
+    /// The plots that the world needs around a middle one and does not hold yet.
+    pub fn missing(&self, middle: Direction) -> Vec<Direction> {
+        let has = |at: Direction| {
+            let (x, y) = between(self.middle, at);
+            x.abs() <= 1 && y.abs() <= 1
+        };
+        around(middle).filter(|at| !has(*at)).collect()
+    }
+
+    /// Puts another plot in the middle, with those around it. Gives how far everything moved,
+    /// counted in columns, rows and levels.
+    pub fn gather(&mut self, atlas: &Atlas, middle: Direction, plots: &[Arc<Plot>]) -> Cell {
+        let old = std::mem::replace(self, Self::empty(self.anchor.seed));
+        let plot = |at: Direction| plots.iter().find(|plot| plot.at == at);
+        let (east, south) = between(middle, old.middle);
+        let aside = (east.saturating_mul(PLOT), south.saturating_mul(PLOT));
+        let datum = plot(middle).map_or_else(
+            || {
+                let Cell(x, y, _) = Cell::default().offset(aside, 0);
+                old.datum.saturating_add(
+                    old.slot_at(x.saturating_neg(), y.saturating_neg())
+                        .map_or(0, |s| s.lift),
+                )
+            },
+            |plot| plot.datum,
+        );
+        let down = old.datum.saturating_sub(datum);
+        for (x, y) in Self::pieces() {
+            let Some((index, _)) = locate(x, y) else {
+                continue;
+            };
+            let whole = |v: i16| v.saturating_add(PLOT.div_euclid(2)).div_euclid(PLOT);
+            let (across, along) = (whole(x), whole(y));
+            let at = (
+                middle.0.saturating_add(across),
+                middle.1.saturating_add(along),
+            );
+            let inside = |v: i16, plot: i16| v.saturating_sub(plot.saturating_mul(PLOT));
+            let slot = plot(at).map_or_else(
+                || {
+                    old.slot_at(x.saturating_sub(aside.0), y.saturating_sub(aside.1))
+                        .map(|slot| Slot {
+                            lift: slot.lift.saturating_add(down),
+                            ..slot.clone()
+                        })
+                },
+                |plot| {
+                    let chunk = Plot::index(inside(x, across), inside(y, along));
+                    Some(Slot {
+                        chunk: Arc::clone(plot.chunks.get(chunk?)?),
+                        lift: plot.datum.saturating_sub(datum),
+                    })
+                },
+            );
+            if let (Some(slot), Some(place)) = (slot, self.slots.get_mut(index)) {
+                *place = slot;
+            }
+        }
+        let Self {
+            place,
+            first,
+            start,
+            sky,
+            ..
+        } = old;
+        self.middle = middle;
+        self.anchor = atlas.anchor(middle);
+        self.datum = datum;
+        self.place = place;
+        self.first = first;
+        self.sky = sky;
+        self.sky.base = datum;
+        let (x, y) = atlas.start();
+        let home = |v: i16, plot: i16| v.saturating_sub(plot.saturating_mul(PLOT));
+        self.start = Cell(
+            home(x, middle.0),
+            home(y, middle.1),
+            start.2.saturating_add(down),
+        );
+        Cell(aside.0, aside.1, down)
+    }
+
+    /// Keeps the middle of a finished map.
+    pub fn cut_out(&self, at: Direction) -> Plot {
+        let chunks = Self::pieces()
+            .filter(|(x, y)| Plot::index(*x, *y).is_some())
+            .filter_map(|(x, y)| Some(Arc::clone(&self.slot_at(x, y)?.chunk)))
+            .collect();
+        Plot {
+            at,
+            datum: self.datum,
+            chunks,
+        }
+    }
+
+    fn slot_at(&self, x: i16, y: i16) -> Option<&Slot> {
+        self.slots.get(locate(x, y)?.0)
+    }
+
+    /// The position of a column, counted from the middle of the plot where the player started.
+    pub fn way(&self, x: i16, y: i16) -> (i32, i32) {
+        let along = |v: i16, plot: i16| {
+            let plots = i32::from(plot).saturating_mul(i32::from(PLOT));
+            plots.saturating_add(i32::from(v))
+        };
+        (along(x, self.middle.0), along(y, self.middle.1))
+    }
+
+    /// The number by which the player knows a level, wherever the world has moved to.
+    pub const fn rung(&self, level: i16) -> i16 {
+        level.saturating_add(self.datum).saturating_sub(self.first)
+    }
+
+    /// Four random bytes that belong to a column, wherever the world has moved to.
+    pub fn luck(&self, x: i16, y: i16) -> [u8; 4] {
+        self.anchor.roll(x, y, 0).to_le_bytes()
+    }
+
+    /// The same bytes for a few columns side by side.
+    pub fn drift(&self, x: i16, y: i16) -> [u8; 4] {
+        let (east, south) = self.anchor.at(x, y);
+        let whole = |v: i32| {
+            let [a, b, ..] = v.div_euclid(3).to_le_bytes();
+            i16::from_le_bytes([a, b])
+        };
+        hash(whole(east), whole(south), self.anchor.seed)
+    }
+
     pub fn set(&mut self, cell: Cell, block: Block) {
-        if let (Some((chunk, column)), Some(height)) = (locate(cell.0, cell.1), height_of(cell.2)) {
-            if let Some(chunk) = self.chunks.get_mut(chunk) {
-                chunk.set(column, height, block);
+        let Some((slot, column)) = locate(cell.0, cell.1) else {
+            return;
+        };
+        if let Some(slot) = self.slots.get_mut(slot) {
+            if let Some(height) = height_of(cell.2.saturating_sub(slot.lift)) {
+                Arc::make_mut(&mut slot.chunk).set(column, height, block);
             }
         }
     }
 
     pub fn set_column(&mut self, x: i16, y: i16, column: Column) {
-        if let Some((chunk, place)) = locate(x, y) {
-            let chunk = self.chunks.get_mut(chunk);
+        if let Some((slot, place)) = locate(x, y) {
+            let chunk = self.slots.get_mut(slot);
+            let chunk = chunk.map(|slot| Arc::make_mut(&mut slot.chunk));
             if let Some(slot) = chunk.and_then(|c| c.columns.get_mut(place)) {
                 *slot = column;
             }
@@ -410,12 +664,22 @@ impl World {
     }
 
     pub fn column(&self, x: i16, y: i16) -> Option<Column> {
-        let (chunk, column) = locate(x, y)?;
-        self.chunks.get(chunk)?.columns.get(column).copied()
+        let (slot, column) = locate(x, y)?;
+        let Slot { chunk, lift } = self.slots.get(slot)?;
+        let column = chunk.columns.get(column)?;
+        Some(Column {
+            ground: column.ground.saturating_add(*lift),
+            cover: column.cover.saturating_add(*lift),
+            ..*column
+        })
     }
 
     pub fn shallow(&self, x: i16, y: i16) -> bool {
         self.column(x, y).is_some_and(|c| c.shallow)
+    }
+
+    pub fn salt(&self, x: i16, y: i16) -> Salt {
+        self.column(x, y).map_or(Salt::Fresh, |c| c.salt)
     }
 
     pub fn province(&self, x: i16, y: i16) -> Option<Province> {
@@ -424,6 +688,11 @@ impl World {
 
     pub fn region(&self, x: i16, y: i16) -> Option<Region> {
         self.column(x, y).map(|c| c.region)
+    }
+
+    /// Every column, row by row.
+    pub fn columns() -> impl Iterator<Item = (i16, i16)> {
+        (LOW..=HIGH).flat_map(|y| (LOW..=HIGH).map(move |x| (x, y)))
     }
 
     /// The columns of each square piece, one piece after the other.
@@ -440,27 +709,24 @@ impl World {
 
     /// Gives back the room that a finished piece does not need.
     pub fn pack(&mut self, (x, y): (i16, i16)) {
-        if let Some(chunk) = locate(x, y).and_then(|(chunk, _)| self.chunks.get_mut(chunk)) {
-            chunk.pack();
+        if let Some(slot) = locate(x, y).and_then(|(slot, _)| self.slots.get_mut(slot)) {
+            Arc::make_mut(&mut slot.chunk).pack();
         }
     }
 
     /// Every cell of a column that is neither plain rock nor open air for a whole slice around.
     pub fn detail(&self, x: i16, y: i16) -> impl Iterator<Item = (Cell, Block)> + '_ {
-        let known = locate(x, y).and_then(|(c, column)| Some((self.chunks.get(c)?, column)));
-        known.into_iter().flat_map(move |(chunk, column)| {
-            let slices = chunk.slices.iter().enumerate();
+        let known = locate(x, y).and_then(|(c, column)| Some((self.slots.get(c)?, column)));
+        known.into_iter().flat_map(move |(slot, column)| {
+            let slices = slot.chunk.slices.iter().enumerate();
             slices.flat_map(move |(n, slice)| {
                 let from = n.saturating_mul(SLICE);
-                let blocks = match slice {
-                    Slice::Same(_) => None,
-                    Slice::Each(blocks) => Some(blocks),
-                };
-                blocks.into_iter().flat_map(move |blocks| {
+                let mixed = Some(slice).filter(|slice| matches!(slice, Slice::Each(..)));
+                mixed.into_iter().flat_map(move |slice| {
                     (0..SLICE).filter_map(move |h| {
                         let place = h.checked_mul(CHUNK_AREA)?.checked_add(column)?;
-                        let level = level_at(from.saturating_add(h));
-                        Some((Cell(x, y, level), blocks.get(place).copied()?))
+                        let level = level_at(from.saturating_add(h)).saturating_add(slot.lift);
+                        Some((Cell(x, y, level), slice.get(place)?))
                     })
                 })
             })
@@ -481,21 +747,80 @@ impl World {
 
     /// The content of a cell, or nothing outside the map.
     pub fn block(&self, cell: Cell) -> Option<Block> {
-        let (chunk, column) = locate(cell.0, cell.1)?;
-        let height = height_of(cell.2)?;
-        self.chunks.get(chunk)?.get(column, height)
+        let (slot, column) = locate(cell.0, cell.1)?;
+        let Slot { chunk, lift } = self.slots.get(slot)?;
+        let level = cell.2.saturating_sub(*lift);
+        match height_of(level) {
+            _ if !(BOTTOM..=TOP).contains(&cell.2) => None,
+            Some(height) => chunk.get(column, height),
+            None if level < DEEP => Some(Block::Solid(Rock::Granite)),
+            None => Some(Block::Air),
+        }
     }
 
     pub fn open(&self, cell: Cell) -> bool {
-        match self.block(cell) {
+        let block = self.block(cell).map(|block| self.today(cell, block));
+        match block {
             Some(Block::Floor(Terrain::Water)) => self.frozen(cell),
             block => block.is_some_and(Block::open),
         }
     }
 
+    /// What the height of the river makes of the floor of a cell on the present day.
+    fn tide(&self, cell: Cell, kind: Terrain) -> Terrain {
+        let column = self.column(cell.0, cell.1);
+        let column = column.filter(|column| cell.2 == column.ground);
+        let Some(turn) = column.and_then(|column| column.turn) else {
+            return kind;
+        };
+        let stage = self.sky.stage(turn.flow);
+        let wet = matches!(kind, Terrain::Water | Terrain::Ford);
+        match stage - turn.stage {
+            over if wet && over < 0.0 => Terrain::Bed,
+            _ if kind == Terrain::Ford && stage >= CLOSED => Terrain::Water,
+            over if !wet && over >= WADE => Terrain::Water,
+            over if !wet && over >= 0.0 => Terrain::Flood,
+            _ => kind,
+        }
+    }
+
+    /// The block that the player meets in a cell on the present day. Trees and boulders stand in
+    /// the water of a flood.
+    pub fn today(&self, cell: Cell, block: Block) -> Block {
+        match block {
+            Block::Floor(kind) if !kind.tree() && kind != Terrain::Boulder => {
+                Block::Floor(self.tide(cell, kind))
+            }
+            _ => block,
+        }
+    }
+
+    /// Whether a river has spread over a cell that is dry on other days.
+    pub fn flooded(&self, cell: Cell) -> bool {
+        self.column(cell.0, cell.1)
+            .filter(|column| column.ground == cell.2)
+            .and_then(|column| column.turn)
+            .is_some_and(|turn| turn.stage > 0.0 && self.sky.stage(turn.flow) >= turn.stage)
+    }
+
+    /// How high the largest river close to a cell stands, if there is one in sight.
+    pub fn river(&self, cell: Cell) -> Option<f32> {
+        let near = (-32..=32_i16).step_by(4);
+        let places = near
+            .clone()
+            .flat_map(|dy| near.clone().map(move |dx| (dx, dy)));
+        places
+            .filter_map(|way| {
+                let Cell(x, y, _) = cell.offset(way, 0);
+                self.column(x, y)?.turn
+            })
+            .max_by(|a, b| a.flow.total_cmp(&b.flow))
+            .map(|turn| self.sky.stage(turn.flow))
+    }
+
     /// Whether the water of a cell is hard enough to walk on.
     pub fn frozen(&self, cell: Cell) -> bool {
-        let salty = self.region(cell.0, cell.1).is_some_and(Region::ocean);
+        let salty = self.salt(cell.0, cell.1) == Salt::Salty;
         self.sky.frozen(cell.2, salty)
     }
 
@@ -509,7 +834,7 @@ impl World {
             }
             for way in SIDES {
                 let other = next.offset(way, 0);
-                let near = matches!(self.block(other), Some(block) if block.open() || block == Block::Floor(Terrain::Water));
+                let near = matches!(self.block(other), Some(block) if block.open() || self.today(other, block) == Block::Floor(Terrain::Water));
                 if near && seen.insert(other) {
                     frontier.push_back(other);
                 }
@@ -521,16 +846,19 @@ impl World {
     /// The first thing met when looking straight down a column from a level.
     pub fn top(&self, x: i16, y: i16, level: i16) -> Option<(Cell, Block)> {
         let (chunk, column) = locate(x, y)?;
-        let chunk = self.chunks.get(chunk)?;
-        let mut level = level.min(chunk.crest.get(column).copied()?);
-        while level >= BOTTOM {
-            let block = chunk.get(column, height_of(level)?)?;
+        let Slot { chunk, lift } = self.slots.get(chunk)?;
+        let mut own = level
+            .saturating_sub(*lift)
+            .min(chunk.crest.get(column).copied()?);
+        while own >= DEEP {
+            let block = chunk.get(column, height_of(own)?)?;
             if block != Block::Air {
-                return Some((Cell(x, y, level), block));
+                return Some((Cell(x, y, own.saturating_add(*lift)), block));
             }
-            level = level.checked_sub(1)?;
+            own = own.checked_sub(1)?;
         }
-        None
+        let level = own.saturating_add(*lift);
+        (level >= BOTTOM).then_some((Cell(x, y, level), Block::Solid(Rock::Granite)))
     }
 
     /// Whether nothing but air stands above a cell.

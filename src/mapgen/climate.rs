@@ -5,15 +5,12 @@ use super::{
     air::{self, Season, Wind},
     coarse::Coarse,
     koppen::{Climate, Dry, Summer, Year},
-    noise::{Grid, blur, rough},
+    noise::{Grid, HIGH, LOW, blur, rough},
     ocean::{self, Currents},
     tables::between,
     water::MOUNTAIN,
 };
-use crate::{
-    region::{Region, Salt, Water, Zone},
-    world::{HIGH, LOW},
-};
+use crate::region::{Region, Salt, Water, Zone};
 use std::{panic::resume_unwind, thread};
 
 /// Temperature of the sea over the year, by latitude. These tables follow what is measured on the
@@ -317,7 +314,16 @@ pub fn frozen(warmth: f32) -> bool {
 pub fn runoff(rain: f32, warmth: f32) -> f32 {
     let thirst = warmth.mul_add(38.0, 260.0).max(120.0);
     let kept = rain / (rain + thirst);
-    rain * kept * 0.085
+    rain * kept * RUNOFF
+}
+
+/// Part of the millimeters of a year in the unit of the rivers.
+const RUNOFF: f32 = 0.085;
+
+/// Water that a lake loses to the air in a year, on top of the rain that falls on it, in the unit
+/// of the rivers. A lake at 10 degrees loses about 80 centimeters.
+pub fn evaporation(rain: f32, warmth: f32) -> f32 {
+    (warmth.mul_add(40.0, 400.0).max(150.0) - rain).max(0.0) * RUNOFF
 }
 
 /// Temperature at a height above the sea.

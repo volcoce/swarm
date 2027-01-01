@@ -2,17 +2,23 @@
 //! live in.
 
 use crate::{
+    chart::{self, Chart},
     flow::Flow,
     layers::{Layer, Legend, along},
-    mapgen::{Climate, HALF, INNER, LIMIT, Planet, Scene, Tile, columns, hash},
+    mapgen::{
+        Atlas, Climate, Frame, HALF, HIGH, INNER, LIMIT, LOW, Planet, Scene, Tile, WIDE, column,
+        columns, hash,
+    },
     overview::scene_color,
     view::{GOLD, INK, WHITE, dpi, label},
-    world::{Direction, HIGH, LOW, Province, Region},
+    world::{Direction, Province, Region},
 };
 use macroquad::prelude::{
     Color, DrawTextureParams, FilterMode, Texture2D, clear_background, draw_line, draw_rectangle,
     draw_rectangle_lines, draw_texture_ex, get_frame_time, screen_height, screen_width, vec2,
 };
+
+use std::sync::Arc;
 
 const SIDE: u16 = 512;
 /// Width of the column of text, and the space around the map.
@@ -27,6 +33,8 @@ const PACE: f32 = 0.05;
 
 pub struct Picker {
     texture: Texture2D,
+    /// The country around the place chosen on the planet.
+    country: Option<Frame>,
     /// The region and the district that were entered so far.
     views: Vec<Scene>,
     /// The tile or the cell in the middle of the next view.
@@ -49,6 +57,7 @@ impl Picker {
     pub fn of(planet: &Planet, spot: (i16, i16)) -> Self {
         let mut picker = Self {
             texture: paint(planet, Layer::Regions),
+            country: None,
             layer: Layer::Regions,
             views: Vec::new(),
             flow: None,
@@ -84,14 +93,20 @@ impl Picker {
     }
 
     /// Looks closer at the chosen place. Gives the place to live in once it is close enough.
-    pub fn enter(&mut self, planet: &Planet) -> Option<Scene> {
+    pub fn enter(&mut self, planet: &Arc<Planet>) -> Option<Atlas> {
+        if self.views.is_empty() && self.country.is_none() {
+            self.visit(planet, self.spot);
+            return None;
+        }
+        if self.last() {
+            let district = self.views.pop()?;
+            let region = self.views.pop()?;
+            return Some(Atlas::new(Arc::clone(planet), region, district, self.spot));
+        }
         let next = match self.views.last() {
             Some(view) => view.closer(planet, self.spot),
             None => Scene::region(planet, self.spot),
         };
-        if self.last() {
-            return Some(next);
-        }
         self.texture = paint_view(planet, &next);
         self.flow = None;
         let spot = next.suggest(planet);
@@ -100,29 +115,37 @@ impl Picker {
         None
     }
 
+    /// Shows the country around a tile.
+    fn visit(&mut self, planet: &Planet, tile: (i16, i16)) {
+        self.texture = drawn(&Chart::country(planet, tile));
+        self.flow = None;
+        self.country = Some(planet.frame(tile, WIDE));
+        self.choose(planet, tile);
+    }
+
     /// Goes back to the wider view, if there is one.
     pub fn leave(&mut self, planet: &Planet) -> bool {
         let Some(view) = self.views.pop() else {
-            return false;
-        };
-        let spot = if self.views.is_empty() {
-            view.place.tile
-        } else {
-            view.place.region
+            if self.country.take().is_none() {
+                return false;
+            }
+            self.texture = paint(planet, self.layer);
+            self.flow = self.layer.field(planet).map(Flow::new);
+            self.choose(planet, self.spot);
+            return true;
         };
         if let Some(wider) = self.views.last() {
             self.texture = paint_view(planet, wider);
+            self.choose(planet, view.place.region);
         } else {
-            self.texture = paint(planet, self.layer);
-            self.flow = self.layer.field(planet).map(Flow::new);
+            self.visit(planet, view.place.tile);
         }
-        self.choose(planet, spot);
         true
     }
 
     /// Shows another cause of the regions.
     pub fn turn(&mut self, planet: &Planet) {
-        if !self.views.is_empty() {
+        if self.country.is_some() {
             return;
         }
         self.layer = self.layer.next();
@@ -152,14 +175,51 @@ impl Picker {
 
     /// Moves the area to the tile under the mouse.
     pub fn click(&mut self, planet: &Planet, mouse: (f32, f32)) {
-        let (left, top, side) = frame();
-        let tile = |place: f32, start: f32| {
-            let place = ((place - start) / side).mul_add(f32::from(SIDE), f32::from(LOW));
-            (LOW..=HIGH).find(|v| place >= f32::from(*v) && place < f32::from(*v) + 1.0)
-        };
-        if let (Some(x), Some(y)) = (tile(mouse.0, left), tile(mouse.1, top)) {
-            self.choose(planet, (x, y));
+        let (left, top, wide, high) = self.frame(planet);
+        let share = |place: f32, start: f32, side: f32| (place - start) / side;
+        let (x, y) = (share(mouse.0, left, wide), share(mouse.1, top, high));
+        if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
+            return;
         }
+        let cell = |v: f32| v.mul_add(f32::from(SIDE), f32::from(LOW));
+        let country = self.country.filter(|_| self.views.is_empty());
+        let (x, y) = country.map_or_else(
+            || (cell(x).floor(), cell(y).floor()),
+            |country| country.place(cell(x), cell(y)),
+        );
+        let near = |v: f32| column(v.clamp(f32::from(LOW), f32::from(HIGH))).unwrap_or(0);
+        self.choose(planet, (near(x), near(y)));
+    }
+
+    /// Left, top, width and height of the map on the screen. The map of the Earth is twice as wide
+    /// as it is high.
+    fn frame(&self, planet: &Planet) -> (f32, f32, f32, f32) {
+        let d = dpi();
+        let high = (HEAD + MARGIN).mul_add(-d, screen_height()).max(1.0);
+        let wide = (PANEL + MARGIN).mul_add(-d, screen_width()).max(1.0);
+        let (left, top) = (MARGIN * d, HEAD * d);
+        if planet.real && self.country.is_none() {
+            let wide = wide.min(high * 2.0);
+            return (left, top, wide, wide * 0.5);
+        }
+        let side = wide.min(high);
+        (left, top, side, side)
+    }
+
+    /// The middle and the half sides of the next view, in cells of this one.
+    fn target(&self, planet: &Planet) -> ((f32, f32), (f32, f32)) {
+        let (x, y) = (f32::from(self.spot.0), f32::from(self.spot.1));
+        if let Some(view) = self.views.last() {
+            let half = f32::from(view.reach());
+            return ((x, y), (half, half));
+        }
+        if let Some(country) = self.country {
+            let half = f32::from(HALF) * WIDE;
+            return (country.cell((x, y)), (half, half));
+        }
+        let (across, down) = planet.stretch(self.spot.1);
+        let half = 256.0 / WIDE;
+        ((x, y), (half * across, half * down))
     }
 
     /// Whether the mouse is on the button that starts the game.
@@ -171,9 +231,9 @@ impl Picker {
     pub fn draw(&mut self, planet: &Planet, playing: bool) {
         let d = dpi();
         clear_background(INK);
-        let (left, top, side) = frame();
+        let (left, top, wide, high) = self.frame(planet);
         let stretch = DrawTextureParams {
-            dest_size: Some(vec2(side, side)),
+            dest_size: Some(vec2(wide, high)),
             ..DrawTextureParams::default()
         };
         let plain = Color::new(1.0, 1.0, 1.0, 1.0);
@@ -182,27 +242,11 @@ impl Picker {
             flow.tick(get_frame_time());
             draw_texture_ex(&flow.texture, left, top, plain, stretch);
         }
-        let tile = side / f32::from(SIDE);
-        if self.views.is_empty() {
+        let tile = (wide / f32::from(SIDE), high / f32::from(SIDE));
+        if self.country.is_none() {
             self.arrows(planet, (left, top), tile);
         }
-        let half = self.views.last().map_or(HALF, Scene::reach);
-        let corner = |v: i16, start: f32| {
-            (f32::from(v) - f32::from(LOW) - f32::from(half) + 0.5).mul_add(tile, start)
-        };
-        let (x, y) = (corner(self.spot.0, left), corner(self.spot.1, top));
-        let wide = f32::from(half) * 2.0 * tile;
-        for (grow, thick, color) in [(3.0, 6.0, INK), (2.0, 3.0, GOLD)] {
-            let grow = grow * d;
-            draw_rectangle_lines(
-                x - grow,
-                y - grow,
-                grow.mul_add(2.0, wide),
-                grow.mul_add(2.0, wide),
-                thick * d,
-                color,
-            );
-        }
+        self.outline(planet, (left, top), tile);
         let heading = if planet.real {
             "Earth".to_owned()
         } else {
@@ -211,7 +255,8 @@ impl Picker {
         label(&heading, MARGIN, 31.0, GOLD);
         label(
             match self.views.len() {
-                0 => "Click or use the arrows to choose a region",
+                0 if self.country.is_none() => "Click or use the arrows to choose a country",
+                0 => "Country of 2600 km. Choose a region",
                 1 => "Region of 330 km. Choose a district",
                 _ => "District of 20 km. Choose the place to live",
             },
@@ -219,8 +264,8 @@ impl Picker {
             31.0,
             WHITE,
         );
-        let panel = (left + side) / d + MARGIN;
-        let mut line = if self.views.is_empty() {
+        let panel = (left + wide) / d + MARGIN;
+        let mut line = if self.country.is_none() {
             self.legend(panel, HEAD + 20.0)
         } else {
             HEAD + 20.0
@@ -260,7 +305,7 @@ impl Picker {
         if !planet.real {
             keys.push("E    The real Earth");
         }
-        if !self.views.is_empty() {
+        if self.country.is_some() {
             keys.push("Esc    Back to the wider map");
         } else if playing {
             keys.push("Esc    Back to the game");
@@ -271,8 +316,37 @@ impl Picker {
         }
     }
 
+    /// The frame around the next view.
+    fn outline(&self, planet: &Planet, (left, top): (f32, f32), tile: (f32, f32)) {
+        let d = dpi();
+        let (middle, half) = self.target(planet);
+        let edge =
+            |v: f32, limit: f32, start: f32, tile: f32| (v.clamp(0.0, limit)).mul_add(tile, start);
+        let side = f32::from(SIDE);
+        let line = |v: f32| v - f32::from(LOW) + 0.5;
+        let (x, y) = (
+            edge(line(middle.0 - half.0), side, left, tile.0),
+            edge(line(middle.1 - half.1), side, top, tile.1),
+        );
+        let (right, down) = (
+            edge(line(middle.0 + half.0), side, left, tile.0),
+            edge(line(middle.1 + half.1), side, top, tile.1),
+        );
+        for (grow, thick, color) in [(3.0, 6.0, INK), (2.0, 3.0, GOLD)] {
+            let grow = grow * d;
+            draw_rectangle_lines(
+                x - grow,
+                y - grow,
+                grow.mul_add(2.0, right - x),
+                grow.mul_add(2.0, down - y),
+                thick * d,
+                color,
+            );
+        }
+    }
+
     /// The way of the plates.
-    fn arrows(&self, planet: &Planet, (left, top): (f32, f32), tile: f32) {
+    fn arrows(&self, planet: &Planet, (left, top): (f32, f32), tile: (f32, f32)) {
         let d = dpi();
         for (x, y) in columns().filter(|(x, y)| {
             x.abs().max(y.abs()) < 240
@@ -282,8 +356,10 @@ impl Picker {
             let Some((east, south)) = self.layer.drift(planet, x, y) else {
                 continue;
             };
-            let at = |v: i16, start: f32| (f32::from(v) - f32::from(LOW)).mul_add(tile, start);
-            let (x, y) = (at(x, left), at(y, top));
+            let at = |v: i16, start: f32, tile: f32| {
+                (f32::from(v) - f32::from(LOW)).mul_add(tile, start)
+            };
+            let (x, y) = (at(x, left, tile.0), at(y, top, tile.1));
             let (east, south) = (east * 9.0 * d, south * 9.0 * d);
             let end = (x + east, y + south);
             draw_line(x - east, y - south, end.0, end.1, 1.5 * d, WHITE);
@@ -345,8 +421,17 @@ impl Picker {
     }
 }
 
+fn drawn(chart: &Chart) -> Texture2D {
+    let texture = Texture2D::from_rgba8(chart::SIDE, chart::SIDE, &chart.bytes());
+    texture.set_filter(FilterMode::Linear);
+    texture
+}
+
 /// Draws a layer of the whole planet once.
 fn paint(planet: &Planet, layer: Layer) -> Texture2D {
+    if layer == Layer::Regions {
+        return drawn(&Chart::planet(planet));
+    }
     let colors: Vec<u8> = columns()
         .flat_map(|(x, y)| -> [u8; 4] { layer.color(planet, x, y).into() })
         .collect();
@@ -439,16 +524,6 @@ const fn rock_below(province: Province) -> (Province, &'static str) {
     (province, name)
 }
 
-/// Left, top and side of the map on the screen.
-fn frame() -> (f32, f32, f32) {
-    let d = dpi();
-    let side = (HEAD + MARGIN)
-        .mul_add(-d, screen_height())
-        .min((PANEL + MARGIN).mul_add(-d, screen_width()))
-        .max(1.0);
-    (MARGIN * d, HEAD * d, side)
-}
-
 /// The climates of the land of an area, the most common one first.
 fn climates(planet: &Planet, (x, y): (i16, i16)) -> Vec<Climate> {
     let half = HALF.saturating_neg()..HALF;
@@ -481,7 +556,20 @@ fn facts(planet: &Planet, spot: (i16, i16), climates: &[Climate]) -> Vec<String>
         .filter(|(n, _)| *n >= 1)
         .collect();
     regions.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
-    let mut lines = vec![format!("Tile {}, {}", spot.0, spot.1), String::new()];
+    let degrees_of = |v: i16, each: f32, names: [&str; 2]| {
+        let turn = (f32::from(v) + 0.5) * each;
+        let [before, after] = names;
+        let name = if turn < 0.0 { before } else { after };
+        format!("{}° {name}", turn.abs().round())
+    };
+    let mut lines = vec![
+        format!(
+            "{}, {}",
+            degrees_of(spot.1, 180.0 / 512.0, ["N", "S"]),
+            degrees_of(spot.0, 360.0 / 512.0, ["W", "E"])
+        ),
+        String::new(),
+    ];
     for (n, region) in regions.into_iter().take(6) {
         lines.push(format!("{:>3} %  {}", percent(n), region.name()));
     }

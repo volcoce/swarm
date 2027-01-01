@@ -1,6 +1,6 @@
 //! Makes sure that the player can walk from one place to another.
 
-use super::noise::{chance, columns, roll};
+use super::{kept, noise::columns};
 use crate::world::{Block, Cell, Direction, Region, SIDES, TOP, Terrain, World};
 use std::collections::HashMap;
 
@@ -17,7 +17,8 @@ pub struct Zones {
 }
 
 impl Zones {
-    pub fn of(world: &World) -> Self {
+    /// The zones of the cells that fit.
+    pub fn of(world: &World, fits: impl Fn(Cell) -> bool) -> Self {
         let mut zones = Self {
             label: Vec::new(),
             parent: HashMap::new(),
@@ -26,9 +27,9 @@ impl Zones {
         let mut last = 0_u32;
         for (x, y) in columns() {
             for (cell, block) in world.detail(x, y) {
-                if block.open() && zones.raw(cell) == 0 {
+                if block.open() && zones.raw(cell) == 0 && fits(cell) {
                     last = last.saturating_add(1);
-                    let size = zones.flood(world, cell, last);
+                    let size = zones.flood(world, cell, last, &fits);
                     zones.size.insert(last, size);
                 }
             }
@@ -59,14 +60,14 @@ impl Zones {
         }
     }
 
-    fn flood(&mut self, world: &World, from: Cell, zone: u32) -> u32 {
+    fn flood(&mut self, world: &World, from: Cell, zone: u32, fits: &impl Fn(Cell) -> bool) -> u32 {
         let mut frontier = vec![from];
         let mut size = 0_u32;
         self.mark(from, zone);
         while let Some(cell) = frontier.pop() {
             size = size.saturating_add(1);
             for (next, _) in world.neighbors(cell) {
-                if self.raw(next) == 0 {
+                if self.raw(next) == 0 && fits(next) {
                     self.mark(next, zone);
                     frontier.push(next);
                 }
@@ -164,10 +165,10 @@ fn crosses(world: &World, cell: Cell, way: Direction, bank: Cell) -> bool {
 /// Adds ramps to slopes and fords to rivers. Some are scattered at random, and the others
 /// go wherever two places would stay apart.
 pub fn join_surface(world: &mut World, zones: &mut Zones) {
-    let seed = world.seed;
+    let anchor = world.anchor;
     let mut slopes = Vec::new();
     let mut waters = Vec::new();
-    for (x, y) in columns() {
+    for (x, y) in columns().filter(|(x, y)| kept(*x, *y, 1)) {
         let Some((cell, block)) = world.top(x, y, TOP).filter(|(_, b)| b.open()) else {
             continue;
         };
@@ -177,20 +178,20 @@ pub fn join_surface(world: &mut World, zones: &mut Zones) {
             }
             // Each crossing is found once, from its north or west bank.
             if way == (1, 0) || way == (0, 1) {
-                if let Some(bank) = far_bank(world, cell, way) {
+                if let Some(bank) = far_bank(world, cell, way).filter(|b| kept(b.0, b.1, 1)) {
                     waters.push((cell, way, bank));
                 }
             }
         }
     }
-    slopes.sort_by_key(|(c, _)| roll(c.0, c.1, 11, seed));
-    waters.sort_by_key(|(c, _, _)| roll(c.0, c.1, 12, seed));
+    slopes.sort_by_key(|(c, _)| anchor.roll(c.0, c.1, 11));
+    waters.sort_by_key(|(c, _, _)| anchor.roll(c.0, c.1, 12));
     for scattered in [true, false] {
         for (cell, way) in &slopes {
             let up = cell.offset(*way, 1);
             // Neighbors share their luck, so that ramps come out a few tiles wide.
             let wanted = if scattered {
-                chance(cell.0.div_euclid(3), cell.1.div_euclid(3), 13, seed) < 0.22
+                anchor.chance(cell.0.div_euclid(3), cell.1.div_euclid(3), 13) < 0.22
             } else {
                 !zones.joined(*cell, up)
             };
@@ -201,7 +202,7 @@ pub fn join_surface(world: &mut World, zones: &mut Zones) {
         }
         for (cell, way, bank) in &waters {
             let wanted = if scattered {
-                chance(cell.0, cell.1, 14, seed) < 0.015 && crosses(world, *cell, *way, *bank)
+                anchor.chance(cell.0, cell.1, 14) < 0.015 && crosses(world, *cell, *way, *bank)
             } else {
                 !zones.joined(*cell, *bank)
             };

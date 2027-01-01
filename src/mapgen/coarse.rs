@@ -1,8 +1,8 @@
 //! A coarser view of the planet, for what moves over long distances: plates, winds and currents.
 //! Each of its cells stands for a square of tiles. Its east joins its west, as on a real planet.
 
+use super::noise::LOW;
 use super::noise::{Grid, column, rough};
-use crate::world::LOW;
 
 /// Cells along each side, and tiles along the side of a cell.
 pub const CELLS: i16 = 128;

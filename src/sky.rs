@@ -3,8 +3,8 @@
 //! the weather hour after hour, at every height.
 
 use crate::{
-    mapgen::{AREA, Climate, Dry, LAPSE, LEVEL, Planet, Scene, Year, chance, length},
-    world::BOTTOM,
+    basin::Basin,
+    mapgen::{AREA, Climate, Dry, LAPSE, LEVEL, Planet, Year, chance, column, gale, length},
 };
 use std::f32::consts::TAU;
 
@@ -34,10 +34,21 @@ const HOUR: f32 = 50.0;
 /// How many times faster the time runs at each press of a key. The last one shows a year in two
 /// minutes.
 const SPEEDS: [u16; 4] = [1, 60, 240, 960];
+/// Seasons in which the plants start to grow again.
+const FRESH: [&str; 6] = [
+    "Spring",
+    "Thaw",
+    "Polar summer",
+    "Rainy season",
+    "Hot dry season",
+    "Hot season",
+];
 /// The day of the year, from 0 to 1, that is the hottest in the north.
 const HOTTEST: f32 = 0.55;
 /// Levels in a band of height. Each band has its own snow and its own plants.
 const BAND: i16 = 10;
+/// As many as the highest summit of a planet needs.
+const BANDS: usize = 480;
 /// Ice thick enough to walk on, in centimeters.
 const FIRM: f32 = 8.0;
 /// Snow that hides all of the ground, in millimeters of water.
@@ -47,6 +58,73 @@ const WET: f32 = 140.0;
 /// Degrees that the day adds and the night takes, and how far a spell of weather goes.
 const DAILY: f32 = 4.0;
 const SPELL: f32 = 5.0;
+
+/// Violent weather.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Storm {
+    /// Wind and rain where cold air meets warm air.
+    Gale,
+    /// The same with snow.
+    Blizzard,
+    /// Clouds that piled up over warm ground since the morning.
+    Thunder,
+    /// A whirl born over a hot sea.
+    Cyclone,
+    /// Wind over bare and dry ground.
+    Sand,
+}
+
+impl Storm {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Gale => "Storm",
+            Self::Blizzard => "Blizzard",
+            Self::Thunder => "Thunderstorm",
+            Self::Cyclone => "Cyclone",
+            Self::Sand => "Sandstorm",
+        }
+    }
+
+    /// How many times more rain falls than in a usual hour of the month.
+    const fn pour(self) -> f32 {
+        match self {
+            Self::Gale | Self::Thunder => 3.0,
+            Self::Blizzard => 2.0,
+            Self::Cyclone => 8.0,
+            Self::Sand => 0.0,
+        }
+    }
+
+    /// Strength of its wind.
+    const fn blow(self) -> f32 {
+        match self {
+            Self::Thunder => 1.2,
+            Self::Gale | Self::Blizzard => 2.2,
+            Self::Sand => 2.6,
+            Self::Cyclone => 4.5,
+        }
+    }
+
+    /// Whether it brings lightning.
+    pub const fn flashes(self) -> bool {
+        matches!(self, Self::Thunder | Self::Cyclone)
+    }
+}
+
+/// A kind of storm that may come at this time of the year.
+struct Brew {
+    storm: Storm,
+    /// Chance that one comes in each span of some hours, and the share of each span that counts.
+    chance: f32,
+    span: u32,
+    part: f32,
+    purpose: u8,
+}
+
+/// Cubic meters of water in a second from which a river is a great one.
+const GREAT: f32 = 300.0;
+/// Hours of the afternoon in which thunder is heard.
+const THUNDER: std::ops::Range<u32> = 14..20;
 
 /// What the weather does to the ground at one height.
 #[derive(Clone, Copy, Debug, Default)]
@@ -81,47 +159,59 @@ pub enum Fall {
 /// The place that the weather passes over.
 #[derive(Clone, Copy)]
 pub struct Site {
-    /// The year at level 0.
+    /// The year at the height of the sea.
     pub year: Year,
     /// Wind of July and of January, east and south.
     pub winds: [(f32, f32); 2],
     pub south: bool,
     /// Sine of the latitude, from the equator to the north.
     pub north: f32,
+    /// How stormy July and January are, from 0 to about 1.
+    pub gales: [f32; 2],
+    /// Temperature of the sea in its warm season, if it is close enough to send its storms.
+    pub sea: Option<f32>,
+    /// The year over all the ground that the great river of the place comes from.
+    pub upstream: Year,
     pub seed: u16,
 }
 
 impl Site {
-    /// The place of an area, seen from the ground where the player starts.
-    pub fn of(planet: &Planet, scene: &Scene, start: (i16, i16), level: i16) -> Self {
-        let (x, y) = scene.place.tile;
-        let year = scene.year(planet, start.0, start.1);
-        let (u, v) = (f32::from(x), f32::from(y));
+    /// A place on a planet.
+    pub fn of(planet: &Planet, (u, v): (f32, f32)) -> Self {
+        let year = planet.year_at(u, v, 0.0);
+        let at = (column(u).unwrap_or(0), column(v).unwrap_or(0));
+        let height = planet.surface.get(at.0, at.1).unwrap_or(0.0);
         Self {
-            year: Year {
-                warmth: (f32::from(level) * AREA / LEVEL).mul_add(LAPSE, year.warmth),
-                ..year
-            },
+            year,
+            gales: [1.0, -1.0].map(|sun| gale(v / 256.0, sun)),
+            sea: planet.hot_sea(at),
+            upstream: planet
+                .upstream(at)
+                .unwrap_or_else(|| planet.year_at(u, v, height)),
             winds: [0_usize, 1].map(|half| {
                 let wind = planet.air.winds.get(half);
                 wind.map_or((0.0, 0.0), |w| (w.east.at(u, v), w.south.at(u, v)))
             }),
-            south: y > 0,
+            south: column(v).is_some_and(|y| y > 0),
             north: (v * -TAU / 1024.0).sin(),
-            seed: scene.seed(planet),
+            seed: planet.seed,
         }
     }
 }
 
 impl Default for Site {
     fn default() -> Self {
+        let year = Year {
+            warmth: 18.0,
+            season: 0.0,
+            summer: 90.0,
+            winter: 90.0,
+        };
         Self {
-            year: Year {
-                warmth: 18.0,
-                season: 0.0,
-                summer: 90.0,
-                winter: 90.0,
-            },
+            year,
+            upstream: year,
+            gales: [0.0; 2],
+            sea: None,
             winds: [(0.0, 0.0); 2],
             south: false,
             north: 0.0,
@@ -132,6 +222,8 @@ impl Default for Site {
 
 pub struct Sky {
     site: Site,
+    /// Levels from the sea to level 0 of the world.
+    pub base: i16,
     /// Hours since the first day of the first year.
     hours: u32,
     /// Part of the hour that has passed.
@@ -140,22 +232,63 @@ pub struct Sky {
     bands: Vec<Band>,
     /// Centimeters of ice on the sea.
     pack: f32,
+    /// What feeds the streams of the place, and its great river.
+    basins: [Basin; 2],
 }
 
 impl Sky {
-    /// The sky of a place on the first morning of spring, after a whole year of weather.
-    pub fn over(site: Site) -> Self {
-        let spring = if site.south { 8 } else { 2 };
+    /// The sky of a place on the first morning of its spring.
+    pub fn over(site: Site, base: i16) -> Self {
+        Self {
+            base,
+            ..Self::since(site, Self::spring(site))
+        }
+    }
+
+    /// The first day of the spring of a place, counted from the first of January. Where there is no
+    /// spring, the year starts again with the rains, or with the warm season.
+    fn spring(site: Site) -> u32 {
+        let mut sky = Self {
+            site,
+            base: 0,
+            hours: 0,
+            part: 0.0,
+            speed: 0,
+            bands: Vec::new(),
+            pack: 0.0,
+            basins: [Basin::default(); 2],
+        };
+        let mut starts = |day: u32| {
+            sky.hours = DAYS
+                .saturating_mul(12)
+                .saturating_add(day)
+                .saturating_mul(HOURS)
+                .saturating_add(9);
+            FRESH.contains(&sky.season())
+        };
+        // From the first of March, or of September in the south.
+        let march = DAYS.saturating_mul(if site.south { 8 } else { 2 });
+        let days = DAYS.saturating_mul(12);
+        (0..days)
+            .map(|turn| march.saturating_add(turn).rem_euclid(days))
+            .find(|day| starts(*day) && !starts(day.saturating_add(days).saturating_sub(1)))
+            .unwrap_or(march)
+    }
+
+    /// The sky of a place on the morning of a day of the year, after a whole year of weather.
+    pub fn since(site: Site, day: u32) -> Self {
         let start = YEAR
-            .saturating_add(DAYS.saturating_mul(HOURS).saturating_mul(spring))
+            .saturating_add(HOURS.saturating_mul(day))
             .saturating_add(9);
         let mut sky = Self {
             site,
+            base: 0,
             hours: start.saturating_sub(YEAR),
             part: 0.0,
             speed: 0,
-            bands: vec![Band::default(); 33],
+            bands: vec![Band::default(); BANDS],
             pack: 0.0,
+            basins: [Basin::default(); 2],
         };
         while sky.hours < start {
             sky.pass();
@@ -163,6 +296,12 @@ impl Sky {
         // The first year was only for the snow and the ice.
         sky.hours = sky.hours.saturating_sub(YEAR);
         sky
+    }
+
+    /// Follows the player to another climate. The snow and the leaves stay, and then change with
+    /// the new weather.
+    pub const fn travel(&mut self, site: Site) {
+        self.site = site;
     }
 
     pub fn hurry(&mut self) {
@@ -211,6 +350,11 @@ impl Sky {
         if self.site.south { -wave } else { wave }
     }
 
+    /// 1 in the middle of July, and 0 in the middle of January.
+    fn july(&self) -> f32 {
+        ((self.date() - HOTTEST) * TAU).cos().mul_add(0.5, 0.5)
+    }
+
     /// A number from 0 to 1 that stays the same for some hours.
     fn luck(&self, hours: u32, purpose: u8) -> f32 {
         let turn = self.hours.div_euclid(hours.max(1));
@@ -223,7 +367,7 @@ impl Sky {
         )
     }
 
-    /// Mean temperature of the day at a height, without the hour.
+    /// Mean temperature of the day at a level above the sea, without the hour.
     fn mean(&self, level: i16) -> f32 {
         let Site { year, .. } = self.site;
         // Spells of a few days, that go over from one to the next.
@@ -266,6 +410,11 @@ impl Sky {
 
     /// Temperature at a height, in degrees.
     pub fn warmth(&self, level: i16) -> f32 {
+        self.air(level.saturating_add(self.base))
+    }
+
+    /// The same, at a level above the sea.
+    fn air(&self, level: i16) -> f32 {
         // The afternoon is the warmest.
         let hour = (real(self.hours.rem_euclid(HOURS)) - 15.0) / real(HOURS);
         (hour * TAU).cos().mul_add(DAILY, self.mean(level))
@@ -280,15 +429,82 @@ impl Sky {
             .max(0.0)
     }
 
+    /// The storms of the season. A place only knows a few of them.
+    fn brews(&self) -> [Brew; 4] {
+        let Site { year, .. } = self.site;
+        let july = self.july();
+        let [north, south] = self.site.gales;
+        let winter = self.summer().mul_add(-0.3, 0.7);
+        let month = self.month();
+        let often = month / (month + WET);
+        let heat = ((self.normal() - 12.0) / 16.0).clamp(0.0, 1.0);
+        // The sea is at its warmest two months after the land.
+        let late = ((self.date() - HOTTEST - 0.1) * TAU).cos();
+        let late = if self.site.south { -late } else { late }.max(0.0);
+        let hot = self
+            .site
+            .sea
+            .map_or(0.0, |sea| (sea - 25.0).clamp(0.0, 2.0) * 0.5);
+        let bare = if month < 15.0 && year.rain() < year.thirst() * 0.5 {
+            0.05
+        } else {
+            0.0
+        };
+        let brew = |storm, chance, span, part, purpose| Brew {
+            storm,
+            chance,
+            span,
+            part,
+            purpose,
+        };
+        let gales = (north - south).mul_add(july, south) * winter * 0.16;
+        [
+            brew(Storm::Cyclone, hot * late * 0.06, 36, 1.0, 76),
+            brew(Storm::Thunder, heat * often * 0.8, 24, 0.25, 75),
+            brew(Storm::Gale, gales, 12, 1.0, 74),
+            brew(Storm::Sand, bare, 12, 1.0, 77),
+        ]
+    }
+
+    /// The storm that passes over the place, if any.
+    fn tempest(&self) -> Option<Storm> {
+        let hour = self.hours.rem_euclid(HOURS);
+        self.brews()
+            .into_iter()
+            .filter(|brew| brew.chance > 0.0)
+            .filter(|brew| brew.storm != Storm::Thunder || THUNDER.contains(&hour))
+            .find(|brew| self.luck(brew.span, brew.purpose) < brew.chance)
+            .map(|brew| brew.storm)
+    }
+
+    /// The same at a height, where the rain of a storm may be snow.
+    pub fn storm(&self, level: i16) -> Option<Storm> {
+        let storm = self.tempest()?;
+        Some(if storm == Storm::Gale && self.warmth(level) < 1.0 {
+            Storm::Blizzard
+        } else {
+            storm
+        })
+    }
+
     /// Millimeters of water that fall in the present hour.
     pub fn shower(&self) -> f32 {
         let month = self.month();
+        let hours = real(DAYS) * real(HOURS);
+        if let Some(storm) = self.tempest() {
+            return month / hours * storm.pour();
+        }
         let often = month / (month + WET);
         // The weather holds for a quarter of a day.
         if often <= 0.0 || self.luck(6, 71) >= often {
             return 0.0;
         }
-        month / (real(DAYS) * real(HOURS) * often)
+        // The storms have taken their part of the time and of the rain.
+        let (time, rain) = self.brews().iter().fold((1.0_f32, 1.0_f32), |sum, brew| {
+            let share = brew.chance * brew.part;
+            (sum.0 - share, share.mul_add(-brew.storm.pour(), sum.1))
+        });
+        month * rain.max(0.1) / (hours * often * time.max(0.1))
     }
 
     /// What falls from the sky at a height.
@@ -305,14 +521,17 @@ impl Sky {
     /// The wind of the day, east and south, between that of the summer and that of the winter.
     pub fn wind(&self) -> (f32, f32) {
         let [july, january] = self.site.winds;
-        let share = ((self.date() - HOTTEST) * TAU).cos().mul_add(0.5, 0.5);
+        let share = self.july();
         let blend = |a: f32, b: f32| (a - b).mul_add(share, b);
         // Each day has its own gusts.
         let gust = |purpose| self.luck(12, purpose).mul_add(1.2, -0.6);
-        (
+        let (east, south) = (
             blend(july.0, january.0) + gust(72),
             blend(july.1, january.1) + gust(73),
-        )
+        );
+        let more = self.tempest().map_or(0.0, Storm::blow);
+        let stretch = more / length(east, south).max(0.1) + 1.0;
+        (east * stretch, south * stretch)
     }
 
     /// One hour passes.
@@ -331,17 +550,42 @@ impl Sky {
         let mut bands = std::mem::take(&mut self.bands);
         for (index, band) in bands.iter_mut().enumerate() {
             let level = i16::try_from(index).unwrap_or(0).saturating_mul(BAND);
-            let warmth = self.warmth(level);
+            let warmth = self.air(level);
             let summer = f32::from(level).mul_add(-LAPSE * AREA / LEVEL, top);
             band.pass(warmth, (water, month), (cooling, summer), days);
         }
         self.bands = bands;
         // Salt water freezes later, and the deep gives its heat back for a long time.
         self.pack = freeze(self.pack, self.mean(0) + 6.0, days);
+        // The streams answer to the weather of the place, and a great river to that of a whole
+        // country, where rain falls somewhere every day.
+        let own = self.mean(self.base.saturating_add(BAND));
+        let Year {
+            warmth,
+            season,
+            summer,
+            winter,
+        } = self.site.upstream;
+        let wave = self.summer();
+        let far = (summer - winter)
+            .mul_add(wave.mul_add(0.5, 0.5), winter)
+            .max(0.0);
+        let [near, great] = &mut self.basins;
+        // A month of rain falls in the days of a short month.
+        near.pass(own, water, days);
+        great.pass(wave.mul_add(season, warmth), far * days / 30.4, days);
+    }
+
+    /// How high the water of a river stands: 0 as usual, and each step twice or half as much water.
+    /// Great rivers have their own floods.
+    pub fn stage(&self, flow: f32) -> f32 {
+        let [near, great] = &self.basins;
+        if flow < GREAT { near } else { great }.stage()
     }
 
     /// The state of the ground at a level.
     pub fn band(&self, level: i16) -> Band {
+        let level = level.saturating_add(self.base);
         let index = level.max(0).div_euclid(BAND);
         let index = usize::try_from(index).unwrap_or(0);
         self.bands.get(index).copied().unwrap_or_default()
@@ -354,7 +598,7 @@ impl Sky {
         } else {
             self.band(level).ice
         };
-        level > BOTTOM && ice >= FIRM
+        ice >= FIRM
     }
 
     /// The mean temperature of the date, without the weather of the day.

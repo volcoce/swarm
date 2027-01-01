@@ -1,7 +1,9 @@
 //! Repeatable randomness. Only exactly rounded operations are used, so that a seed gives
 //! the same map on every computer.
 
-use crate::world::{HIGH, LOW};
+/// First and last column, and first and last row, of a map.
+pub const LOW: i16 = -256;
+pub const HIGH: i16 = 255;
 
 /// One value per column of the map.
 #[derive(Clone)]
@@ -42,25 +44,38 @@ impl Grid<f32> {
     /// A smooth value between the points of a coarse grid. The place is given in steps, of which
     /// there are `step` from one point to the next.
     pub fn near(&self, x: i16, y: i16, step: i16) -> f32 {
-        let half = step.div_euclid(2);
-        let split = |v: i16| {
-            let v = v.saturating_add(half);
-            let rest = f32::from(v.rem_euclid(step)) / f32::from(step) - 0.5;
-            let side = |d: f32| (d + 0.5) * (d + 0.5) * 0.5;
-            let shares = [side(-rest), rest.mul_add(-rest, 0.75), side(rest)];
-            (v.div_euclid(step), shares)
-        };
-        let ((x, across), (y, down)) = (split(x), split(y));
-        let inside = |v: i16| v.clamp(LOW, HIGH);
-        let mut total = 0.0;
-        for (dy, b) in (-1..=1).zip(down) {
-            for (dx, a) in (-1..=1).zip(across) {
-                let (u, v) = (inside(x.saturating_add(dx)), inside(y.saturating_add(dy)));
-                total = self.get(u, v).unwrap_or(0.0).mul_add(a * b, total);
-            }
-        }
-        total
+        near(x, y, step, |u, v| self.get(u, v).unwrap_or(0.0))
     }
+}
+
+impl Grid<bool> {
+    /// Like `near`, for the share of a yes.
+    pub fn part(&self, x: i16, y: i16, step: i16) -> f32 {
+        near(x, y, step, |u, v| {
+            f32::from(u8::from(self.get(u, v) == Some(true)))
+        })
+    }
+}
+
+fn near(x: i16, y: i16, step: i16, get: impl Fn(i16, i16) -> f32) -> f32 {
+    let half = step.div_euclid(2);
+    let split = |v: i16| {
+        let v = v.saturating_add(half);
+        let rest = f32::from(v.rem_euclid(step)) / f32::from(step) - 0.5;
+        let side = |d: f32| (d + 0.5) * (d + 0.5) * 0.5;
+        let shares = [side(-rest), rest.mul_add(-rest, 0.75), side(rest)];
+        (v.div_euclid(step), shares)
+    };
+    let ((x, across), (y, down)) = (split(x), split(y));
+    let inside = |v: i16| v.clamp(LOW, HIGH);
+    let mut total = 0.0;
+    for (dy, b) in (-1..=1).zip(down) {
+        for (dx, a) in (-1..=1).zip(across) {
+            let (u, v) = (inside(x.saturating_add(dx)), inside(y.saturating_add(dy)));
+            total = get(u, v).mul_add(a * b, total);
+        }
+    }
+    total
 }
 
 /// The column that holds a place, if it is on the map.
@@ -129,6 +144,94 @@ pub fn roll(x: i16, y: i16, purpose: u8, seed: u16) -> u32 {
     mix(bits(x), bits(y), salt)
 }
 
+/// The place of a piece of ground on its planet, in its own cells. Two pieces that share some ground
+/// draw the same noise there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Anchor {
+    pub east: i32,
+    pub south: i32,
+    pub seed: u16,
+}
+
+/// A positive number in half the room, rounded toward zero.
+fn narrow(value: f64) -> f32 {
+    // Both kinds count the exponent from another origin.
+    let bits = (value.to_bits() >> 29).saturating_sub(0x1_c000_0000);
+    f32::from_bits(u32::try_from(bits).unwrap_or(0))
+}
+
+impl Anchor {
+    /// The place of a cell, counted from the middle of the planet.
+    pub fn at(&self, x: i16, y: i16) -> (i32, i32) {
+        (
+            self.east.saturating_add(i32::from(x)),
+            self.south.saturating_add(i32::from(y)),
+        )
+    }
+
+    /// The same piece of ground with other luck.
+    pub const fn with(self, seed: u16) -> Self {
+        Self { seed, ..self }
+    }
+
+    pub fn roll(&self, x: i16, y: i16, purpose: u8) -> u32 {
+        let (x, y) = self.at(x, y);
+        let bits = |v: i32| u32::from_le_bytes(v.to_le_bytes());
+        let salt = u32::from(self.seed) | (u32::from(purpose) << 16) | (1 << 29);
+        mix(bits(x), bits(y), salt)
+    }
+
+    pub fn chance(&self, x: i16, y: i16, purpose: u8) -> f32 {
+        let [a, b, _, _] = self.roll(x, y, purpose).to_le_bytes();
+        f32::from(u16::from_le_bytes([a, b])) / 65_535.0
+    }
+
+    /// Smooth noise, as the function of the same name.
+    pub fn smooth(&self, x: f32, y: f32, scale: f32, purpose: u8) -> f32 {
+        self.rough(x, y, scale, 1, purpose)
+    }
+
+    /// Several layers of noise, as the function of the same name.
+    pub fn rough(&self, x: f32, y: f32, scale: f32, layers: u8, purpose: u8) -> f32 {
+        let mut x = f64::from(self.east) + f64::from(x);
+        let mut y = f64::from(self.south) + f64::from(y);
+        let (mut total, mut scale, mut share) = (0.0, f64::from(scale), 1.0);
+        for layer in 0..layers {
+            let purpose = purpose.wrapping_add(layer.wrapping_mul(32));
+            (x, y) = (x.mul_add(0.8, y * -0.6), x.mul_add(0.6, y * 0.8));
+            total = self
+                .patch(x / scale, y / scale, purpose)
+                .mul_add(share, total);
+            scale *= 0.5;
+            share *= 0.5;
+        }
+        total
+    }
+
+    fn patch(&self, x: f64, y: f64, purpose: u8) -> f32 {
+        let (x, y) = (x + 0.37, y + 0.61);
+        let (left, top) = (x.floor(), y.floor());
+        let (right, down) = (narrow(x - left), narrow(y - top));
+        let salt = u32::from(self.seed) | (u32::from(purpose) << 16) | (3 << 29);
+        let bits = |v: f64| {
+            let bits = (v + 0.0).to_bits();
+            // Both halves of the number count, and the result always fits.
+            u32::try_from((bits ^ (bits >> 32)) & 0xffff_ffff).unwrap_or(0)
+        };
+        let (west, east, north, south) = (bits(left), bits(left + 1.0), bits(top), bits(top + 1.0));
+        let corner = |column: u32, row: u32, dx: f32, dy: f32| lean(mix(column, row, salt), dx, dy);
+        blend(
+            (right, down),
+            [
+                corner(west, north, right, down),
+                corner(east, north, right - 1.0, down),
+                corner(west, south, right, down - 1.0),
+                corner(east, south, right - 1.0, down - 1.0),
+            ],
+        )
+    }
+}
+
 /// A random share from 0 to 1 that belongs to a column and a purpose.
 pub fn chance(x: i16, y: i16, purpose: u8, seed: u16) -> f32 {
     let [a, b, _, _] = roll(x, y, purpose, seed).to_le_bytes();
@@ -150,25 +253,39 @@ pub fn smooth(x: f32, y: f32, scale: f32, purpose: u8, seed: u16) -> f32 {
             salt,
         );
         let (dx, dy) = (right - column, down - row);
-        match bits >> 29 {
-            0 => dx + dy,
-            1 => dx - dy,
-            2 => dy - dx,
-            3 => -dx - dy,
-            4 => dx * 1.4,
-            5 => dx * -1.4,
-            6 => dy * 1.4,
-            _ => dy * -1.4,
-        }
+        lean(bits, dx, dy)
     };
+    blend(
+        (right, down),
+        [
+            corner(0.0, 0.0),
+            corner(1.0, 0.0),
+            corner(0.0, 1.0),
+            corner(1.0, 1.0),
+        ],
+    )
+}
+
+/// The height of a slope through a point of the lattice, in one of eight directions.
+fn lean(bits: u32, dx: f32, dy: f32) -> f32 {
+    match bits >> 29 {
+        0 => dx + dy,
+        1 => dx - dy,
+        2 => dy - dx,
+        3 => -dx - dy,
+        4 => dx * 1.4,
+        5 => dx * -1.4,
+        6 => dy * 1.4,
+        _ => dy * -1.4,
+    }
+}
+
+/// Goes smoothly from one corner of a square to the others.
+fn blend((right, down): (f32, f32), [nw, ne, sw, se]: [f32; 4]) -> f32 {
     let soften = |t: f32| t * t * t * t.mul_add(t.mul_add(6.0, -15.0), 10.0);
     let blend = |from: f32, to: f32, share: f32| (to - from).mul_add(share, from);
     let (east, south) = (soften(right), soften(down));
-    blend(
-        blend(corner(0.0, 0.0), corner(1.0, 0.0), east),
-        blend(corner(0.0, 1.0), corner(1.0, 1.0), east),
-        south,
-    )
+    blend(blend(nw, ne, east), blend(sw, se, east), south)
 }
 
 /// Layers of smooth noise, each one twice as fine and half as strong.

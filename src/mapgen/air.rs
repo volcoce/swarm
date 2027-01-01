@@ -10,55 +10,53 @@ use super::{
 
 /// Pressure at sea by the distance to the belt of rising air.
 const PRESSURE: [(f32, f32); 6] = [
-    (0.0, -0.524),
-    (0.08, -0.644),
-    (0.33, 0.347),
+    (0.0, -0.519),
+    (0.08, -0.599),
+    (0.33, 0.502),
     (0.66, -0.9),
-    (0.95, 0.0363),
-    (1.3, 1.0),
+    (0.95, -0.3),
+    (1.3, 0.0),
 ];
-/// How far the belts follow the sun, as a share of the way from the equator to a pole.
-const SUN: f32 = 0.00268;
 /// Share of the way to the air with the most energy that they follow.
-const DRAWN: f32 = 0.38;
+const DRAWN: f32 = 0.207;
 /// Degrees that a gram of water in a kilogram of air is worth.
-const WATERY: f32 = 0.798;
+const WATERY: f32 = 1.15;
 /// The place of a row among the belts. Those near the poles hardly move.
 fn belt(north: f32, shift: f32) -> f32 {
     let held = (north.abs() - 0.4).max(0.0) * 1.7;
     shift.mul_add((1.0 - held).max(0.1), north)
 }
 /// Pressure that each degree above the temperature of the sea takes away.
-const THERMAL: f32 = 0.116;
+const THERMAL: f32 = 0.132;
 /// How much of it counts, by latitude. The cold and heavy air near the poles hardly moves.
 const WEIGHT: [(f32, f32); 5] = [
     (0.0, 1.0),
-    (0.2, 0.692),
-    (0.35, 3.06),
-    (0.55, 0.539),
+    (0.2, 0.608),
+    (0.35, 3.62),
+    (0.55, -0.5),
     (0.75, 0.0),
 ];
 /// Degrees that each level of height adds in summer, and takes in winter.
 const PLATEAU: f32 = 5.0;
 /// How strongly the air resists when heat drives it, and how far its answer reaches, in cells.
 const AIRY: f32 = 0.6;
-const REACH: f32 = 94.7;
+const REACH: f32 = 152.0;
 /// Pressure that falls under a month of rain, which heats the air far above the ground.
-const LATENT: f32 = 1.61;
+const LATENT: f32 = 2.5;
 /// How strongly air that comes down from mountains stays dry, and how fast it forgets.
-const LEE: f32 = 0.139;
-const FORGET: f32 = 0.0314;
+const LEE: f32 = 0.225;
+const FORGET: f32 = 0.0593;
 /// How much air that flows to the equator sinks, and air that flows to a pole rises.
 const TURNED: f32 = 0.5;
 /// How strongly the sea and the land slow the wind.
-const SMOOTH: f32 = 0.256;
-const COARSE: f32 = 0.345;
+const SMOOTH: f32 = 0.235;
+const COARSE: f32 = 0.527;
 const FORCE: f32 = 8.0;
 /// Air on its way to the equator is left behind by the ground, which turns faster there. This gives
 /// the wind from the east at the equator, and `TRADES` the latitude where it ends.
-const BEHIND: f32 = 1.16;
-const TRADES: f32 = 0.462;
-const AHEAD: f32 = 0.00915;
+const BEHIND: f32 = 0.853;
+const TRADES: f32 = 0.48;
+const AHEAD: f32 = 0.672;
 
 /// Water that the air can hold, by temperature.
 const HOLD: [(f32, f32); 8] = [
@@ -75,34 +73,41 @@ const HOLD: [(f32, f32); 8] = [
 const STORMS: [(f32, f32); 6] = [
     (0.0, 0.05),
     (0.3, 0.03),
-    (0.48, 0.877),
-    (0.68, 0.493),
+    (0.48, 1.44),
+    (0.68, 3.2),
     (0.85, 0.2),
-    (1.0, 0.212),
+    (1.0, 0.1),
 ];
+/// How far the storms follow the sun. They leave the edge of the subtropics dry in summer.
+const SWAY: f32 = 0.0452;
+/// How much the dry air right behind mountains hinders them, and how fast that ends.
+const SHADE: f32 = 1.26;
+const BRIEF: f32 = 0.1;
 const ROUNDS: u8 = 130;
 /// Share of the missing water that the air takes from each cell of sea.
-const EVAPORATION: f32 = 0.0572;
+const EVAPORATION: f32 = 0.0428;
 /// Part of the rain on land that goes back to the air from plants and soil.
-const RETURNED: f32 = 0.65;
+const RETURNED: f32 = 1.0;
+/// Millimeters that the ground can give back in a month for each degree.
+const THIRST: f32 = 21.4;
 /// Share of the water that always falls, and what rising and climbing air add to it.
-const DRIZZLE: f32 = 0.0121;
-const RISING: f32 = 0.438;
-const CLIMBING: f32 = 0.05;
-const STORMY: f32 = 0.293;
+const DRIZZLE: f32 = 0.0336;
+const RISING: f32 = 0.625;
+const CLIMBING: f32 = 0.03;
+const STORMY: f32 = 0.126;
 /// How much storms stir the air in all directions.
-const STIR: f32 = 0.00283;
+const STIR: f32 = 1.07;
 /// How much each degree of cold in the sea holds the rain back.
-const STILL: f32 = 0.129;
+const STILL: f32 = 0.12;
 /// Temperature from which clouds pile up over land, and share of the rain that dry air withholds.
-const WARM: f32 = 20.1;
-const WITHHELD: f32 = 0.522;
+const WARM: f32 = 16.7;
+const WITHHELD: f32 = 0.73;
 /// How much high pressure holds the rain back.
-const HIGHS: f32 = 1.15;
-const CLOUDS: f32 = 0.017;
-const SINKING: f32 = 5.02;
+const HIGHS: f32 = 5.55;
+const CLOUDS: f32 = 0.0191;
+const SINKING: f32 = 30.0;
 /// Millimeters of rain in a month for one unit of falling water.
-const MILLIMETERS: f32 = 300.0;
+const MILLIMETERS: f32 = 324.0;
 
 /// The water of the air in one season.
 struct Sky {
@@ -125,6 +130,11 @@ pub struct Wind {
 pub fn north(y: i16) -> f32 {
     let half = f32::from(CELLS) * 0.5;
     (f32::from(y) + 0.5 - half) / half
+}
+
+/// How stormy a season is at a latitude, given like by `north`. The storms follow the sun.
+pub fn gale(north: f32, sun: f32) -> f32 {
+    between(&STORMS, belt(north, sun * SWAY).abs())
 }
 
 /// The sine of a latitude, close enough.
@@ -172,7 +182,7 @@ impl Season<'_> {
             }
             let near = (-6..=6_i16).map(|by| own.get(x.saturating_add(by), 0));
             let mean = near.sum::<f32>() / 13.0;
-            self.sun.mul_add(SUN, -mean * DRAWN).clamp(-0.35, 0.35)
+            (-mean * DRAWN).clamp(-0.35, 0.35)
         })
     }
 
@@ -214,7 +224,7 @@ impl Season<'_> {
             return belts;
         }
         Coarse::from_fn(|x, y| {
-            let strength = between(&STORMS, belt(north(y), self.sun * SUN).abs());
+            let strength = gale(north(y), self.sun);
             let sea = self.land.get(x, y).mul_add(-0.45, 1.0);
             let storm = noise(x, y, 10.0, 82);
             // Lows are deeper than highs are high.
@@ -260,8 +270,8 @@ impl Season<'_> {
             let near = north(y) / TRADES;
             let behind = near.mul_add(-near, 1.0).max(0.0) * BEHIND;
             // Air that leaves the equator gets ahead of the ground instead, as in the monsoon.
-            let away = if near > 0.0 { -south } else { south } * FORCE;
-            let behind = behind * (away * AHEAD).clamp(0.0, 2.0).mul_add(-1.0, 1.0);
+            let away = if near > 0.0 { south } else { -south } * FORCE;
+            let behind = behind * (away * AHEAD).clamp(0.0, 3.0).mul_add(-1.0, 1.0);
             (east.mul_add(FORCE, -behind), south * FORCE)
         };
         let east = Coarse::from_fn(|x, y| blow(x, y).0);
@@ -315,8 +325,13 @@ impl Season<'_> {
     fn sky(&self, wind: &Wind) -> Sky {
         let height = self.height;
         let held = |x, y| {
-            let ground = height.get(x, y).max(0.0);
-            between(&HOLD, ground.mul_add(-2.2, self.warmth.get(x, y)))
+            between(
+                &HOLD,
+                height
+                    .get(x, y)
+                    .max(0.0)
+                    .mul_add(-2.2, self.warmth.get(x, y)),
+            )
         };
         let limit = Coarse::from_fn(held);
         let source = Coarse::from_fn(|x, y| between(&HOLD, self.warmth.get(x, y)) * 0.8);
@@ -337,49 +352,65 @@ impl Season<'_> {
             let (east, south) = way(x, y);
             (-across.mul_add(east, down * south)).max(0.0)
         });
-        let mut lee = Coarse::new(0.0_f32);
-        for _ in 0..40 {
-            lee = Coarse::from_fn(|x, y| {
-                lee.upstream((x, y), way(x, y))
-                    .mul_add(1.0 - FORGET, falls.get(x, y))
-            });
-        }
+        let behind = |forget: f32| {
+            let mut lee = Coarse::new(0.0_f32);
+            for _ in 0..40 {
+                lee = Coarse::from_fn(|x, y| {
+                    lee.upstream((x, y), way(x, y))
+                        .mul_add(1.0 - forget, falls.get(x, y))
+                });
+            }
+            lee
+        };
+        let (lee, close) = (behind(FORGET), behind(BRIEF));
         // Cold water keeps the air above it still, and no clouds grow there. Warm water feeds them.
         let still = Coarse::from_fn(|x, y| self.sea.get(x, y) * STILL).soften(3);
+        let stormy = Coarse::from_fn(|_, y| gale(north(y), self.sun));
         // Share of the water that falls on each cell.
         let share = Coarse::from_fn(|x, y| {
             let spread = parting.get(x, y);
             let (across, down) = height.slope(x, y);
             let (east, south) = way(x, y);
             let climb = across.mul_add(east, down * south);
-            let storm = between(&STORMS, belt(north(y), self.sun * SUN).abs());
+            let storm = stormy.get(x, y);
             let up = (-spread)
                 .max(0.0)
                 .mul_add(RISING, climb.max(0.0) * CLIMBING);
             let down = spread.max(0.0).mul_add(SINKING, (-climb).max(0.0) * 1.2);
             let calm = still.get(x, y);
             let feed = (-calm).max(0.0).mul_add(0.5, 1.0) / (1.0 + calm.max(0.0));
-            // Under high pressure the air sinks and dries.
-            let feed = feed / wind.pressure.get(x, y).max(0.0).mul_add(HIGHS, 1.0);
-            storm.mul_add(STORMY, DRIZZLE + up) * feed
+            // Under high pressure the air sinks and dries. Storms come through all the same.
+            let plain = (DRIZZLE + up)
                 / (1.0 + down)
-                / lee.get(x, y).mul_add(LEE, 1.0)
+                / wind.pressure.get(x, y).max(0.0).mul_add(HIGHS, 1.0)
+                / lee.get(x, y).mul_add(LEE, 1.0);
+            let storm = storm * STORMY / close.get(x, y).mul_add(SHADE, 1.0);
+            (plain + storm) * feed
         });
         // Over hot and damp ground, clouds pile up in the afternoon.
         let clouds = Coarse::from_fn(|x, y| {
             (self.warmth.get(x, y) - WARM).clamp(0.0, 14.0) * CLOUDS * self.land.get(x, y)
         });
-        let storms = Coarse::from_fn(|_, y| between(&STORMS, north(y).abs()) * STIR);
+        let stirred = Coarse::from_fn(|x, y| (stormy.get(x, y) * STIR).min(0.6));
         let ways = Coarse::from_fn(way);
+        // Warm ground gives back more water than cold ground. The rest runs off to the rivers.
+        let thirst = Coarse::from_fn(|x, y| {
+            let warmth = height
+                .get(x, y)
+                .mul_add(-2.2, self.warmth.get(x, y))
+                .max(0.0);
+            warmth.mul_add(THIRST, 10.0) / MILLIMETERS
+        });
         let mut air = Coarse::from_fn(|x, y| source.get(x, y));
         let mut fallen = Coarse::new(0.0);
         for _ in 0..ROUNDS {
             let mixed = air.soften(1);
+            let wide = mixed.soften(3);
             air = Coarse::from_fn(|x, y| {
                 let own = mixed.upstream((x, y), ways.get(x, y));
                 // Storms stir the air in all directions.
-                let around = mixed.get(x, y);
-                let own = (around - own).mul_add(storms.get(x, y), own);
+                let around = wide.get(x, y);
+                let own = (around - own).mul_add(stirred.get(x, y), own);
                 let land = self.land.get(x, y);
                 let gain = (source.get(x, y) - own).max(0.0) * EVAPORATION * (1.0 - land);
                 let own = own + gain;
@@ -390,11 +421,13 @@ impl Season<'_> {
                 let share = (share.get(x, y) + heap) * (1.0 - damp).mul_add(-WITHHELD, 1.0);
                 let rain = own.mul_add(share.min(0.5), excess);
                 fallen.set(x, y, rain);
-                (land * RETURNED).mul_add(rain, own - rain).max(0.0)
+                let thirst = thirst.get(x, y);
+                let back = RETURNED * thirst / (thirst + rain);
+                (land * back).mul_add(rain, own - rain).max(0.0)
             });
         }
         Sky {
-            rain: Coarse::from_fn(|x, y| fallen.get(x, y) * MILLIMETERS).soften(1),
+            rain: Coarse::from_fn(|x, y| fallen.get(x, y) * MILLIMETERS),
             damp: air,
         }
     }

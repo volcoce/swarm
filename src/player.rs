@@ -18,6 +18,14 @@ impl Player {
         }
     }
 
+    /// Follows the ground when it moves by some columns, rows and levels.
+    pub fn shift(&mut self, Cell(x, y, z): Cell) {
+        self.cell = self.cell.offset((x, y), z);
+        for cell in &mut self.path {
+            *cell = cell.offset((x, y), z);
+        }
+    }
+
     pub fn stop(&mut self) {
         self.path.truncate(usize::from(self.progress > 0.0));
         self.queued = None;

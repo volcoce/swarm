@@ -1,6 +1,7 @@
 //! How water spreads and runs. The planet and an area of it follow the same rules.
 
 use super::noise::{Grid, columns};
+use super::noise::{HIGH, LOW};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 /// Height, in levels, from which the land counts as mountain. Rivers rise above it.
@@ -125,6 +126,18 @@ pub fn drain(height: &Grid<f32>, rain: &Grid<f32>, still: &Grid<bool>) -> Drain 
 }
 
 impl Drain {
+    /// The bed of every river, which cuts through what closes its valley instead of filling it.
+    pub fn breach(&self, height: &Grid<f32>) -> Grid<f32> {
+        let mut bed = height.clone();
+        for (x, y) in self.order.iter().rev().copied() {
+            if let (Some(own), Some((u, v))) = (bed.get(x, y), self.outlet.get(x, y)) {
+                let below = bed.get(u, v).unwrap_or(own);
+                bed.set(u, v, below.min(own));
+            }
+        }
+        bed
+    }
+
     /// Gives flat water a slope toward its outlet.
     pub fn tilted(mut self, step: f32) -> Self {
         for (x, y) in self.order.iter().copied() {
@@ -174,6 +187,30 @@ pub fn erode(mut height: Grid<f32>, rain: &Grid<f32>, still: &Grid<bool>) -> Gri
         });
     }
     height
+}
+
+/// No ground stands higher than the given climb above the cell next to it.
+pub fn slide(height: &mut Grid<f32>, climb: f32) {
+    let mut look = |x: i16, y: i16, sides: [(i16, i16); 4]| {
+        let Some(own) = height.get(x, y) else {
+            return;
+        };
+        let most = sides.iter().filter_map(|(dx, dy)| {
+            let far = if *dx != 0 && *dy != 0 { 1.414 } else { 1.0 };
+            let next = height.get(x.saturating_add(*dx), y.saturating_add(*dy))?;
+            Some(climb.mul_add(far, next.max(0.0)))
+        });
+        let most = most.fold(own, f32::min);
+        height.set(x, y, most);
+    };
+    for (x, y) in columns() {
+        look(x, y, [(-1, 0), (-1, -1), (0, -1), (1, -1)]);
+    }
+    for y in (LOW..=HIGH).rev() {
+        for x in (LOW..=HIGH).rev() {
+            look(x, y, [(1, 0), (1, 1), (0, 1), (-1, 1)]);
+        }
+    }
 }
 
 /// The great rivers of a planet. Each one gathers enough water, and rises on high ground, even if
@@ -242,4 +279,91 @@ pub fn lakes(height: &Grid<f32>, drain: &Drain, river: &Grid<bool>, least: f32) 
         }
     }
     lake
+}
+
+/// The rivers and the lakes of a planet.
+pub struct Waters {
+    pub drain: Drain,
+    pub river: Grid<bool>,
+    pub lake: Grid<bool>,
+    /// Lakes that no river leaves. The sun takes all their water, and the salt stays.
+    pub closed: Grid<bool>,
+}
+
+/// Follows the rain to the sea, or to a lake that dries as fast as it fills.
+pub fn gather(
+    mut height: Grid<f32>,
+    rain: &Grid<f32>,
+    loss: &Grid<f32>,
+    sea: &Grid<bool>,
+    find: impl Fn(&Grid<f32>, &Drain) -> (Grid<bool>, Grid<bool>),
+) -> Waters {
+    let mut closed = Grid::new(false);
+    let is = |grid: &Grid<bool>, x, y| grid.get(x, y) == Some(true);
+    loop {
+        let still = Grid::from_fn(|x, y| is(sea, x, y) || is(&closed, x, y));
+        let drain = drain(&height, rain, &still);
+        let (river, lake) = find(&height, &drain);
+        let mut seen = closed.clone();
+        let mut dried = false;
+        for place in columns() {
+            let cells = patch(&lake, &mut seen, place);
+            // The lake runs over if more comes in than the air takes.
+            let fed = cells
+                .iter()
+                .filter_map(|(x, y)| drain.flow.get(*x, *y))
+                .fold(0.0, f32::max)
+                * 50.0;
+            let taking = |(x, y): &(i16, i16)| loss.get(*x, *y).unwrap_or(0.0);
+            if cells.is_empty() || cells.iter().map(taking).sum::<f32>() <= fed {
+                continue;
+            }
+            dried = true;
+            // It shrinks to the lowest ground, until the air takes just what comes in.
+            let mut cells: Vec<_> = cells
+                .into_iter()
+                .map(|cell| (height.get(cell.0, cell.1).unwrap_or(0.0), cell))
+                .collect();
+            cells.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let mut gone = 0.0;
+            let kept: Vec<_> = cells
+                .into_iter()
+                .take_while(|(_, cell)| {
+                    // The lowest cell always stays, even if hardly any water comes.
+                    let room = gone <= 0.0 || gone < fed;
+                    gone += taking(cell);
+                    room
+                })
+                .collect();
+            let surface = kept.last().map_or(0.0, |(h, _)| *h);
+            for (_, (x, y)) in kept {
+                height.set(x, y, surface);
+                closed.set(x, y, true);
+            }
+        }
+        // Each turn closes a lake at least, and there are not many.
+        if !dried {
+            return Waters {
+                drain,
+                river,
+                lake: Grid::from_fn(|x, y| is(&lake, x, y) || is(&closed, x, y)),
+                closed,
+            };
+        }
+    }
+}
+
+/// The cells of a lake that hold together, from one of them. Each lake is given once.
+pub fn patch(lake: &Grid<bool>, seen: &mut Grid<bool>, place: (i16, i16)) -> Vec<(i16, i16)> {
+    let mut found = Vec::new();
+    let mut frontier = vec![place];
+    while let Some((x, y)) = frontier.pop() {
+        if lake.get(x, y) == Some(true) && seen.get(x, y) == Some(false) {
+            seen.set(x, y, true);
+            found.push((x, y));
+            let around = AROUND.iter();
+            frontier.extend(around.map(|(u, v)| (x.saturating_add(*u), y.saturating_add(*v))));
+        }
+    }
+    found
 }

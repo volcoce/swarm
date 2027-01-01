@@ -3,16 +3,22 @@
 //! detail from what the planet says about it.
 
 use super::{
-    climate::{Air, Site, Weather, cooled, frozen, inland, runoff, season},
+    climate::{
+        Air, FLOES, Site, Weather, cooled, evaporation, frozen, inland, latitude, runoff, season,
+    },
     earth,
+    globe::Globe,
     koppen::{Climate, Year},
-    noise::{Grid, columns, disk, rough},
+    land::{Land, Tiles, soft},
+    noise::{Grid, HIGH, LOW, column, columns, disk, rough},
     plates::{self, Plates},
-    water::{self, AROUND, SEA, settle, unsettle},
+    scene::LEVEL,
+    soil::Ground,
+    water::{self, SEA, Waters, settle, unsettle},
 };
 use crate::{
     region::{Region, Salt, Water, Zone},
-    world::{HIGH, LOW, Province},
+    world::Province,
 };
 
 /// Half the side of a region, in tiles of the planet.
@@ -27,6 +33,8 @@ const DEEP: f32 = -4.0;
 const LEAST_DEPTH: f32 = -2.6;
 /// Rain gathered upstream, in tiles, that makes a river worth a place on the map of a planet.
 const SPRING: f32 = 24.0;
+/// Height, in levels, up to which a lake next to the sea is a lagoon.
+const LAGOON: f32 = 0.1;
 /// Height, in levels, of the ground where the rivers rise.
 const HIGHLAND: f32 = 1.2;
 
@@ -80,17 +88,45 @@ pub struct Planet {
     pub plate: Grid<u8>,
     /// The way of each plate, east and south.
     pub drift: Vec<(f32, f32)>,
+    /// The ground at any place, for all maps.
+    pub land: Land,
     region: Grid<Region>,
 }
 
-/// The sea makes the ground and the lakes next to it salty, and those a little further brackish.
-fn salinity(sea: &Grid<bool>, lake: &Grid<bool>) -> Grid<Salt> {
+/// How much water the air takes from a lake on each tile.
+fn drying(weather: &Weather, height: &Grid<f32>) -> Grid<f32> {
+    let [summer, winter] = &weather.rain;
+    Grid::from_fn(|x, y| {
+        let get = |grid: &Grid<f32>| grid.get(x, y).unwrap_or(0.0);
+        let warmth = cooled(get(&weather.warmth), get(height));
+        evaporation((get(summer) + get(winter)) * 6.0, warmth)
+    })
+}
+
+/// Small hills send the rivers to each other, or they would run side by side to the sea.
+fn hills(height: &Grid<f32>, sea: &Grid<bool>, seed: u16) -> Grid<f32> {
+    Grid::from_fn(|x, y| {
+        let own = height.get(x, y).unwrap_or(0.0);
+        if sea.get(x, y) == Some(true) {
+            return own;
+        }
+        let climb = disk(x, y, 1)
+            .filter_map(|(u, v, _)| height.get(u, v))
+            .map(|h| (h.max(0.0) - own.max(0.0)).abs())
+            .fold(0.0, f32::max);
+        let much = climb.min(1.0).mul_add(1.5, 0.12);
+        rough(f32::from(x), f32::from(y), 5.5, 2, 35, seed).mul_add(much, own)
+    })
+}
+
+/// The sea makes the ground next to it salty. A lake is salty if no river leaves it, and brackish
+/// if it is a lagoon, next to the sea and hardly higher. All others are fresh.
+fn salinity(sea: &Grid<bool>, waters: &Waters) -> Grid<Salt> {
     let close = |x, y, reach| disk(x, y, reach).any(|(u, v, _)| sea.get(u, v) == Some(true));
     let mut salt = Grid::from_fn(|x, y| {
-        if close(x, y, 1) {
+        let own = |(u, v, _): (i16, i16, f32)| waters.closed.get(u, v) == Some(true);
+        if close(x, y, 1) || disk(x, y, 1).any(own) {
             Salt::Salty
-        } else if close(x, y, 3) {
-            Salt::Brackish
         } else {
             Salt::Fresh
         }
@@ -98,25 +134,21 @@ fn salinity(sea: &Grid<bool>, lake: &Grid<bool>) -> Grid<Salt> {
     // The water of a lake is the same everywhere.
     let mut seen = Grid::new(false);
     for place in columns() {
-        let mut water = Vec::new();
-        let mut frontier = vec![place];
-        while let Some((x, y)) = frontier.pop() {
-            if lake.get(x, y) == Some(true) && seen.get(x, y) == Some(false) {
-                seen.set(x, y, true);
-                water.push((x, y));
-                let around = AROUND.iter();
-                frontier.extend(around.map(|(u, v)| (x.saturating_add(*u), y.saturating_add(*v))));
-            }
-        }
-        let holds = |kind| water.iter().any(|(x, y)| salt.get(*x, *y) == Some(kind));
-        let kind = if holds(Salt::Salty) {
+        let lake = water::patch(&waters.lake, &mut seen, place);
+        let shut = lake
+            .iter()
+            .any(|(x, y)| waters.closed.get(*x, *y) == Some(true));
+        let lagoon = lake.iter().any(|(x, y)| {
+            close(*x, *y, 1) && waters.drain.filled.get(*x, *y).is_some_and(|h| h < LAGOON)
+        });
+        let kind = if shut {
             Salt::Salty
-        } else if holds(Salt::Brackish) {
+        } else if lagoon {
             Salt::Brackish
         } else {
             Salt::Fresh
         };
-        for (x, y) in water {
+        for (x, y) in lake {
             salt.set(x, y, kind);
         }
     }
@@ -130,6 +162,8 @@ pub struct Shape {
     pub bed: Grid<f32>,
     pub sea: Grid<bool>,
     pub height: Grid<f32>,
+    /// The relief in detail, where it is known.
+    pub globe: Option<Globe>,
 }
 
 impl Shape {
@@ -158,6 +192,7 @@ impl Shape {
             }
         });
         Self {
+            globe: None,
             plates,
             bed,
             sea,
@@ -184,6 +219,7 @@ impl Planet {
             bed,
             sea,
             height,
+            globe,
         } = shape;
         let is_sea = |x, y| sea.get(x, y) == Some(true);
         let inland = inland(&sea, &height);
@@ -195,7 +231,8 @@ impl Planet {
                 runoff((get(summer) + get(winter)) * 6.0, get(&weather.warmth))
             })
         };
-        let before = left(&air.weather(&height, seed));
+        let first = air.weather(&height, seed);
+        let before = left(&first);
         // Small bumps make the rivers wind instead of running side by side down even slopes.
         let bump = |x, y| rough(f32::from(x), f32::from(y), 9.0, 2, 34, seed) * 0.9;
         let height = Grid::from_fn(|x, y| {
@@ -203,9 +240,24 @@ impl Planet {
             if is_sea(x, y) { own } else { own + bump(x, y) }
         });
         let height = water::erode(height, &before, &sea);
-        let drain = water::drain(&height, &before, &sea);
-        let river = water::great_rivers(&drain, SPRING, HIGHLAND);
-        let lake = water::lakes(&height, &drain, &river, 0.55);
+        let height = hills(&height, &sea, seed);
+        let loss = drying(&first, &height);
+        let waters = water::gather(height, &before, &loss, &sea, |height, drain| {
+            let river = water::great_rivers(drain, SPRING, HIGHLAND);
+            let lake = water::lakes(height, drain, &river, 0.55);
+            // On the Earth, only the lakes that are there.
+            let lake = match &globe {
+                Some(globe) => Grid::from_fn(|x, y| {
+                    lake.get(x, y) == Some(true) && Land::flooded(globe, x, y) > 0.15
+                }),
+                None => lake,
+            };
+            (river, lake)
+        });
+        let salt = salinity(&sea, &waters);
+        let Waters {
+            drain, river, lake, ..
+        } = waters;
         // The wind meets the mountains as erosion left them.
         let after = air.weather(&drain.filled, seed);
         let ground = Grid::from_fn(|x, y| {
@@ -215,17 +267,30 @@ impl Planet {
                 unsettle(drain.filled.get(x, y).unwrap_or(0.0))
             }
         });
+        let depth = Grid::from_fn(|x, y| {
+            let bed = ground.get(x, y).unwrap_or(0.0);
+            ((bed + 1.8) * LEVEL).min(-150.0)
+        });
+        let land = Land::of(Tiles {
+            seed,
+            sea: &sea,
+            lake: &lake,
+            river: &river,
+            outlet: &drain.outlet,
+            flow: &drain.flow,
+            surface: &drain.filled,
+            bed: &depth,
+            sharp: &plates.sharp,
+            globe,
+        });
         let mut planet = Self {
             seed,
+            land,
             real: false,
             season: Grid::from_fn(|x, y| season(y, inland.get(x, y).unwrap_or(0.0))),
             runoff: left(&after),
-            drainage: Grid::from_fn(|x, y| {
-                rough(f32::from(x), f32::from(y), 42.0, 4, 5, seed)
-                    .mul_add(95.0, 47.0)
-                    .clamp(0.0, 100.0)
-            }),
-            salt: salinity(&sea, &lake),
+            drainage: Grid::new(0.0),
+            salt,
             air,
             climate: Grid::new(Climate::Tundra),
             plate: plates.plate,
@@ -243,6 +308,7 @@ impl Planet {
             province: plates.province,
             region: Grid::new(Region::Ocean(Water::Temperate)),
         };
+        planet.drainage = Grid::from_fn(|x, y| planet.soil(x, y));
         planet.climate = Grid::from_fn(|x, y| planet.year(x, y).climate());
         planet.region = Grid::from_fn(|x, y| planet.judge(x, y));
         planet
@@ -260,6 +326,108 @@ impl Planet {
         }
     }
 
+    /// The year at any place, for a height in levels.
+    pub fn year_at(&self, x: f32, y: f32, height: f32) -> Year {
+        let (x, y) = self.land.stray(x, y);
+        let [summer, winter] = self.halves(if y < 0.0 { -1 } else { 0 });
+        Year {
+            warmth: cooled(soft(&self.warmth, x, y), height),
+            season: soft(&self.season, x, y),
+            summer: soft(summer, x, y),
+            winter: soft(winter, x, y),
+        }
+    }
+
+    /// Temperature of the sea in its warm season, where a place lies close to it and far enough from
+    /// the equator for a cyclone to turn.
+    pub fn hot_sea(&self, (x, y): (i16, i16)) -> Option<f32> {
+        if !(0.06..0.4).contains(&latitude(y)) {
+            return None;
+        }
+        disk(x, y, 3)
+            .filter(|(u, v, _)| self.sea.get(*u, *v) == Some(true))
+            .filter_map(|(u, v, _)| Some(self.warmth.get(u, v)? + season(v, 0.0)))
+            .max_by(f32::total_cmp)
+    }
+
+    /// The year over all the ground that the largest river close to a place comes from. The
+    /// seasons are those of the place, even where the river comes from across the equator.
+    pub fn upstream(&self, (x, y): (i16, i16)) -> Option<Year> {
+        let water = |u: i16, v: i16| self.flow.get(u, v).unwrap_or(0.0);
+        let mouth = disk(x, y, 1)
+            .filter(|(u, v, _)| self.river.get(*u, *v) == Some(true))
+            .max_by(|a, b| water(a.0, a.1).total_cmp(&water(b.0, b.1)))?;
+        let mut found = vec![(mouth.0, mouth.1)];
+        let (mut sum, mut next) = ([0.0_f32; 5], 0_usize);
+        while let Some((u, v)) = found.get(next).copied() {
+            next = next.saturating_add(1);
+            let own = self.year(u, v);
+            let side = if (v < 0) == (y < 0) { 1.0 } else { -1.0 };
+            let [summer, winter] = self.halves(y);
+            let rain = |grid: &Grid<f32>| grid.get(u, v).unwrap_or(0.0);
+            // Dry ground sends nothing down the river.
+            let share = self.runoff.get(u, v).unwrap_or(0.0).max(0.001);
+            let parts = [
+                own.warmth,
+                own.season * side,
+                rain(summer),
+                rain(winter),
+                1.0,
+            ];
+            for (sum, part) in sum.iter_mut().zip(parts) {
+                *sum = part.mul_add(share, *sum);
+            }
+            for (a, b, _) in disk(u, v, 1) {
+                if (a, b) != (u, v) && self.outlet.get(a, b) == Some((u, v)) {
+                    found.push((a, b));
+                }
+            }
+        }
+        let [warmth, season, summer, winter, whole] = sum;
+        Some(Year {
+            warmth: warmth / whole,
+            season: season / whole,
+            summer: summer / whole,
+            winter: winter / whole,
+        })
+    }
+
+    /// The biome of dry ground at any place, for its height in meters and its slope.
+    pub fn biome_at(&self, (x, y): (f32, f32), height: f32, slope: f32) -> Region {
+        let level = height / LEVEL;
+        let drain = level.mul_add(RUN, soft(&self.drainage, x, y));
+        Site {
+            height: level,
+            drainage: slope.mul_add(120.0, drain),
+            year: self.year_at(x, y, level),
+            salt: Salt::Fresh,
+        }
+        .region()
+    }
+
+    /// The rock at any place. Provinces do not end along the sides of a tile.
+    pub fn province_at(&self, x: f32, y: f32) -> Province {
+        let (x, y) = self.land.stray(x, y);
+        let tile = |v: f32| column(v).unwrap_or(0);
+        let own = self.province.get(tile(x), tile(y));
+        own.unwrap_or(Province::Basin)
+    }
+
+    /// The salt of a lake at any place, which is that of the closest one among the tiles.
+    pub fn salt_near(&self, x: f32, y: f32) -> Salt {
+        let tile = |v: f32| column(v).unwrap_or(0);
+        disk(tile(x), tile(y), 1)
+            .filter(|(u, v, _)| self.lake.get(*u, *v) == Some(true))
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map_or(Salt::Fresh, |(u, v, _)| self.salt(u, v))
+    }
+
+    /// Whether the sea is frozen at any place.
+    pub fn icy(&self, x: f32, y: f32) -> bool {
+        let floes = rough(x, y, 1.4, 3, 62, self.seed) * FLOES;
+        frozen(soft(&self.warmth, x, y) + floes.clamp(-FLOES, FLOES))
+    }
+
     /// Rain of the summer and of the winter of a row, which are opposite south of the equator.
     pub const fn halves(&self, y: i16) -> [&Grid<f32>; 2] {
         let [first, second] = &self.rains;
@@ -272,6 +440,25 @@ impl Planet {
 
     pub fn climate(&self, x: i16, y: i16) -> Option<Climate> {
         self.climate.get(x, y)
+    }
+
+    fn soil(&self, x: i16, y: i16) -> f32 {
+        let get = |grid: &Grid<f32>| grid.get(x, y).unwrap_or(0.0);
+        let own = get(&self.surface);
+        let climb = disk(x, y, 1)
+            .filter_map(|(u, v, _)| Some((self.surface.get(u, v)?.max(0.0) - own.max(0.0)).abs()))
+            .fold(0.0, f32::max);
+        let wet = |(u, v, _): (i16, i16, f32)| {
+            self.sea.get(u, v) == Some(true) || self.lake.get(u, v) == Some(true)
+        };
+        Ground {
+            rock: self.province.get(x, y).unwrap_or(Province::Basin),
+            slope: get(&self.sharp).mul_add(0.8, climb * 0.45),
+            river: (get(&self.flow) / 200.0).min(1.0),
+            shore: own < 0.3 && disk(x, y, 1).any(wet),
+            year: self.year(x, y),
+        }
+        .drainage()
     }
 
     fn judge(&self, x: i16, y: i16) -> Region {
@@ -304,6 +491,18 @@ impl Planet {
             lake: self.lake.get(x, y)?,
             ice: self.sea.get(x, y)? && frozen(self.warmth.get(x, y)?),
         })
+    }
+
+    /// The salt of the ground or of the lake of a tile.
+    pub fn salt(&self, x: i16, y: i16) -> Salt {
+        self.salt.get(x, y).unwrap_or(Salt::Fresh)
+    }
+
+    /// Whether thick ice covered a place in the last cold age. It needs cold summers and snow.
+    pub fn scoured(&self, x: f32, y: f32) -> bool {
+        let [summer, winter] = &self.rains;
+        let warmth = cooled(soft(&self.warmth, x, y), soft(&self.surface, x, y));
+        warmth < 5.0 && soft(summer, x, y) + soft(winter, x, y) > 60.0
     }
 
     /// The tiles of the region around a place.
@@ -383,6 +582,13 @@ impl Planet {
             };
             let seabed = middle(&|t| t.province == Province::Basin && !t.region.ocean());
             let seabed = (seabed / middle(&|_| true).max(1.0) / 0.6).min(1.0);
+            // The region that opens there is only four tiles wide, and needs hills of its own.
+            let (low, high) = disk(place.0, place.1, 2)
+                .filter_map(|(x, y, _)| self.surface.get(x, y))
+                .fold((f32::MAX, 0.0_f32), |(low, high), h| {
+                    (low.min(h.max(0.0)), high.max(h))
+                });
+            let hills = (high - low).clamp(0.0, 1.5) / 1.5;
             // A place that lacks one of them loses much of its value. The sea matters less.
             [
                 woods,
@@ -390,6 +596,7 @@ impl Planet {
                 peaks,
                 water,
                 seabed,
+                hills * hills,
                 coast.mul_add(0.92, 0.08),
             ]
             .into_iter()

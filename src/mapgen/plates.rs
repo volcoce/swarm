@@ -2,12 +2,13 @@
 //! plates meet, worn ones far from their borders, valleys where a continent breaks, arcs of
 //! volcanoes over sinking crust, and rows of islands behind the hot spots.
 
+use super::noise::{HIGH, LOW};
 use super::{
     coarse::{Coarse, STEP, Spot, cell},
     crust::{History, Volcano},
     noise::{Grid, blur, columns, length, rough, smooth},
 };
-use crate::world::{HIGH, LOW, Province};
+use crate::world::Province;
 
 /// Below this, a plate alone would put the ground under the sea.
 const DROWNED: f32 = -2.3;

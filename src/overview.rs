@@ -1,11 +1,12 @@
-//! The whole map on one screen.
+//! The ground around the player on one screen.
 
 use crate::{
+    chart::sea_color,
     foliage::crown_color,
-    ground::{FRESH, mix, region_color},
-    layers::{Scale, along},
-    mapgen::{Planet, Scene, columns, hash},
+    ground::{mix, region_color, water_color},
+    mapgen::{Planet, Scene},
     player::Player,
+    region::Salt,
     view::{GOLD, INK, WHITE, dpi, label, look_of, surface_color},
     world::{Block, Cell, HIGH, LOW, Province, TOP, Terrain, World},
 };
@@ -14,22 +15,20 @@ use macroquad::prelude::{
     draw_texture_ex, screen_height, screen_width, vec2,
 };
 
-const SIDE: u16 = 512;
-const TROPICS: Scale = [0x5c_c0_c4, 0x3d_a4_ba, 0x2b_86_aa, 0x23_6c_92, 0x1c_54_7c];
-/// The sea from the coast to the deep.
-const DEPTHS: Scale = [0x45_98_ba, 0x35_84_ab, 0x2a_6f_9a, 0x22_5e_89, 0x1b_4d_76];
+const SIDE: u16 = 960;
 
 pub struct Overview(Texture2D);
 
 /// The colors of the map, four bytes for each column.
 pub fn pixels(world: &World) -> Vec<u8> {
     let height = |x: i16, y: i16| world.top(x, y, TOP).map_or(0, |(c, _)| c.2);
-    columns()
+    World::columns()
         .flat_map(|(x, y)| {
             let Some((cell, block)) = world.top(x, y, TOP) else {
                 return [0; 4];
             };
-            let [shade, ..] = hash(x, y, world.seed);
+            let block = world.today(cell, block);
+            let [shade, ..] = world.luck(x, y);
             let color = Color::from_hex(match block {
                 Block::Floor(Terrain::Plant(plant)) => {
                     let look = look_of(world, cell, plant, shade);
@@ -46,9 +45,8 @@ pub fn pixels(world: &World) -> Vec<u8> {
                     mix(ground, crown_color(&look, white), part)
                 }
                 Block::Floor(Terrain::Boulder) => 0x86_84_7a,
-                Block::Ramp(_)
-                    if cell.2 < 0 || world.block(Cell(x, y, cell.2)) == Some(Block::Air) =>
-                {
+                // The way down into a tunnel.
+                Block::Ramp(_) if world.column(x, y).is_some_and(|c| cell.2 < c.ground) => {
                     0x14_18_1c
                 }
                 _ => surface_color(world, cell, block, shade),
@@ -63,47 +61,6 @@ pub fn pixels(world: &World) -> Vec<u8> {
         .collect()
 }
 
-/// The color of one tile of a planet.
-pub fn tile_color(planet: &Planet, x: i16, y: i16) -> Color {
-    let height = |x, y| planet.tile(x, y).map_or(0.0, |t| t.height);
-    let Some(tile) = planet.tile(x, y) else {
-        return INK;
-    };
-    if tile.ice {
-        return Color::from_hex(0xcf_e4_ee);
-    }
-    if tile.region.ocean() {
-        // The deeper, the darker, and the warmer, the greener.
-        let ground = planet.ground.get(x, y).unwrap_or(0.0);
-        let depth = (ground + 2.0) / -7.0;
-        let warm = (planet.warmth.get(x, y).unwrap_or(0.0) - 14.0) / 10.0;
-        let warm = warm.clamp(0.0, 1.0);
-        let (cool, warmer) = (along(DEPTHS, depth), along(TROPICS, depth));
-        let blend = |from: f32, to: f32| (to - from).mul_add(warm, from);
-        return Color::new(
-            blend(cool.r, warmer.r),
-            blend(cool.g, warmer.g),
-            blend(cool.b, warmer.b),
-            1.0,
-        );
-    }
-    if tile.lake {
-        return Color::from_hex(region_color(tile.region, tile.province, 0));
-    }
-    if tile.river {
-        return Color::from_hex(FRESH);
-    }
-    let [shade, ..] = hash(x, y, planet.seed);
-    let color = Color::from_hex(region_color(tile.region, tile.province, shade));
-    // Light comes from the north-west.
-    let slope = tile.height - height(x.saturating_sub(1), y.saturating_sub(1));
-    let light = slope
-        .clamp(-1.5, 1.5)
-        .mul_add(0.18, tile.height.mul_add(0.02, 0.92));
-    let lit = |v: f32| (v * light).clamp(0.0, 1.0);
-    Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0)
-}
-
 /// The color of a cell of a region or of a district.
 pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16), shade: u8) -> Color {
     if view.salt(x, y) {
@@ -111,10 +68,11 @@ pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16), shade: u8)
             return Color::from_hex(0xcf_e4_ee);
         }
         let ground = view.ground.get(x, y).unwrap_or(0.0);
-        return along(DEPTHS, ground / -900.0);
+        return sea_color(ground, view.read(&planet.warmth, x, y));
     }
     if view.wet.get(x, y) == Some(true) {
-        return Color::from_hex(FRESH);
+        let salt = view.brine.get(x, y).unwrap_or(Salt::Fresh);
+        return Color::from_hex(water_color(salt));
     }
     let province = view.province.get(x, y).unwrap_or(Province::Basin);
     let (region, _) = view.biome(planet, x, y);
@@ -125,6 +83,14 @@ pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16), shade: u8)
     let light = 1.0 + view.light(x, y);
     let lit = |v: f32| (v * light).clamp(0.0, 1.0);
     Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0)
+}
+
+/// The place where the player started.
+fn mark((x, y): (f32, f32)) {
+    for (half, color) in [(5.0, INK), (3.0, WHITE)] {
+        let half = half * dpi();
+        draw_rectangle(x - half, y - half, half * 2.0, half * 2.0, color);
+    }
 }
 
 impl Overview {
@@ -162,21 +128,10 @@ impl Overview {
                 along(cell.1).mul_add(side, top),
             )
         };
-        let (x, y) = place(world.start);
-        draw_rectangle(
-            5.0f32.mul_add(-d, x),
-            5.0f32.mul_add(-d, y),
-            10.0 * d,
-            10.0 * d,
-            INK,
-        );
-        draw_rectangle(
-            3.0f32.mul_add(-d, x),
-            3.0f32.mul_add(-d, y),
-            6.0 * d,
-            6.0 * d,
-            WHITE,
-        );
+        let near = |v: i16| (LOW..=HIGH).contains(&v);
+        if near(world.start.0) && near(world.start.1) {
+            mark(place(world.start));
+        }
         let (x, y) = place(player.cell);
         draw_circle(x, y, 7.0 * d, INK);
         draw_circle(x, y, 5.0 * d, GOLD);
@@ -184,12 +139,13 @@ impl Overview {
             tile,
             region,
             district,
+            ..
         } = world.place;
         let place = [tile, region, district].map(|(x, y)| format!("{x},{y}"));
-        label(&format!("Area {}", place.join(",")), 16.0, 31.0, GOLD);
+        label(&format!("Start {}", place.join(",")), 16.0, 31.0, GOLD);
         label(
             &format!(
-                "{}  ·  {}  ·  1 km across  ·  T Faster  ·  Tab Close",
+                "{}  ·  {}  ·  2 km across  ·  T Faster  ·  Tab Close",
                 world.sky.calendar(),
                 world.sky.season(),
             ),

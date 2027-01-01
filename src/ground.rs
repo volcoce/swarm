@@ -6,8 +6,18 @@ use crate::{
     world::Province,
 };
 
-/// The color of rivers and lakes.
+/// The color of fresh water.
 pub const FRESH: u32 = 0x39_9e_ad;
+
+/// The color of the water of a river or a lake. Salt lakes are pale and milky.
+pub const fn water_color(salt: Salt) -> u32 {
+    match salt {
+        Salt::Fresh => FRESH,
+        Salt::Brackish => 0x4c_90_84,
+        Salt::Salty => 0x8c_bc_a8,
+    }
+}
+
 pub const SNOW: u32 = 0xee_f3_f7;
 
 /// The ground of a biome when it grows, in a drought, in the cold, and when the leaves turn.
@@ -92,9 +102,7 @@ pub fn region_color(region: Region, province: Province, shade: u8) -> u32 {
         },
         Region::Snow => 0xe2_e8_ec,
         Region::Glacier => 0xd3_e8_f2,
-        Region::Lake(_, Salt::Fresh) => return FRESH,
-        Region::Lake(_, Salt::Brackish) => return 0x46_98_9c,
-        Region::Lake(_, Salt::Salty) => return 0x58_9e_92,
+        Region::Lake(_, salt) => return water_color(salt),
         Region::Ocean(Water::Arctic) => return 0x35_5f_80,
         Region::Ocean(Water::Temperate) => return 0x25_66_92,
         Region::Ocean(Water::Tropical) => return 0x1f_7c_a4,
