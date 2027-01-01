@@ -19,9 +19,12 @@ use macroquad::prelude::{
     draw_rectangle, draw_triangle, is_key_pressed, is_mouse_button_down, is_mouse_button_pressed,
     is_mouse_button_released, screen_height, screen_width, vec2,
 };
-use std::sync::{
-    Arc,
-    mpsc::{Receiver, TryRecvError, channel},
+use std::{
+    sync::{
+        Arc,
+        mpsc::{Receiver, TryRecvError, channel},
+    },
+    time::Duration,
 };
 
 const SIDE: u16 = 512;
@@ -44,6 +47,8 @@ const PAN: f32 = 700.0;
 const FREE: f32 = 120_000.0;
 /// Lengths of 80 km shown around a place that was found for the player.
 const AROUND: f32 = 40.0;
+/// The pause between two images while the ground is being made.
+const REST: Duration = Duration::from_millis(25);
 const EDGE: Color = Color::from_hex(0x2c_46_4b);
 
 /// What the player asked for.
@@ -281,8 +286,6 @@ impl Picker {
             send.send((atlas, world))
         });
         self.starting = Some(ready);
-        // The map goes down to the place in the meantime.
-        self.camera.fly(planet, place, 0.0);
     }
 
     /// Starts at once where the pin is, to check that everything works.
@@ -296,7 +299,11 @@ impl Picker {
     pub fn ready(&mut self) -> Option<Ready> {
         match self.starting.as_ref()?.try_recv() {
             Ok(ready) => Some(ready),
-            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Empty) => {
+                // Without a graphics card, drawing the map over and over would slow the ground down.
+                std::thread::sleep(REST);
+                None
+            }
             Err(TryRecvError::Disconnected) => {
                 self.starting = None;
                 None
@@ -307,7 +314,6 @@ impl Picker {
     /// Goes one step back. Gives false if there is none left.
     fn back(&mut self, planet: &Planet) -> bool {
         if self.starting.take().is_some() {
-            self.camera.fly(planet, self.camera.middle, AROUND);
             return true;
         }
         if self.home.is_some() || self.camera.whole(planet) {
@@ -366,7 +372,9 @@ impl Picker {
             self.turn(planet, Layer::Regions);
         }
         self.camera.tick(planet, screen(), dt);
-        self.sheets.tick(planet, &self.camera, dt);
+        // The ground needs all the cores while it is being made.
+        let drawing = self.starting.is_none();
+        self.sheets.tick(planet, &self.camera, drawing, dt);
         if let Some(pin) = &mut self.pin {
             // Seen from closer, the pin means this very place.
             pin.around = pin.around.min(self.camera.grain() * MISS * dpi());
