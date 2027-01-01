@@ -269,6 +269,11 @@ impl<'a> Flora<'a> {
             growth.put(place, spot, None);
             growth.bank(place, relief.turn.get(place.0, place.1).flatten());
         }
+        for (x, y) in columns() {
+            if let Some(stream) = relief.stream.get(x, y).flatten() {
+                growth.flow((x, y), stream.way);
+            }
+        }
         growth.live(usual);
         growth.scatter();
         for _ in 0..PAST.0 {

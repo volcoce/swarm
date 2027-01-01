@@ -7,7 +7,7 @@ use crate::{
     mapgen::{
         AREA, Climate, Dry, LAPSE, LEVEL, Planet, Year, chance, column, cooled, gale, length,
     },
-    tide::{Ledger, Tide},
+    tide::{Ledger, Tally, Tide},
     world::Turn,
 };
 use std::f32::consts::TAU;
@@ -55,6 +55,8 @@ const BAND: i16 = 10;
 const BANDS: usize = 480;
 /// Ice thick enough to walk on, in centimeters.
 const FIRM: f32 = 8.0;
+/// The stage of a river at which its ice breaks, a little below the first floods.
+const BREAKS: f32 = 0.7;
 /// Snow that hides all of the ground, in millimeters of water.
 const DEEP: f32 = 25.0;
 /// Rain of a month at which half of the days are wet.
@@ -139,6 +141,8 @@ pub const fn great_one(flow: f32) -> bool {
     flow >= GREAT
 }
 
+/// Hours between two looks at the wind for the memory of the plants.
+const LOOK: u32 = 4;
 /// Hours of the afternoon in which thunder is heard.
 const THUNDER: std::ops::Range<u32> = 14..20;
 
@@ -254,11 +258,13 @@ pub struct Sky {
     pack: f32,
     /// What feeds the streams of the place, and its great river.
     basins: [Basin; 2],
+    /// Centimeters of ice on these rivers, which a flood breaks and takes away.
+    sheets: [f32; 2],
     /// What the floods of these rivers leave on their banks.
     tides: [Tide; 2],
-    /// The water in the ground while the plants grow: its sum over the hours of this year, and the
-    /// mean of the years so far.
-    store: (f32, f32),
+    /// What the plants will remember of this year, and the mean water in the ground of the years so
+    /// far.
+    tally: Tally,
     mean: (f32, f32),
     /// Each year of the game that is over.
     past: Vec<Ledger>,
@@ -356,8 +362,9 @@ impl Sky {
             bands: Vec::new(),
             pack: 0.0,
             basins: [Basin::default(); 2],
+            sheets: [0.0; 2],
             tides: [Tide::default(); 2],
-            store: (0.0, 0.0),
+            tally: Tally::default(),
             mean: (0.0, 0.0),
             past: Vec::new(),
         }
@@ -651,6 +658,7 @@ impl Sky {
         let far = (summer - winter)
             .mul_add(wave.mul_add(0.5, 0.5), winter)
             .max(0.0);
+        let air = self.air(self.base);
         let [near, great] = &mut self.basins;
         // A month of rain falls in the days of a short month.
         near.pass(own, water, days);
@@ -659,9 +667,18 @@ impl Sky {
         for (tide, stage) in self.tides.iter_mut().zip(stages) {
             tide.pass(stage, own, days);
         }
-        if own > 5.0 {
-            self.store.0 += near.store();
-            self.store.1 += 1.0;
+        for (ice, stage) in self.sheets.iter_mut().zip(stages) {
+            *ice = if stage >= BREAKS {
+                0.0
+            } else {
+                freeze(*ice, air, days)
+            };
+        }
+        self.tally.water(own, near.store());
+        // No storm is over sooner.
+        if self.hours.rem_euclid(LOOK) == 0 {
+            let full = near.full();
+            self.tally.air(self.wind(), own, full, days * real(LOOK));
         }
         let since = self.hours.saturating_sub(self.first);
         if since > 0 && since.rem_euclid(YEAR) == 0 {
@@ -671,14 +688,14 @@ impl Sky {
 
     /// Writes down the year that has passed.
     fn close(&mut self) {
-        let (sum, hours) = std::mem::take(&mut self.store);
-        let own = sum / hours.max(1.0);
+        let own = self.tally.store();
         let (mean, years) = self.mean;
         let years = (years + 1.0).min(LONG);
         let mean = (own - mean).mul_add(1.0 / years, mean);
         self.mean = (mean, years);
         let water = if mean > 0.0 { own / mean } else { 1.0 };
-        self.past.push(Ledger::of(&mut self.tides, water));
+        let air = self.tally.close();
+        self.past.push(Ledger::of(&mut self.tides, water).with(air));
     }
 
     /// What the plants remember of a year of the game, once it is over.
@@ -714,6 +731,14 @@ impl Sky {
         } else {
             self.band(level).ice
         };
+        ice >= FIRM
+    }
+
+    /// Whether the ice of a river is whole. Water that rises lifts it, breaks it and carries it away,
+    /// and then the river has to freeze again.
+    pub fn icebound(&self, flow: f32) -> bool {
+        let [near, great] = self.sheets;
+        let ice = if great_one(flow) { great } else { near };
         ice >= FIRM
     }
 

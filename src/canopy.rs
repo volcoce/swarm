@@ -178,7 +178,7 @@ pub fn part_at(world: &Scape, cell: Cell) -> Option<(Plant, f32, Wood)> {
     })
 }
 
-const fn bark(form: Form) -> u32 {
+pub const fn bark(form: Form) -> u32 {
     match form {
         Form::Birch => 0xe0_dc_d0,
         Form::Eucalypt => 0xcb_b4_9c,
@@ -449,7 +449,7 @@ impl Canopy {
         world: &Scape,
         (x, y): (i16, i16),
         (alpha, soil): (f32, bool),
-    ) -> [Option<Color>; 2] {
+    ) -> [Option<Color>; 3] {
         let column = world
             .column(x, y)
             .filter(|c| soil && world.sky.band(c.ground).snow <= 6.0);
@@ -464,10 +464,19 @@ impl Canopy {
                 ..Color::from_hex(under.mould.unwrap_or(0x6e_5a_3c))
             }
         });
+        // Ash and burnt stems hide the soil for a year or two.
+        let ash = column.filter(|column| column.humus.ash > 0.1);
+        let ash = ash.map(|column| {
+            let [_, luck, ..] = world.luck(x, y);
+            Color {
+                a: column.humus.ash * f32::from(luck).mul_add(0.0012, 0.5) * alpha,
+                ..Color::from_hex(0x24_20_20)
+            }
+        });
         let shade = under
             .shade
             .then(|| Color::new(0.02, 0.08, 0.08, 0.16 * alpha));
-        [mould, shade]
+        [mould, ash, shade]
     }
 
     /// The same colors as on the floors around, on a ramp whose corners are given.
