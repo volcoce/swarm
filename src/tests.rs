@@ -3547,6 +3547,17 @@ fn the_current_carries_the_swimmer_and_nobody_else() {
     assert!(player.cell.0 > 1, "{:?}", player.cell);
 }
 
+/// A key is both pressed and held in the first image of a tap.
+#[test]
+fn a_tap_swims_one_tile() {
+    let world = river(100.0);
+    let mut player = Player::at(HOME);
+    player.tick(&world, 0.02, Some((0, -1)), Some((0, -1)));
+    live(&world, &mut player, 2, None, |_| false);
+    let (_, south, _) = player.position(&world);
+    assert!((south + 1.0).abs() < 0.15, "{south}");
+}
+
 #[test]
 fn a_flood_makes_the_current_stronger() {
     let mut world = river(8.0);

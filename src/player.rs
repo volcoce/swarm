@@ -191,7 +191,7 @@ impl Player {
         let pull = (pull.0 * WALK, pull.1 * WALK);
         let speed = pace / STROKE;
         let tap = self.stroke.take();
-        let tap = tap.filter(|(_, left)| *left > 0.0 && held.is_none());
+        let tap = tap.filter(|(_, left)| *left > 0.0);
         self.stroke = tap.map(|(way, left)| (way, speed.mul_add(-dt, left)));
         let way = held.or_else(|| tap.map(|(way, _)| way));
         let own = match (way, self.path.front()) {
