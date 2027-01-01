@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     growth::{Growth, Site, Spot},
-    plants::{Habitat, Home, Layer, Plant, Soil, homes},
+    plants::{Habitat, Home, Layer, Plant, homes, moisture},
     region::Region,
     world::{Province, Rock, Terrain},
 };
@@ -53,7 +53,8 @@ struct Kind {
     damp: i8,
     /// 1 where a slope faces the sun, and -1 where it turns away from it.
     sun: i8,
-    soil: Soil,
+    /// The rock that the soil comes from.
+    rock: Rock,
 }
 
 pub struct Flora<'a> {
@@ -175,6 +176,7 @@ impl<'a> Flora<'a> {
             warmth: f32::from(sun).mul_add(SUN, year.warmth),
             ..year.watered(damp * DAMP)
         };
+        let earth = earth(region, edge, kind.rock, &year);
         let homes = match edge {
             Edge::Dry => homes(region),
             Edge::Fresh => &[Home::Bank],
@@ -186,7 +188,7 @@ impl<'a> Flora<'a> {
             year,
             homes,
             lands,
-            soil: kind.soil,
+            acidity: earth.0,
         };
         let found = [Layer::Tree, Layer::Bush, Layer::Herb].map(|layer| {
             let mut found = Plant::suited(&place, |p| p.species().layer() == layer);
@@ -204,8 +206,8 @@ impl<'a> Flora<'a> {
             Region::Savanna(_) | Region::Shrubland(_) | Region::Grassland(_)
         );
         let room = room(region, edge, damp, &year);
-        let rich = rich(region, edge, kind.soil);
-        Site::new(found, room, rich, burns && damp < 2.0)
+        let rich = rich(region, edge);
+        Site::new(found, room, rich, earth, burns && damp < 2.0)
     }
 
     /// Finds the kind of each column, and lets the plants settle there.
@@ -245,7 +247,7 @@ impl<'a> Flora<'a> {
                 band: level.saturating_add(self.datum).div_euclid(STEP),
                 damp,
                 sun,
-                soil: soil(region, rock),
+                rock,
             };
             let number = *known.entry(kind).or_insert_with(|| {
                 sites.push(self.make(kind));
@@ -310,7 +312,7 @@ impl<'a> Flora<'a> {
             year,
             homes,
             lands,
-            soil: Soil::Plain,
+            acidity: 6.0,
         };
         let best = |fits: fn(Plant) -> bool| {
             let own = Plant::suited(&place(homes(region)), fits);
@@ -328,19 +330,51 @@ impl<'a> Flora<'a> {
     }
 }
 
-/// What the rock and the biome make of the soil. Needles, peat and frozen ground make it sour.
-const fn soil(region: Region, rock: Rock) -> Soil {
-    match (region, rock) {
-        (Region::Taiga | Region::Tundra | Region::Conifers(_), _) => Soil::Acid,
-        _ if region.wetland() => Soil::Acid,
-        (_, Rock::Limestone) => Soil::Lime,
-        (_, Rock::Granite | Rock::Gneiss) => Soil::Acid,
-        _ => Soil::Plain,
+/// The acidity of the soil (pH) that the rock and the rain make, and how hard it is to change.
+fn earth(region: Region, edge: Edge, rock: Rock, year: &Year) -> (f32, f32) {
+    let wet = moisture(year);
+    if edge == Edge::Salt || region.wetland() && region.salty() {
+        return (7.7, 3.0);
+    }
+    if region.wetland() {
+        // Dead plants turn into sour peat where the ground stays wet, above all in the cold.
+        return (if year.warmest() < 20.0 { 4.4 } else { 5.3 }, 1.0);
+    }
+    if matches!(region, Region::Beach) {
+        // Sand full of broken shells.
+        return (7.4, 1.5);
+    }
+    let (own, hold): (f32, f32) = match rock {
+        Rock::Limestone => (7.5, 3.0),
+        Rock::Basalt => (6.6, 1.4),
+        Rock::Slate => (6.0, 1.1),
+        Rock::Sandstone => (5.5, 0.7),
+        Rock::Gneiss => (5.6, 0.8),
+        Rock::Granite => (5.5, 0.8),
+        _ => (6.0, 1.0),
+    };
+    // Rain washes the lime out of the ground, and salts rise to the top where it is rare.
+    let rain = if wet > 1.2 {
+        ((wet - 1.2) * -0.3).max(-0.9)
+    } else {
+        (1.2 - wet) * 1.6
+    };
+    // The deep roots of grass bring lime back up.
+    let grass = if matches!(region, Region::Grassland(_)) {
+        0.4
+    } else {
+        0.0
+    };
+    let own = (own + grass + rain / hold.max(1.0)).min(8.4);
+    match edge {
+        // Rivers leave silt on their banks.
+        Edge::Fresh => (own.max(6.4), hold.max(1.5)),
+        _ => (own, hold),
     }
 }
 
-/// How much food the soil holds, 1 for a good one.
-const fn rich(region: Region, edge: Edge, soil: Soil) -> f32 {
+/// How much food the soil holds, 1 for a good one. Its acidity decides how much of that the plants get.
+const fn rich(region: Region, edge: Edge) -> f32 {
     match (region, edge) {
         // Rivers leave silt on their banks.
         (_, Edge::Fresh) => 1.2,
@@ -350,11 +384,7 @@ const fn rich(region: Region, edge: Edge, soil: Soil) -> f32 {
         (Region::Grassland(_), _) => 1.15,
         // The warm rain washes the food out of the ground.
         (Region::MoistBroadleaf, _) => 0.8,
-        _ => match soil {
-            Soil::Plain => 1.0,
-            Soil::Lime => 0.9,
-            Soil::Acid => 0.65,
-        },
+        _ => 1.0,
     }
 }
 

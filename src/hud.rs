@@ -5,7 +5,7 @@ use crate::{
     mapgen::AREA,
     player::Player,
     sky::{Fall, wind_name},
-    view::{GOLD, INK, WHITE, dpi, label},
+    view::{GOLD, INK, WHITE, dpi, label, soil_of},
     world::{BOTTOM, Cell, Region, TOP, World},
 };
 use macroquad::prelude::{
@@ -197,6 +197,12 @@ impl Hud {
             ("", String::new()),
             ("Mouse", pointed),
             ("Ground", sight.words.to_owned()),
+            (
+                "Soil",
+                sight
+                    .cell
+                    .map_or_else(String::new, |cell| soil_of(world, cell)),
+            ),
             (
                 "Biome",
                 under.map_or("", |column| column.region.name()).to_owned(),

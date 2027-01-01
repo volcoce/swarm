@@ -127,14 +127,6 @@ impl Seeds {
     }
 }
 
-/// What a soil is made from. Limestone gives lime, and granite, peat and needles make it sour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Soil {
-    Plain,
-    Acid,
-    Lime,
-}
-
 /// The parts of the world where plants evolved apart from each other, one bit for each.
 pub mod lands {
     pub const NORTH: u8 = 1;
@@ -184,7 +176,12 @@ pub struct Species {
     pub seeds: Seeds,
     /// Where it comes from.
     lands: u8,
-    soil: Soil,
+    /// The acidity of the soil (pH) that it stands at all, the span that suits it best, and again the
+    /// one that it stands.
+    soil: [f32; 4],
+    /// The acidity toward which its dead leaves and its roots push the soil, and how thick the leaves
+    /// lie there, from 0 where worms take them at once to 1.
+    pub litter: (f32, f32),
     pub leaf: u32,
     sheds: Sheds,
     /// The color of its leaves before they fall.
@@ -216,7 +213,8 @@ impl Species {
             light: 0.3,
             seeds: Seeds::Wind,
             lands: lands::ALL,
-            soil: Soil::Plain,
+            soil: [4.5, 5.5, 7.0, 8.0],
+            litter: (5.8, 0.2),
             leaf,
             sheds: Sheds::Never,
             autumn: None,
@@ -265,8 +263,44 @@ impl Species {
         Self { lands, ..self }
     }
 
-    pub const fn soil(self, soil: Soil) -> Self {
+    /// The acidity that it stands and the one that it likes, from sour to limy.
+    pub const fn soil(self, soil: [f32; 4]) -> Self {
         Self { soil, ..self }
+    }
+
+    /// The acidity that it brings to the soil, and how thick its dead leaves lie.
+    pub const fn litter(self, acidity: f32, thick: f32) -> Self {
+        Self {
+            litter: (acidity, thick),
+            ..self
+        }
+    }
+
+    /// How well it does in a soil of some acidity, from 0 to 1.
+    pub fn suits(&self, acidity: f32) -> f32 {
+        let [least, from, to, most] = self.soil;
+        // It still lives at the ends of its span, and fades quickly beyond.
+        let side = |near: f32, end: f32| {
+            let part = (acidity - near) / (end - near);
+            if part <= 1.0 {
+                part.max(0.0).mul_add(-0.65, 1.0)
+            } else {
+                let beyond = (acidity - end).abs() * 2.5;
+                0.35 / beyond.mul_add(beyond, 1.0)
+            }
+        };
+        side(from, least).min(side(to, most))
+    }
+
+    /// The share of its seeds that a thick layer of dead leaves keeps from the soil. The root of a
+    /// nut goes through it, and mosses, mushrooms, ferns and heaths live in it.
+    pub const fn smothered(&self) -> f32 {
+        match (self.form, self.seeds) {
+            (Form::Moss | Form::Mushroom | Form::Fern | Form::Heath, _) => 0.0,
+            (_, Seeds::Fall | Seeds::Runners) => 0.2,
+            (_, Seeds::Beasts) => 0.45,
+            _ => 0.75,
+        }
     }
 
     pub const fn sheds(self, sheds: Sheds) -> Self {
@@ -332,8 +366,8 @@ impl Species {
             _ if self.years <= 2 => 1.2,
             _ => 0.8,
         };
-        let sour = self.soil == Soil::Acid;
-        speed * if sour { 0.75 } else { 1.0 }
+        let [_, _, best, _] = self.soil;
+        speed * if best < 6.0 { 0.75 } else { 1.0 }
     }
 
     pub const fn layer(&self) -> Layer {
@@ -429,7 +463,7 @@ impl Species {
 }
 
 /// The rain of a year for the water that would dry in it. It is 1 between a steppe and a forest.
-fn moisture(year: &Year) -> f32 {
+pub fn moisture(year: &Year) -> f32 {
     (year.rain() / year.warmth.mul_add(20.0, 200.0).max(140.0)).min(8.5)
 }
 
@@ -440,7 +474,8 @@ pub struct Habitat<'a> {
     pub homes: &'a [Home],
     /// The parts of the world whose plants have reached it.
     pub lands: u8,
-    pub soil: Soil,
+    /// The acidity of its soil (pH) before any plant has changed it.
+    pub acidity: f32,
 }
 
 /// A plant, by its place in the list.
@@ -506,12 +541,11 @@ impl Plant {
                 } else {
                     1.0
                 };
-                let soil = match species.soil {
-                    Soil::Plain => 1.0,
-                    own if own == place.soil => 1.4,
-                    _ if place.soil == Soil::Plain => 0.9,
-                    _ => 0.3,
-                };
+                // The plants change the soil a little, so those for which it may become right count.
+                let soil = [-0.7, 0.0, 0.4]
+                    .map(|change| species.suits(place.acidity + change))
+                    .into_iter()
+                    .fold(0.0, f32::max);
                 (p, species.thrives(&place.year) * native * soil)
             })
             .collect();
