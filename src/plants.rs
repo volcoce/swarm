@@ -310,6 +310,10 @@ impl Species {
         }
     }
 
+    pub fn tree(&self) -> bool {
+        self.layer() == Layer::Tree
+    }
+
     /// Years until it stops growing.
     pub fn grown(&self) -> f32 {
         (f32::from(self.years) * 0.3).clamp(1.0, 90.0)

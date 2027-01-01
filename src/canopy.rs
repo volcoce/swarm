@@ -1,0 +1,636 @@
+//! Draws the trees cell by cell, between the rows of the ground, and what lies under them.
+
+use crate::{
+    foliage::leaf_color,
+    ground::{SNOW, mix},
+    plants::{Form, Look, Plant},
+    timber::{self, Bit, DEPTH, LOFTY, SPREAD, Wood},
+    view::{age_of, look_of},
+    world::{Block, Cell, HIGH, LOW, Terrain, World},
+};
+use macroquad::prelude::{
+    Color, Vec2, draw_circle, draw_line, draw_poly, draw_rectangle, draw_triangle, vec2,
+};
+use std::collections::HashMap;
+
+/// Pixels in a tile below which only the top of the crowns is drawn.
+const FAR: f32 = 16.0;
+/// Columns around the player where the crowns open, and over which they close again.
+const GAP: f32 = 6.5;
+const EDGE: f32 = 2.5;
+/// Columns along a square whose trees are made together.
+const SIDE: i16 = 24;
+
+/// The columns of a square, by its number.
+fn square((u, v): (i16, i16)) -> impl Iterator<Item = (i16, i16)> {
+    let (x, y) = (u.saturating_mul(SIDE), v.saturating_mul(SIDE));
+    (0..SIDE)
+        .flat_map(move |dy| (0..SIDE).map(move |dx| (x.saturating_add(dx), y.saturating_add(dy))))
+}
+
+/// What of the world is on the screen.
+pub struct Frame {
+    /// First and last column, and first and last row of the tilted plane.
+    pub columns: (i16, i16),
+    pub rows: (f32, f32),
+    /// Nothing above this level is drawn.
+    pub ceiling: i16,
+    /// Where the player stands on the tilted plane, unless the ground is cut.
+    pub player: Option<(f32, f32)>,
+    /// Pixels in a tile.
+    pub scale: f32,
+    /// Tiles between two levels.
+    pub lift: f32,
+}
+
+impl Frame {
+    /// How much of a crown shows at a place. It opens around the player.
+    fn open(&self, x: i16, row: f32) -> f32 {
+        self.player.map_or(1.0, |(u, v)| {
+            let far = crate::mapgen::length(f32::from(x) - u, row - v);
+            ((far - GAP) / EDGE).clamp(0.0, 1.0)
+        })
+    }
+}
+
+/// The colors of a tree on a day.
+#[derive(Clone, Copy)]
+struct Paint {
+    leaf: u32,
+    bark: u32,
+    bloom: Option<u32>,
+    fruit: Option<u32>,
+    white: bool,
+    /// Width of the trunk at the ground, in tiles, and the levels of the tree.
+    wide: f32,
+    high: f32,
+    /// Set for a tree with needles that hang in skirts, and how wide the lowest one is.
+    skirt: Option<f32>,
+}
+
+/// One cell to draw.
+struct Piece {
+    cell: Cell,
+    foot: Cell,
+    bit: Bit,
+    leaves: bool,
+    /// Whether nothing of the tree covers it, and whether the cut goes through it.
+    roof: bool,
+    cut: bool,
+    paint: Paint,
+}
+
+/// What a tree does to the ground below it.
+#[derive(Clone, Copy, Default)]
+struct Under {
+    shade: bool,
+    litter: Option<u32>,
+}
+
+/// The trees that stand on a square of ground, ready to be drawn.
+pub struct Grove {
+    /// Highest and lowest place of the ground on the tilted plane.
+    span: (f32, f32),
+    /// The day of its colors, and the year of its plants. It has none before it is first seen.
+    day: Option<(u32, i16)>,
+    rows: HashMap<i16, Vec<Piece>>,
+    under: HashMap<(i16, i16), Under>,
+}
+
+/// All the trees that were seen lately.
+#[derive(Default)]
+pub struct Canopy {
+    groves: HashMap<(i16, i16), Grove>,
+    /// The middle of the world, the cut and the detail for which they were made.
+    made: Option<((i16, i16), i16, bool)>,
+}
+
+/// The tree that stands on a column, if it is high enough to fill several cells.
+fn standing(world: &World, x: i16, y: i16) -> Option<(Cell, Plant, f32)> {
+    let ground = world.column(x, y)?.ground;
+    let cell = Cell(x, y, ground);
+    let Some(Block::Floor(Terrain::Plant(plant))) = world.block(cell) else {
+        return None;
+    };
+    if !plant.tree() {
+        return None;
+    }
+    let height = plant.species().height(age_of(world, cell));
+    timber::tall(plant.species(), height).then_some((cell, plant, height))
+}
+
+/// The tree that fills a cell, and its part there.
+pub fn part_at(world: &World, cell: Cell) -> Option<(Plant, f32, Wood)> {
+    crate::mapgen::disk(cell.0, cell.1, SPREAD).find_map(|(x, y, _)| {
+        let (foot, plant, height) = standing(world, x, y)?;
+        let tree = timber::tree(plant.species(), height, world.luck(x, y));
+        let at = (
+            cell.2.checked_sub(foot.2)?,
+            cell.1.checked_sub(y)?,
+            cell.0.checked_sub(x)?,
+        );
+        Some((plant, height, tree.get(&at)?.wood))
+    })
+}
+
+const fn bark(form: Form) -> u32 {
+    match form {
+        Form::Birch => 0xe0_dc_d0,
+        Form::Eucalypt => 0xcb_b4_9c,
+        Form::Pine => 0x9a_62_40,
+        Form::Giant => 0x94_86_72,
+        Form::Baobab => 0xa0_88_74,
+        Form::Palm => 0x94_74_50,
+        Form::Joshua => 0x8a_74_58,
+        Form::Cane => 0x9a_a8_50,
+        _ => 0x6f_52_3a,
+    }
+}
+
+impl Paint {
+    fn of(plant: Plant, height: f32, look: &Look, (white, luck): (bool, u8)) -> Self {
+        let form = plant.species().form;
+        // No two trees have quite the same green.
+        let own = (f32::from(luck) / 256.0 - 0.5) * 0.3;
+        let leaf = leaf_color(look, white);
+        let leaf = if own > 0.0 {
+            mix(leaf, 0xe8_e0_70, own)
+        } else {
+            mix(leaf, 0x10_40_38, -own)
+        };
+        let bark = match form {
+            Form::Candelabra => leaf,
+            _ => bark(form),
+        };
+        let stout = match form {
+            Form::Baobab => 0.05,
+            Form::Candelabra => 0.03,
+            Form::Giant => 0.018,
+            Form::Palm | Form::Cane | Form::Birch => 0.01,
+            _ => 0.014,
+        };
+        Self {
+            leaf,
+            bark: if white { mix(bark, SNOW, 0.2) } else { bark },
+            bloom: look.bloom,
+            fruit: look.fruit,
+            white,
+            wide: height.mul_add(stout, 0.14).min(0.95),
+            high: (height * 0.5).max(1.0),
+            skirt: Some(plant.species().crown(height)).filter(|_| form == Form::Cone),
+        }
+    }
+}
+
+impl Canopy {
+    /// Makes the trees that come into sight. Those already there change their colors a few at a
+    /// time when a day has passed.
+    pub fn look(&mut self, world: &World, frame: &Frame) {
+        let made = (world.middle, frame.ceiling, frame.scale < FAR);
+        if self.made != Some(made) {
+            self.groves.clear();
+            self.made = Some(made);
+        }
+        let day = (world.sky.day(), world.years);
+        let mut late = 2_u8;
+        for at in Self::around(frame) {
+            let grove = self
+                .groves
+                .entry(at)
+                .or_insert_with(|| Grove::of(world, at, frame.lift));
+            if !grove.near(frame) || grove.day == Some(day) {
+                continue;
+            }
+            if grove.day.is_some() {
+                let Some(left) = late.checked_sub(1) else {
+                    continue;
+                };
+                late = left;
+            }
+            grove.fill(world, frame, at);
+            grove.day = Some(day);
+        }
+    }
+
+    /// The squares of ground under the columns of the screen.
+    fn around(frame: &Frame) -> impl Iterator<Item = (i16, i16)> + use<> {
+        let square = |v: i16| v.clamp(LOW, HIGH).div_euclid(SIDE);
+        let from = square(frame.columns.0.saturating_sub(SPREAD));
+        let to = square(frame.columns.1.saturating_add(SPREAD));
+        (square(LOW)..=square(HIGH)).flat_map(move |v| (from..=to).map(move |u| (u, v)))
+    }
+
+    /// The squares whose trees may be on the screen.
+    pub fn seen(&self, frame: &Frame) -> Vec<&Grove> {
+        Self::around(frame)
+            .filter_map(|at| self.groves.get(&at))
+            .filter(|grove| grove.near(frame))
+            .collect()
+    }
+}
+
+impl Grove {
+    fn of(world: &World, at: (i16, i16), lift: f32) -> Self {
+        let mut span = (f32::MAX, f32::MIN);
+        for (x, y) in square(at) {
+            if let Some(column) = world.column(x, y) {
+                let row = f32::from(column.ground).mul_add(-lift, f32::from(y));
+                span = (span.0.min(row), span.1.max(row));
+            }
+        }
+        Self {
+            span,
+            day: None,
+            rows: HashMap::new(),
+            under: HashMap::new(),
+        }
+    }
+
+    /// Whether its trees may reach the screen.
+    fn near(&self, frame: &Frame) -> bool {
+        let edge = f32::from(SPREAD) + 1.0;
+        let tall = f32::from(LOFTY) * frame.lift;
+        self.span.1 >= frame.rows.0 - edge && self.span.0 <= frame.rows.1 + edge + tall
+    }
+
+    fn fill(&mut self, world: &World, frame: &Frame, at: (i16, i16)) {
+        self.rows.clear();
+        self.under.clear();
+        for (x, y) in square(at) {
+            let found = standing(world, x, y);
+            let found = found.filter(|(foot, ..)| foot.2.saturating_sub(DEPTH) <= frame.ceiling);
+            if let Some((foot, plant, height)) = found {
+                self.add(world, frame, foot, (plant, height));
+            }
+        }
+        for row in self.rows.values_mut() {
+            row.sort_by_key(|piece| (piece.cell.2, piece.cell.0));
+        }
+    }
+
+    fn add(&mut self, world: &World, frame: &Frame, foot: Cell, (plant, height): (Plant, f32)) {
+        let luck = world.luck(foot.0, foot.1);
+        let look = look_of(world, foot, plant, luck[0]);
+        let white = world.sky.band(foot.2).snow > 6.0;
+        let paint = Paint::of(plant, height, &look, (white, luck[1]));
+        let tree = timber::tree(plant.species(), height, luck);
+        let shown = |z: i16| foot.2.saturating_add(z) <= frame.ceiling;
+        let leaves = |at: (i16, i16, i16)| {
+            !look.bare && shown(at.0) && tree.get(&at).is_some_and(|bit| bit.leafy)
+        };
+        let falling = Some(look.turned).filter(|(_, part)| *part > 0.45 && !white);
+        for ((z, v, u), bit) in &tree {
+            let cell = foot.offset((*u, *v), *z);
+            if bit.leafy {
+                let under = self.under.entry((cell.0, cell.1)).or_default();
+                under.shade |= !look.bare;
+                under.litter = under.litter.or_else(|| falling.map(|f| f.0));
+            }
+            let cut = cell.2 == frame.ceiling;
+            if !shown(*z) || bit.wood == Wood::Root && !cut {
+                continue;
+            }
+            let own = leaves((*z, *v, *u));
+            if !own && bit.wood == Wood::Twig {
+                continue;
+            }
+            let roof = !leaves((z.saturating_add(1), *v, *u));
+            let front = !leaves((*z, v.saturating_add(1), *u));
+            let small = frame.scale < FAR && !roof;
+            let skirt = paint.skirt.is_some() && !cut;
+            // The skirts of a fir cover its branches.
+            if skirt && own && bit.wood != Wood::Trunk {
+                continue;
+            }
+            if own && !roof && !front && !skirt || own && small && !skirt {
+                continue;
+            }
+            // A crown may reach into the slope of a hill.
+            let ground = world.column(cell.0, cell.1).map_or(0, |c| c.ground);
+            if *z > 0 && ground >= cell.2 {
+                continue;
+            }
+            self.rows.entry(cell.1).or_default().push(Piece {
+                cell,
+                foot,
+                bit: *bit,
+                leaves: own,
+                roof,
+                cut,
+                paint,
+            });
+        }
+    }
+}
+
+impl Canopy {
+    /// The foot of the tree whose crown is seen at a point of the tilted plane.
+    pub fn pick(&self, frame: &Frame, (x, y): (f32, f32)) -> Option<Cell> {
+        let column = crate::mapgen::column(x)?;
+        let groves = self.seen(frame);
+        let pieces = groves
+            .iter()
+            .flat_map(|grove| grove.rows.values().flatten());
+        pieces
+            .filter(|piece| {
+                let Cell(x, own, z) = piece.cell;
+                let row = f32::from(z).mul_add(-frame.lift, f32::from(own));
+                let near = x == column && (frame.lift.mul_add(-0.5, row) - y).abs() < 0.5;
+                near && piece.leaves && frame.open(x, row) > 0.5
+            })
+            .max_by_key(|piece| (piece.cell.1, piece.cell.2))
+            .map(|piece| piece.foot)
+    }
+
+    /// The shade and the fallen leaves on a tile, whose corner is given.
+    pub fn floor(&self, world: &World, spot: (i16, i16), at: Vec2, s: f32, alpha: f32) {
+        let (x, y) = spot;
+        let mut under = Under::default();
+        // The crowns of the next squares reach over the edge.
+        let near = |v: i16| {
+            let side = |by: i16| v.saturating_add(by).div_euclid(SIDE);
+            side(SPREAD.saturating_neg())..=side(SPREAD)
+        };
+        for at in near(y).flat_map(|v| near(x).map(move |u| (u, v))) {
+            let grove = self.groves.get(&at);
+            if let Some(found) = grove.and_then(|grove| grove.under.get(&(x, y))) {
+                under.shade |= found.shade;
+                under.litter = under.litter.or(found.litter);
+            }
+        }
+        if under.shade {
+            draw_rectangle(at.x, at.y, s, s, Color::new(0.02, 0.08, 0.08, 0.16 * alpha));
+        }
+        if let Some(hex) = under.litter {
+            let luck = world.luck(x, y).map(|v| f32::from(v) / 256.0);
+            let color = Color {
+                a: 0.8 * alpha,
+                ..Color::from_hex(mix(hex, 0x6a_4a_30, 0.25))
+            };
+            for (across, down) in luck.iter().zip(luck.iter().cycle().skip(1)) {
+                let side = s * 0.13;
+                draw_rectangle(
+                    (across * 0.87).mul_add(s, at.x),
+                    (down * 0.87).mul_add(s, at.y),
+                    side,
+                    side,
+                    color,
+                );
+            }
+        }
+    }
+
+    /// Draws the trees of a row. The ground gives the point of a place and its colors.
+    pub fn row(
+        groves: &[&Grove],
+        y: i16,
+        frame: &Frame,
+        point: &dyn Fn(f32, f32, f32) -> Vec2,
+        tone: &dyn Fn(u32, i16) -> Color,
+    ) {
+        let pieces = groves
+            .iter()
+            .filter_map(|grove| grove.rows.get(&y))
+            .flatten();
+        for piece in pieces {
+            let Cell(x, y, z) = piece.cell;
+            let row = f32::from(z).mul_add(-frame.lift, f32::from(y));
+            let inside = (frame.columns.0.saturating_sub(1)..=frame.columns.1.saturating_add(1))
+                .contains(&x)
+                && row > frame.rows.0 - 1.5
+                && row < frame.rows.1 + 1.5;
+            if !inside {
+                continue;
+            }
+            let open = frame.open(x, row);
+            let low = z.saturating_sub(piece.foot.2);
+            let wood = match low {
+                // The foot of a tree always shows, as it blocks the way.
+                ..=1 => 1.0,
+                2 => open.max(0.5),
+                _ => open,
+            };
+            let color = |hex: u32, alpha: f32| {
+                // A tree keeps the light of the ground where it stands.
+                let color = tone(hex, piece.foot.2);
+                Color {
+                    a: color.a * alpha,
+                    ..color
+                }
+            };
+            if wood > 0.02 {
+                piece.wood(frame, point, &|hex| color(hex, wood));
+            }
+            if piece.leaves && open > 0.02 {
+                piece.leaf(frame, point, &|hex| color(hex, open));
+            }
+        }
+    }
+}
+
+impl Piece {
+    fn wood(
+        &self,
+        frame: &Frame,
+        place: &dyn Fn(f32, f32, f32) -> Vec2,
+        color: &dyn Fn(u32) -> Color,
+    ) {
+        let (s, paint) = (frame.scale, self.paint);
+        let Cell(x, y, z) = self.cell;
+        let (x, y, z) = (f32::from(x), f32::from(y), f32::from(z));
+        let dark = mix(paint.bark, 0x1c_1a_1c, 0.28);
+        match self.bit.wood {
+            Wood::Twig => {}
+            Wood::Root => {
+                let at = place(x, y, z + 1.0);
+                for (u, v) in [(-0.35_f32, 0.2), (0.3, 0.3), (0.05, -0.38_f32)] {
+                    let (to, wide) = (vec2(u.mul_add(s, at.x), v.mul_add(s, at.y)), s * 0.1);
+                    draw_line(at.x, at.y, to.x, to.y, wide, color(0x94_76_54));
+                }
+                draw_circle(at.x, at.y, s * 0.11, color(0x94_76_54));
+            }
+            Wood::Trunk => {
+                let low = self.cell.2.saturating_sub(self.foot.2);
+                let part = (f32::from(low) / paint.high).mul_add(-0.55, 1.0);
+                let wide = (paint.wide * part).max(0.1) * s;
+                // The foot of the tree stands a little in front of the middle of its tile.
+                let (foot, top) = (place(x, y + 0.2, z), place(x, y + 0.2, z + 1.0));
+                let high = foot.y - top.y;
+                draw_rectangle(
+                    wide.mul_add(-0.5, foot.x),
+                    top.y,
+                    wide,
+                    high + 0.5,
+                    color(paint.bark),
+                );
+                draw_rectangle(
+                    wide.mul_add(0.12, foot.x),
+                    top.y,
+                    wide * 0.38,
+                    high + 0.5,
+                    color(dark),
+                );
+                if low == 0 {
+                    draw_rectangle(
+                        wide.mul_add(-0.68, foot.x),
+                        s.mul_add(-0.1, foot.y),
+                        wide * 1.36,
+                        s * 0.12,
+                        color(dark),
+                    );
+                }
+                if self.cut {
+                    // The rings of the wood.
+                    draw_circle(top.x, top.y, wide.mul_add(0.5, s * 0.05), color(dark));
+                    draw_circle(top.x, top.y, wide * 0.5, color(0xd8_b4_80));
+                    draw_circle(top.x, top.y, wide * 0.25, color(0xb8_90_5c));
+                }
+            }
+            Wood::Bough(from) | Wood::Branch(from) => {
+                let thick = matches!(self.bit.wood, Wood::Bough(_));
+                let share = if thick { 0.45_f32 } else { 0.25 };
+                let wide = share.mul_add(paint.wide, 0.03);
+                let start = self.foot.offset((from.0, from.1), from.2);
+                let middle = |cell: Cell| {
+                    place(
+                        f32::from(cell.0),
+                        f32::from(cell.1) + 0.2,
+                        f32::from(cell.2) + 0.6,
+                    )
+                };
+                let (from, to) = (middle(start), middle(self.cell));
+                draw_line(from.x, from.y, to.x, to.y, wide * s, color(paint.bark));
+                if !thick {
+                    // Thin twigs spread from it, which show in winter.
+                    let (across, up) = ((to.y - from.y) * 0.4, s * 0.38);
+                    for side in [-0.5, 0.1, 0.55] {
+                        draw_line(
+                            to.x,
+                            to.y,
+                            s.mul_add(side * 0.8, to.x) + across,
+                            to.y - up,
+                            s * 0.035,
+                            color(mix(paint.bark, 0x9a_84_6c, 0.3)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn leaf(
+        &self,
+        frame: &Frame,
+        place: &dyn Fn(f32, f32, f32) -> Vec2,
+        color: &dyn Fn(u32) -> Color,
+    ) {
+        let (s, paint) = (frame.scale, self.paint);
+        let Cell(x, y, z) = self.cell;
+        let (across, down, up) = (
+            x.saturating_sub(self.foot.0),
+            y.saturating_sub(self.foot.1),
+            z.saturating_sub(self.foot.2),
+        );
+        let [luck, turn, spot, _] = crate::mapgen::hash(x, y.wrapping_mul(7).wrapping_add(up), 77);
+        let luck = f32::from(luck) / 256.0;
+        let high = f32::from(up) / paint.high;
+        if let Some(wide) = paint.skirt.filter(|_| !self.cut) {
+            if (across, down) == (0, 0) {
+                self.skirt(frame, place, color, wide * (1.0 - high).max(0.0));
+            }
+            return;
+        }
+        // The light comes from the north-west and from above. The rim of a crown lies lower.
+        let far = crate::mapgen::length(f32::from(across), f32::from(down));
+        let side = f32::from(across.saturating_add(down)).mul_add(0.05, far * 0.07);
+        let light = luck.mul_add(0.16, high.mul_add(0.9, -0.68)) - side;
+        let light = if self.roof {
+            light + 0.12
+        } else {
+            light - 0.16
+        };
+        let hex = if light > 0.0 {
+            mix(paint.leaf, 0xf0_f8_b0, light.min(0.3))
+        } else {
+            mix(paint.leaf, 0x0a_24_22, (-light).min(0.6))
+        };
+        let hex = if paint.white && self.roof {
+            mix(hex, SNOW, 0.5)
+        } else {
+            hex
+        };
+        let at = place(
+            (luck - 0.5).mul_add(0.25, f32::from(x)),
+            f32::from(y),
+            f32::from(z) + 0.5,
+        );
+        if s < FAR {
+            let corner = s.mul_add(-0.6, at.x);
+            draw_rectangle(corner, s.mul_add(-0.6, at.y), s * 1.2, s * 1.2, color(hex));
+            return;
+        }
+        let round = luck.mul_add(0.12, 0.62) * s;
+        draw_poly(at.x, at.y, 11, round, f32::from(turn), color(hex));
+        if self.roof && turn > 90 {
+            // A few leaves catch the light.
+            let shift = (luck.mul_add(0.3, -0.3), luck.mul_add(-0.2, -0.1));
+            let bright = mix(hex, 0xf4_ff_c0, 0.07);
+            draw_poly(
+                s.mul_add(shift.0, at.x),
+                s.mul_add(shift.1, at.y),
+                9,
+                round * 0.4,
+                0.0,
+                color(bright),
+            );
+        }
+        for (hex, share) in [(paint.bloom, 120), (paint.fruit, 70)] {
+            if let Some(hex) = hex.filter(|_| spot < share) {
+                let side = s * 0.13;
+                for spot in [(-0.25, -0.1), (0.15, 0.12), (0.08, -0.32_f32)] {
+                    draw_rectangle(
+                        s.mul_add(spot.0, at.x),
+                        s.mul_add(spot.1, at.y),
+                        side,
+                        side,
+                        color(hex),
+                    );
+                }
+            }
+        }
+    }
+
+    /// One level of the needles of a fir.
+    fn skirt(
+        &self,
+        frame: &Frame,
+        place: &dyn Fn(f32, f32, f32) -> Vec2,
+        color: &dyn Fn(u32) -> Color,
+        wide: f32,
+    ) {
+        let (s, leaf) = (frame.scale, self.paint.leaf);
+        let Cell(x, y, z) = self.cell;
+        let middle = place(f32::from(x), f32::from(y) + 0.2, f32::from(z));
+        // Each skirt covers the foot of the one above it.
+        let (half, rise) = ((wide + 0.28) * s, s * 1.15);
+        let odd = z.rem_euclid(2) == 0;
+        let (half, dim) = if odd {
+            (half, 0.0)
+        } else {
+            (half * 0.86, 0.12)
+        };
+        let light = mix(mix(leaf, 0xf0_f8_b0, 0.14), 0x0a_24_22, dim);
+        let dark = mix(leaf, 0x0a_24_22, 0.24 + dim);
+        let light = if self.paint.white {
+            mix(light, SNOW, 0.4)
+        } else {
+            light
+        };
+        let (top, low) = (
+            vec2(middle.x, middle.y - rise),
+            vec2(middle.x, s.mul_add(0.16, middle.y)),
+        );
+        draw_triangle(vec2(middle.x - half, middle.y), low, top, color(light));
+        draw_triangle(low, vec2(middle.x + half, middle.y), top, color(dark));
+    }
+}

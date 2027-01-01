@@ -1,4 +1,5 @@
 mod basin;
+mod canopy;
 mod chart;
 mod flora;
 mod flow;
@@ -13,6 +14,7 @@ mod plants;
 mod player;
 mod region;
 mod sky;
+mod timber;
 mod view;
 mod world;
 

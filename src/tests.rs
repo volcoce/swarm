@@ -11,6 +11,7 @@ use crate::{
     player::Player,
     region::{Salt, Zone},
     sky::{Fall, Site, Sky},
+    timber::{self, DEPTH, SPREAD, Wood},
     view::{cell_at, veil},
     world::{
         BOTTOM, Block, Cell, Column, Grade, HIGH, LOW, Ore, PLOT, Province, Region, Rock, SIDES,
@@ -2459,4 +2460,74 @@ fn plants_have_a_size_an_age_and_seeds() {
             assert!(species.height(old) > TRUNK, "{name}");
         }
     }
+}
+
+/// Every kind of tree at some heights, with its cells.
+fn timbers() -> impl Iterator<Item = (Plant, f32, timber::Tree)> {
+    Plant::all().filter(|p| p.tree()).flat_map(|plant| {
+        [4.0_f32, 9.0, 20.0, 60.0].into_iter().map(move |height| {
+            let height = height.min(plant.species().height(900.0));
+            let tree = timber::tree(plant.species(), height, [7, 90, 31, 12]);
+            (plant, height, tree)
+        })
+    })
+}
+
+#[test]
+fn trees_fill_several_levels_and_hold_together() {
+    for (plant, height, tree) in timbers() {
+        let name = plant.name();
+        let levels = tree.keys().map(|(z, _, _)| *z).max().unwrap_or(0);
+        let top = f32::from(levels.saturating_add(1)) * 2.0;
+        assert!((top - height).abs() <= 1.01, "{name}: {top} {height}");
+        for ((z, y, x), bit) in &tree {
+            assert!(x.abs() <= SPREAD && y.abs() <= SPREAD && *z >= -DEPTH);
+            assert_eq!(*z < 0, bit.wood == Wood::Root, "{name}");
+            // Only the trunk stands on the ground: the player walks under the branches.
+            assert!(*z != 0 || (*x, *y) == (0, 0), "{name}, {height} m: {x} {y}");
+            match bit.wood {
+                Wood::Trunk if *z > 0 => {
+                    let below = tree.get(&(z.saturating_sub(1), *y, *x));
+                    assert!(below.is_some_and(|b| b.wood == Wood::Trunk), "{name}");
+                }
+                // A branch leaves the trunk or another branch.
+                Wood::Bough((u, v, w)) | Wood::Branch((u, v, w)) => {
+                    let from = tree.get(&(w, v, u)).map(|bit| bit.wood);
+                    assert!(from.is_some_and(|w| w != Wood::Twig), "{name}");
+                    let far = x.abs_diff(u).max(y.abs_diff(v)).max(z.abs_diff(w));
+                    assert_eq!(far, 1, "{name}");
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[test]
+fn each_kind_of_tree_has_its_own_shape() {
+    let of = |name: &str, height: f32| {
+        let plant = Plant::named(name).into_iter().next();
+        plant.map_or_else(timber::Tree::new, |plant| {
+            timber::tree(plant.species(), height, [1, 2, 3, 4])
+        })
+    };
+    let wide = |tree: &timber::Tree, level: i16| {
+        let found = tree
+            .iter()
+            .filter(|((z, _, _), bit)| *z == level && bit.leafy);
+        found.count()
+    };
+    // A fir is wide at its foot and ends in a point.
+    let fir = of("Norway spruce", 36.0);
+    assert!(wide(&fir, 3) > wide(&fir, 9) && wide(&fir, 9) > wide(&fir, 17));
+    // An oak carries its leaves above a bare trunk, and a palm only at its top.
+    let oak = of("Oak", 24.0);
+    assert!(wide(&oak, 1) == 0 && wide(&oak, 7) > 12);
+    let palm = of("Coconut palm", 20.0);
+    assert!(wide(&palm, 5) == 0 && wide(&palm, 9) > 6);
+    // A cactus has no leaves at all.
+    assert!(of("Saguaro", 10.0).values().all(|bit| !bit.leafy));
+    // The same tree keeps its trunk and grows over the years.
+    assert!(of("Oak", 12.0).len() < oak.len());
+    assert_eq!(oak, of("Oak", 24.0));
 }
