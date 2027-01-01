@@ -35,7 +35,7 @@ const ROOM: usize = 350;
 /// How many good places are looked at closely before settling for less.
 const TRIES: u16 = 600;
 /// How many entrances are tried for the start, and how far apart they lie.
-const DOORS: usize = 12;
+const DOORS: usize = 20;
 const APART: f32 = 40.0;
 /// Distance to fresh water beyond which a start counts as dry.
 const REACH: f32 = 60.0;
@@ -50,15 +50,16 @@ pub fn open_start(
 ) -> Cell {
     let mut tried: Vec<Cell> = Vec::new();
     let mut best: Option<(Rank, Cell, &Opening)> = None;
-    for opening in openings {
+    // Those close to water come first.
+    let wet = |o: &&Opening| {
+        let far = shore.get(o.out.0, o.out.1);
+        far.is_some_and(|s| s.far <= REACH)
+    };
+    let (close, dry): (Vec<_>, Vec<_>) = openings.iter().partition(wet);
+    for opening in close.into_iter().chain(dry) {
         let Opening { foot, out, .. } = *opening;
         let near = |v: i16| v.abs() <= CENTRAL;
-        let wet = shore.get(out.0, out.1).is_some_and(|s| s.far <= REACH);
         if !(near(out.0) && near(out.1)) || tried.iter().any(|t| distance(*t, out) < APART) {
-            continue;
-        }
-        // Without water it is only worth a look when nothing better is known.
-        if best.is_some() && !wet {
             continue;
         }
         tried.push(out);
@@ -70,7 +71,14 @@ pub fn open_start(
         let found = choose_start(world, zones, &[out], shore);
         lay(world, before);
         if let Some((rank, cell)) = found {
-            if best.as_ref().is_none_or(|(known, ..)| rank > *known) {
+            // Where no cave lies close to water, the start is at the water, and the cave is further.
+            let closer = |known: Rank, at: Cell, other: &Opening| {
+                known == rank && distance(at, other.out) > distance(cell, out)
+            };
+            if best
+                .as_ref()
+                .is_none_or(|(known, at, other)| rank > *known || closer(*known, *at, other))
+            {
                 best = Some((rank, cell, opening));
             }
         }
@@ -193,8 +201,8 @@ fn any_ground(world: &World, zones: &mut Zones) -> Cell {
 /// What a start offers, from the least to the best.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Rank {
-    Water,
     Cave,
+    Water,
     /// Water and a small cave.
     Watered,
     /// Water, and a cave large enough to hold the first ore.
@@ -556,12 +564,19 @@ fn veins(world: &mut World) {
 /// Copper in the cave next to the start. Iron, coal and gold lie deeper, where the rock has them.
 pub fn first_ores(world: &mut World) {
     let anchor = world.anchor;
-    let mut spots: Vec<_> = walk(world, world.start, VISIT)
+    let spots = |limit| -> Vec<Cell> {
+        walk(world, world.start, limit)
+            .into_iter()
+            .filter(|(cell, _)| kept(cell.0, cell.1, 5) && below(world, *cell))
+            .filter(|(cell, _)| layer_at(world, *cell) != Rock::Earth)
+            .map(|(cell, _)| cell)
+            .collect()
+    };
+    let mut spots = [VISIT, VISIT * 2]
         .into_iter()
-        .filter(|(cell, _)| kept(cell.0, cell.1, 5) && below(world, *cell))
-        .filter(|(cell, _)| layer_at(world, *cell) != Rock::Earth)
-        .map(|(cell, _)| cell)
-        .collect();
+        .map(spots)
+        .find(|spots| !spots.is_empty())
+        .unwrap_or_default();
     spots.sort_by_key(|c| (anchor.roll(c.0, c.1, 31), *c));
     if let Some(spot) = spots.first().copied() {
         Vein {

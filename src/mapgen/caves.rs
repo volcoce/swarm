@@ -28,8 +28,10 @@ const STEEP: f32 = 8.0;
 /// Distance to a river from which it no longer helps, in columns.
 const SPRING: f32 = 40.0;
 /// How likely a plot is to have an entrance, for its best place and at the most.
-const OPEN: f32 = 1.5;
-const MOST: f32 = 0.8;
+const OPEN: f32 = 0.8;
+const MOST: f32 = 0.5;
+/// What an entrance is worth that the player cannot see, behind its own slope.
+const HIDDEN: f32 = 0.7;
 
 /// The levels that may hold caves, from the highest.
 pub fn floors(world: &World) -> Vec<i16> {
@@ -208,12 +210,13 @@ pub fn openings(world: &World, floors: &[i16], shore: &Grid<Shore>) -> Vec<Openi
                         let Cell(u, v, _) = along(out, way, by);
                         Some(world.column(u, v)?.ground.saturating_sub(floor))
                     });
+                    let seen = if way == (0, 1) { 1.0 } else { HIDDEN };
                     let rise = f32::from(high.max().unwrap_or(0)) / STEEP;
                     found.push(Opening {
                         foot,
                         out,
                         way: Way::Side(way, far),
-                        score: soft * rise.min(1.0).mul_add(0.8, 0.2) * drained(out),
+                        score: soft * rise.min(1.0).mul_add(0.8, 0.2) * drained(out) * seen,
                     });
                 }
                 for climb in 2..=9_i16 {
@@ -262,7 +265,23 @@ fn slope(world: &World, foot: Cell, way: Direction) -> Option<(Cell, i16)> {
     let end = (1..=GATE).find(|by| !world.block(along(foot, way, *by)).is_some_and(Block::solid));
     let far = end.filter(|by| *by > 1)?;
     let out = along(foot, way, far);
-    (plain(world.block(out)) && world.outdoors(out)).then_some((out, far))
+    let whole = (1..far).all(|by| spares_ramps(world, along(foot, way, by)));
+    (whole && plain(world.block(out)) && world.outdoors(out)).then_some((out, far))
+}
+
+/// Whether a passage can go under a place without taking away a ramp or what it leads to.
+fn spares_ramps(world: &World, cell: Cell) -> bool {
+    let Some((top, block)) = world.top(cell.0, cell.1, TOP) else {
+        return false;
+    };
+    top.2 > cell.2.saturating_add(1)
+        || plain(Some(block))
+            && SIDES.iter().all(|way| {
+                let beside = cell.offset(*way, 0);
+                [beside, beside.offset((0, 0), 1)]
+                    .iter()
+                    .all(|c| !matches!(world.block(*c), Some(Block::Ramp(_))))
+            })
 }
 
 /// A straight tunnel, two tiles wide, climbing from a cave floor.
