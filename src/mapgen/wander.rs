@@ -69,8 +69,11 @@ pub struct Bed {
     pub points: Vec<Knot>,
     /// The most water that it holds.
     pub flow: f32,
-    /// It only holds still water.
+    /// No water runs in it. It is an old arm with still water, or an island.
     pub old: bool,
+    /// The water of the river around it, for the ground of an island. Its own flow is that of a river
+    /// as wide as it is.
+    pub isle: Option<f32>,
 }
 
 /// A river after all these years, and how its ends meet the others.
@@ -318,6 +321,7 @@ fn wander(course: &Course, seed: u16, free: impl Fn(f32, f32) -> f32) -> Wandere
             points: points.collect(),
             flow: course.flow.max(course.from),
             old: false,
+            isle: None,
         },
         leaves: course.leaves,
         joins: course.joins,
@@ -339,6 +343,7 @@ fn still(points: Vec<Knot>, flow: f32) -> Bed {
         points: eased(&points),
         flow,
         old: true,
+        isle: None,
     }
 }
 
@@ -756,7 +761,7 @@ fn islands(beds: &mut Vec<Bed>, near: &Near, seed: u16, laid: impl Fn(f32, f32) 
             sides.extend(side);
         }
     }
-    for side in sides {
+    for (side, isle) in sides {
         // No island reaches another river, nor the next bend.
         let long = side.points.len();
         let inner = side.points.iter().skip(long.div_euclid(4));
@@ -764,16 +769,17 @@ fn islands(beds: &mut Vec<Bed>, near: &Near, seed: u16, laid: impl Fn(f32, f32) 
         let apart = width(side.flow) * 0.3;
         if inner.all(|knot| near.met(beds, knot, apart).is_none()) {
             beds.push(side);
+            beds.push(isle);
         }
     }
 }
 
-/// The smaller way around an island, if the river is straight enough there.
+/// The smaller way around an island, and the island, if the river is straight enough there.
 fn around(
     bed: &Bed,
     piece: std::ops::RangeInclusive<usize>,
     (size, share): (f32, f32),
-) -> Option<Bed> {
+) -> Option<(Bed, Bed)> {
     let points = bed.points.get(piece)?;
     let (first, last) = (points.first()?, points.last()?);
     let (east, south) = (last.x - first.x, last.y - first.y);
@@ -792,25 +798,36 @@ fn around(
     let part = share.mul_add(0.2, 0.35);
     let whole = first.flow.max(last.flow);
     let (wide, flow) = (width(whole) / TILE, whole * part * part);
-    let most = size.mul_add(0.6, part.mul_add(0.5, 0.95)) * wide;
+    let most = size.mul_add(0.35, part.mul_add(0.5, 0.85)) * wide;
     let count = f32::from(u16::try_from(points.len()).ok()?) - 1.0;
     let (across, down) = (south / straight * turn, -(east / straight) * turn);
-    let way = points.iter().zip(0_u16..).map(|(knot, number)| {
+    let (mut way, mut isle) = (Vec::new(), Vec::new());
+    for (knot, number) in points.iter().zip(0_u16..) {
         let along = f32::from(number) / count;
         let rise = (along.min(1.0 - along) * 3.0).min(1.0);
         let aside = rise * rise * rise.mul_add(-2.0, 3.0) * most;
-        Knot {
+        let placed = |aside: f32, flow: f32| Knot {
             x: across.mul_add(aside, knot.x),
             y: down.mul_add(aside, knot.y),
             flow,
             ..*knot
-        }
-    });
-    Some(Bed {
-        points: eased(&way.collect::<Vec<_>>()),
+        };
+        way.push(placed(aside, flow));
+        // Its banks lie halfway into the two rivers.
+        let land = aside * TILE / 5.0;
+        isle.push(placed(aside * 0.5, land * land));
+    }
+    let bed = |points: &[Knot], flow: f32, isle: Option<f32>| Bed {
+        points: eased(points),
         flow,
-        old: false,
-    })
+        old: isle.is_some(),
+        isle,
+    };
+    let widest = most * TILE / 5.0;
+    Some((
+        bed(&way, flow, None),
+        bed(&isle, widest * widest, Some(whole)),
+    ))
 }
 
 /// Lets some rivers wander, each on its own, and then meet.

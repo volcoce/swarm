@@ -99,6 +99,25 @@ pub struct Scene {
     pub coast: Grid<Shore>,
     /// Distance to water that cannot be drunk, on land and in the sea.
     pub salted: Grid<Shore>,
+    pub bars: Bars,
+}
+
+/// The ground of the islands in the rivers.
+#[derive(Clone)]
+pub struct Bars {
+    /// 1 for sand as low as the river, less toward a high heart, and 0 elsewhere.
+    pub low: Grid<f32>,
+    /// The water of the river around it.
+    pub flow: Grid<f32>,
+}
+
+impl Default for Bars {
+    fn default() -> Self {
+        Self {
+            low: Grid::new(0.0),
+            flow: Grid::new(0.0),
+        }
+    }
 }
 
 /// Water that runs.
@@ -129,6 +148,7 @@ pub struct Part<'a> {
     pub province: &'a Grid<Province>,
     pub broad: &'a Grid<f32>,
     pub beds: &'a [Bed],
+    pub bars: &'a Bars,
     pub shift: (i16, i16),
     /// Whether the player has seen it. It then counts more than the others, up to its edges.
     pub home: bool,
@@ -272,6 +292,7 @@ impl<'a> Parent<'a> {
                             points,
                             flow: bed.flow,
                             old: bed.old,
+                            isle: bed.isle,
                         });
                     }
                 };
@@ -611,7 +632,7 @@ impl Draft<'_> {
         levels: &mut Grid<Option<f32>>,
         sea: impl Fn(i16, i16) -> bool,
     ) {
-        let arms = || beds.iter().filter(|bed| bed.old);
+        let arms = || beds.iter().filter(|bed| bed.old && bed.isle.is_none());
         if arms().next().is_none() {
             return;
         }
@@ -752,6 +773,29 @@ impl Draft<'_> {
         })
     }
 
+    /// The ground after the rain has dug its valleys, with small humps.
+    fn worn(&self, height: Grid<f32>, runoff: &Grid<f32>, still: &Grid<bool>) -> Grid<f32> {
+        // Plants hold the ground where it rains a lot, so that rain digs less than it could.
+        let force = Grid::from_fn(|x, y| runoff.get(x, y).unwrap_or(0.0).sqrt() * 1.5);
+        // Real valleys are already there.
+        let height = if self.depth == 0 && self.planet.land.surveyed() {
+            height
+        } else {
+            water::erode(height, &force, still)
+        };
+        Grid::from_fn(|x, y| {
+            let own = height.get(x, y).unwrap_or(0.0);
+            if still.get(x, y) == Some(true) {
+                return own;
+            }
+            if self.depth == 0 {
+                // The map of the planet already holds these shapes.
+                return own.max(0.3);
+            }
+            self.bump(x, y, own)
+        })
+    }
+
     fn draw(self, place: Place) -> Scene {
         let Bare {
             raw,
@@ -785,26 +829,9 @@ impl Draft<'_> {
         }
         self.carve(&mut height, &courses, &still);
         let runoff = Grid::from_fn(|x, y| self.runoff(x, y));
-        // Plants hold the ground where it rains a lot, so that rain digs less than it could.
-        let force = Grid::from_fn(|x, y| runoff.get(x, y).unwrap_or(0.0).sqrt() * 1.5);
-        // Real valleys are already there.
-        let height = if self.depth == 0 && self.planet.land.surveyed() {
-            height
-        } else {
-            water::erode(height, &force, &still)
-        };
-        let mut height = Grid::from_fn(|x, y| {
-            let own = height.get(x, y).unwrap_or(0.0);
-            if still.get(x, y) == Some(true) {
-                return own;
-            }
-            if self.depth == 0 {
-                // The map of the planet already holds these shapes.
-                return own.max(0.3);
-            }
-            self.bump(x, y, own)
-        });
+        let mut height = self.worn(height, &runoff, &still);
         self.carve(&mut height, &courses, &still);
+        let bars = self.bars(&mut height, &beds);
         let scoured = |x: i16, y: i16| {
             let (u, v) = self.frame.place(f32::from(x), f32::from(y));
             self.planet.scoured(u, v)
@@ -860,7 +887,14 @@ impl Draft<'_> {
         });
         let stream = self.flooded(&beds, &lined);
         let ground = Self::smoothed(ground, &beds, [&lined, &still], &outlet);
-        self.finish(place, ground, [sea, lake], &stream, flow, (beds, flat))
+        self.finish(
+            place,
+            ground,
+            [sea, lake],
+            &stream,
+            flow,
+            (beds, flat, bars),
+        )
     }
 
     /// The small rivers of a region, from the way that the water takes over it.
@@ -1039,7 +1073,14 @@ impl Draft<'_> {
         };
         let stream = Grid::from_fn(|x, y| wet(x, y).map(|r| r.stream));
         let flow = Grid::from_fn(|x, y| wet(x, y).map_or(0.0, |r| r.stream.flow));
-        let last = (beds, Grid::new(0.0));
+        let bars = Bars {
+            low: Grid::from_fn(|x, y| self.parent.read(|p| &p.bars.low, x, y)),
+            flow: Grid::from_fn(|x, y| {
+                let cell = self.parent.cell(x, y);
+                self.parent.get(|p| &p.bars.flow, cell).unwrap_or(0.0)
+            }),
+        };
+        let last = (beds, Grid::new(0.0), bars);
         self.finish(place, height, [sea, lake], &stream, flow, last)
     }
 
@@ -1121,6 +1162,34 @@ impl Draft<'_> {
         })
     }
 
+    /// An island is a bank of sand that lies hardly higher than its river. Only the heart of a wide
+    /// one rises over the floods.
+    fn bars(&self, height: &mut Grid<f32>, beds: &[Bed]) -> Bars {
+        let mut bars = Bars::default();
+        for bed in beds.iter().filter(|_| self.depth == 1) {
+            let Some(flow) = bed.isle else {
+                continue;
+            };
+            let wide = (wander::width(bed.flow) / 400.0).min(1.0);
+            let isle = self.banks(std::iter::once(bed), 0);
+            for (x, y) in columns() {
+                let (Some((_, reach)), Some(own)) = (isle.get(x, y).flatten(), height.get(x, y))
+                else {
+                    continue;
+                };
+                let heart = (reach.stream.middle * wide)
+                    .mul_add(1.6, -0.4)
+                    .clamp(0.0, 1.0);
+                if reach.away <= 0.5 {
+                    height.set(x, y, own.min(heart.mul_add(4.0, reach.level + 0.1)));
+                    bars.low.set(x, y, 1.0 - heart);
+                    bars.flow.set(x, y, flow);
+                }
+            }
+        }
+        bars
+    }
+
     /// Lowers the ground along the rivers of the wider view, and slopes the land toward them.
     fn carve(&self, height: &mut Grid<f32>, courses: &[Course], still: &Grid<bool>) {
         let reach = pick(VALLEYS, self.depth);
@@ -1183,7 +1252,7 @@ impl Draft<'_> {
         [sea, lake]: [Grid<bool>; 2],
         stream: &Grid<Option<Stream>>,
         flow: Grid<f32>,
-        (beds, flat): (Vec<Bed>, Grid<f32>),
+        (beds, flat, bars): (Vec<Bed>, Grid<f32>, Bars),
     ) -> Scene {
         let parent = &self.parent;
         let is = |grid: &Grid<bool>, x, y| grid.get(x, y) == Some(true);
@@ -1271,6 +1340,7 @@ impl Draft<'_> {
             stream,
             brine,
             salted,
+            bars,
         }
     }
 
@@ -1335,6 +1405,7 @@ impl Scene {
             get(&planet.sharp).mul_add(0.13, high.mul_add(0.014, hills + 0.007))
         });
         let [zoom, ..] = ZOOMS;
+        let bars = Bars::default();
         let part = Part {
             ground: &ground,
             sea: &planet.sea,
@@ -1343,6 +1414,7 @@ impl Scene {
             province: &planet.province,
             broad: &ground,
             beds: &[],
+            bars: &bars,
             shift: (0, 0),
             home: false,
         };
@@ -1386,6 +1458,7 @@ impl Scene {
             steep: &self.steep,
             province: &self.province,
             broad: &self.broad,
+            bars: &self.bars,
             beds: &self.beds,
             shift,
             home: false,

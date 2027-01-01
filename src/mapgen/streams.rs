@@ -216,7 +216,11 @@ impl Streams<'_> {
             near.add(number, bed);
         }
         let mut old = Near::new(0.4, REGION);
-        for (number, bed) in great.iter().enumerate().filter(|(_, bed)| bed.old) {
+        for (number, bed) in great
+            .iter()
+            .enumerate()
+            .filter(|(_, bed)| bed.old && bed.isle.is_none())
+        {
             old.add(number, bed);
         }
         let mut ways: Vec<_> = columns()
@@ -259,6 +263,7 @@ impl Streams<'_> {
                     points,
                     flow,
                     old: false,
+                    isle: None,
                 }
             })
             .collect()

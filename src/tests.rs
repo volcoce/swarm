@@ -4775,3 +4775,63 @@ fn the_water_table_helps_plants_through_a_drought() {
     let wet = Ledger::flood(0.0, 1.2);
     assert!((wet.drink(lie, 0.9) - 1.2).abs() < 1e-3);
 }
+
+/// The low sand of an island lies under the floods, and the trees of the banks grow there.
+#[test]
+fn floods_and_bank_trees_take_the_low_sand_of_islands() {
+    const BANK: [&str; 6] = [
+        "Alder",
+        "Willow",
+        "Poplar",
+        "Bald cypress",
+        "Swamp tupelo",
+        "Pecan",
+    ];
+    let (mut sand, mut drowned, mut banks, mut trees) = (0_usize, 0_usize, 0_usize, 0_usize);
+    for (seed, tile) in [(25_u16, (-209_i16, -112_i16)), (7, (53, 120))] {
+        let planet = Arc::new(Planet::new(seed, &Progress::default()));
+        let region = Scene::region(&planet, tile);
+        let near = |knot: &Knot| knot.x.abs().max(knot.y.abs()) < 200.0;
+        let isle = region.beds.iter().filter(|bed| bed.isle.is_some());
+        let middle = |bed: &Bed| bed.points.get(bed.points.len().div_euclid(2)).copied();
+        let Some(heart) = isle.filter_map(middle).find(near) else {
+            continue;
+        };
+        let round = |v: f32| column(v.round()).unwrap_or(0);
+        let cell = (round(heart.x), round(heart.y));
+        let inside = |v: f32, cell: i16| round((v - f32::from(cell)) * 16.0);
+        let spot = (inside(heart.x, cell.0), inside(heart.y, cell.1));
+        let atlas = Atlas::found(planet, tile, Some(&cell), Some(&spot), Arc::default());
+        let world = World::new(&atlas);
+        // The heart lies less than ten columns from the middle of the plot.
+        let wide = heart.flow.sqrt() * 5.0 / 4.0;
+        for (x, y) in World::columns() {
+            let far = length(f32::from(x), f32::from(y));
+            let Some(column) = world
+                .column(x, y)
+                .filter(|c| far < wide && c.stream.is_none())
+            else {
+                continue;
+            };
+            sand = sand.saturating_add(1);
+            let low = column.turn.is_some_and(|turn| turn.stage > 0.0);
+            drowned = drowned.saturating_add(usize::from(low));
+            let Some((_, Block::Floor(Terrain::Plant(kind)))) = world.top(x, y, 12) else {
+                continue;
+            };
+            if !low || !kind.tree() {
+                continue;
+            }
+            trees = trees.saturating_add(1);
+            banks = banks.saturating_add(usize::from(BANK.contains(&kind.name())));
+        }
+    }
+    assert!(
+        sand > 10_000 && drowned.saturating_mul(3) > sand,
+        "{drowned} {sand}"
+    );
+    assert!(
+        trees > 500 && banks.saturating_mul(3) > trees,
+        "{banks} {trees}"
+    );
+}
