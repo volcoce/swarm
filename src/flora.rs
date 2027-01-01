@@ -16,7 +16,7 @@ use crate::plants::{
 };
 
 /// The order matters: a plant is known by its place in this list.
-pub static SPECIES: [Species; 340] = [
+pub static SPECIES: [Species; 342] = [
     Species::new("Oak", Round, &[Leafy, Grass, Savanna, Swamp], 0x4a_7a_34)
         .climate((-12.0, 7.0), (17.0, 27.0), (1.1, 4.0))
         .common(1.2)
@@ -163,12 +163,14 @@ pub static SPECIES: [Species; 340] = [
         .climate((-2.0, 8.0), (20.0, 28.0), (2.2, 9.0))
         .common(0.5)
         .grows(45.0, 800, 0.2)
+        .stout(3.6)
         .sows(Seeds::Wind)
         .native(EURASIA | INDIES),
     Species::new("Ginkgo", Round, &[Leafy], 0x7a_9e_48)
         .climate((-4.0, 8.0), (22.0, 29.0), (1.6, 5.0))
         .common(0.25)
         .grows(30.0, 900, 0.35)
+        .stout(3.0)
         .sows(Seeds::Fall)
         .native(EURASIA)
         .sheds(Sheds::Winter)
@@ -202,6 +204,7 @@ pub static SPECIES: [Species; 340] = [
         .climate((1.0, 14.0), (24.0, 30.0), (1.4, 6.0))
         .common(1.4)
         .grows(35.0, 800, 0.35)
+        .stout(3.2)
         .sows(Seeds::Water)
         .native(NORTH)
         .sheds(Sheds::Winter)
@@ -354,12 +357,14 @@ pub static SPECIES: [Species; 340] = [
         .climate((-6.0, 6.0), (14.0, 24.0), (1.4, 6.0))
         .common(1.0)
         .grows(65.0, 700, 0.3)
+        .stout(3.0)
         .sows(Seeds::Wind)
         .native(NORTH),
     Species::new("Coast redwood", Cone, &[Conifer], 0x34_68_4a)
         .climate((3.0, 11.0), (13.0, 22.0), (1.4, 6.0))
         .common(0.8)
         .grows(85.0, 1400, 0.1)
+        .stout(5.5)
         .sows(Seeds::Wind)
         .native(NORTH),
     Species::new("Western hemlock", Cone, &[Conifer], 0x34_70_5a)
@@ -373,6 +378,7 @@ pub static SPECIES: [Species; 340] = [
         .climate((-6.0, 6.0), (16.0, 27.0), (0.7, 2.2))
         .common(0.5)
         .grows(32.0, 800, 0.35)
+        .stout(3.0)
         .sows(Seeds::Wind)
         .native(EURASIA | AFRICA | INDIES)
         .soil(Soil::Lime),
@@ -410,6 +416,7 @@ pub static SPECIES: [Species; 340] = [
         .climate((18.0, 30.0), (23.0, 32.0), (1.5, 9.0))
         .common(0.6)
         .grows(55.0, 250, 0.5)
+        .stout(3.2)
         .sows(Seeds::Wind)
         .native(SOUTH | AFRICA)
         .blooms(1, 2, 0xf0_d8_c8),
@@ -423,12 +430,14 @@ pub static SPECIES: [Species; 340] = [
         .climate((20.0, 30.0), (24.0, 32.0), (1.8, 9.0))
         .common(0.5)
         .grows(48.0, 700, 0.2)
+        .stout(3.0)
         .sows(Seeds::Fall)
         .native(SOUTH),
     Species::new("Strangler fig", Round, &[Rain, Swamp], 0x2f_6a_34)
         .climate((15.0, 30.0), (22.0, 32.0), (1.4, 9.0))
         .common(0.8)
         .grows(28.0, 300, 0.1)
+        .stout(3.6)
         .sows(Seeds::Beasts)
         .native(SOUTH | INDIES | OCEANIA),
     Species::new("Rubber tree", Round, &[Rain], 0x4b_8a_3c)
@@ -600,6 +609,7 @@ pub static SPECIES: [Species; 340] = [
         .climate((14.0, 27.0), (24.0, 37.0), (0.35, 1.4))
         .common(0.5)
         .grows(20.0, 1500, 0.5)
+        .stout(7.0)
         .sows(Seeds::Beasts)
         .native(AFRICA | OCEANIA)
         .sheds(Sheds::Drought)
@@ -2996,6 +3006,7 @@ pub static SPECIES: [Species; 340] = [
         .climate((20.0, 28.0), (24.0, 31.0), (1.8, 8.0))
         .common(0.45)
         .grows(32.0, 300, 0.25)
+        .stout(2.8)
         .sows(Seeds::Beasts)
         .native(SOUTH)
         .sheds(Sheds::Drought)
@@ -3107,4 +3118,20 @@ pub static SPECIES: [Species; 340] = [
         .native(INDIES | EURASIA)
         .soil(Soil::Acid)
         .blooms(10, 12, 0xf4_f0_e4),
+    // The giants of the west of North America.
+    Species::new("Sitka spruce", Cone, &[Conifer], 0x35_62_58)
+        .climate((-3.0, 7.0), (11.0, 18.0), (2.0, 9.0))
+        .common(0.8)
+        .grows(75.0, 700, 0.2)
+        .stout(4.0)
+        .sows(Seeds::Wind)
+        .native(NORTH)
+        .soil(Soil::Acid),
+    Species::new("Giant sequoia", Cone, &[Conifer, Alpine], 0x3e_70_46)
+        .climate((-5.0, 5.0), (13.0, 23.0), (1.0, 3.5))
+        .common(0.5)
+        .grows(85.0, 3000, 0.35)
+        .stout(7.0)
+        .sows(Seeds::Wind)
+        .native(NORTH),
 ];

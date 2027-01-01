@@ -2,7 +2,7 @@
 
 pub use crate::region::Region;
 use crate::{
-    growth::{Growth, Life, PACE, Site as Soil, Spot, TRUNK},
+    growth::{BESIDE, Growth, Life, PACE, Site as Soil, Spot, TRUNK},
     mapgen::{self, Anchor, Atlas, Place, Stream, hash},
     plants::Plant,
     region::{Salt, Zone},
@@ -148,6 +148,8 @@ pub enum Terrain {
     Plant(Plant),
     /// A tree that is still too small to block the way.
     Sapling(Plant),
+    /// The rest of a trunk that is too thick for one column, and the way to its foot.
+    Trunk(Plant, Direction),
     Boulder,
     Clay,
     Water,
@@ -168,7 +170,7 @@ impl Terrain {
         match self {
             Self::Ground => "Open ground",
             Self::Stone => "Stone floor",
-            Self::Plant(plant) | Self::Sapling(plant) => plant.name(),
+            Self::Plant(plant) | Self::Sapling(plant) | Self::Trunk(plant, _) => plant.name(),
             Self::Boulder => "Boulder",
             Self::Clay => "Clay",
             Self::Water => "Water",
@@ -185,8 +187,20 @@ impl Terrain {
         !self.tree() && !matches!(self, Self::Boulder | Self::Water)
     }
 
+    /// Whether plants may grow on it.
+    pub const fn soil(self) -> bool {
+        matches!(
+            self,
+            Self::Ground | Self::Plant(_) | Self::Sapling(_) | Self::Trunk(..)
+        )
+    }
+
     pub fn tree(self) -> bool {
-        matches!(self, Self::Plant(plant) if plant.tree())
+        match self {
+            Self::Plant(plant) => plant.tree(),
+            Self::Trunk(..) => true,
+            _ => false,
+        }
     }
 }
 
@@ -614,6 +628,12 @@ impl World {
             home(y, middle.1),
             start.2.saturating_add(down),
         );
+        // Two plots may not agree on a trunk that lies across their border.
+        let border = |v: i16| {
+            let inside = v.saturating_add(PLOT.div_euclid(2)).rem_euclid(PLOT);
+            inside == 0 || inside == PLOT.saturating_sub(1)
+        };
+        self.tidy(Self::columns().filter(|(x, y)| border(*x) || border(*y)));
         Cell(aside.0, aside.1, down)
     }
 
@@ -645,9 +665,66 @@ impl World {
         })
     }
 
+    /// The foot of the broad tree that fills a cell, or the cell itself.
+    pub fn foot(&self, cell: Cell) -> Cell {
+        match self.block(cell) {
+            Some(Block::Floor(Terrain::Trunk(_, way))) => cell.offset(way, 0),
+            _ => cell,
+        }
+    }
+
+    /// Whether the trunk of the tree that stands on a cell fills two columns by two. Those beyond the
+    /// edge of the world count as filled.
+    pub fn broad(&self, foot: Cell) -> bool {
+        let Some(Block::Floor(Terrain::Plant(plant))) = self.block(foot) else {
+            return false;
+        };
+        BESIDE.iter().all(|(dx, dy)| {
+            let back = (dx.saturating_neg(), dy.saturating_neg());
+            let other = self.block(foot.offset((*dx, *dy), 0));
+            other.is_none_or(|block| block == Block::Floor(Terrain::Trunk(plant, back)))
+        })
+    }
+
+    /// Takes away what is left of the broad trunks that a cave, a ramp or a deposit has cut into.
+    pub fn tidy(&mut self, columns: impl Iterator<Item = (i16, i16)>) {
+        for (x, y) in columns {
+            let Some(column) = self.column(x, y) else {
+                continue;
+            };
+            let cell = Cell(x, y, column.ground);
+            let foot = self.foot(cell);
+            if foot != cell && self.block(foot).is_some() && !self.broad(foot) {
+                self.set(cell, Block::Floor(Terrain::Ground));
+            }
+        }
+    }
+
+    /// Puts what has grown on a column there.
+    pub fn raise(&mut self, place: (i16, i16), grown: &Growth) {
+        let (x, y) = place;
+        let Some((plant, way)) = grown.trunk(x, y) else {
+            self.sow(place, grown.get(x, y), grown.now());
+            return;
+        };
+        if let Some(column) = self.column(x, y) {
+            let trunk = Terrain::Trunk(plant, way);
+            self.set(Cell(x, y, column.ground), Block::Floor(trunk));
+        }
+    }
+
     /// Puts a plant on the ground of a column, or takes it away. A tree that is high enough at the
-    /// given year blocks the way.
+    /// given year blocks the way. The rest of a broad trunk leaves with its foot.
     pub fn sow(&mut self, (x, y): (i16, i16), life: Option<Life>, now: i16) {
+        if let Some(column) = self.column(x, y) {
+            let foot = Cell(x, y, column.ground);
+            let same = self.life(x, y).map(|l| l.plant) == life.map(|l| l.plant);
+            if !same && self.broad(foot) {
+                for way in BESIDE {
+                    self.set(foot.offset(way, 0), Block::Floor(Terrain::Ground));
+                }
+            }
+        }
         let Some((slot, place)) = locate(x, y) else {
             return;
         };
@@ -695,17 +772,20 @@ impl World {
                 &slot.sites
             };
             let level = column.ground.saturating_add(slot.lift);
-            let soft = matches!(
-                self.block(Cell(x, y, level)),
-                Some(Block::Floor(
-                    Terrain::Ground | Terrain::Plant(_) | Terrain::Sapling(_)
-                ))
-            );
+            let soft = match self.block(Cell(x, y, level)) {
+                Some(Block::Floor(terrain)) => terrain.soil(),
+                _ => false,
+            };
             if soft {
                 let first = growth.list(sites);
                 let site = first.saturating_add(column.site);
                 let trail = self.trail(Cell(x, y, level));
-                growth.put((x, y), Spot::Soil { site, trail }, self.life(x, y));
+                let ground = Spot::Soil { site, trail, level };
+                growth.put((x, y), ground, self.life(x, y));
+                let block = self.block(Cell(x, y, level));
+                if let Some(Block::Floor(Terrain::Trunk(plant, way))) = block {
+                    growth.fill((x, y), plant, way);
+                }
             }
         }
         growth
@@ -727,14 +807,17 @@ impl World {
         self.years = grown.now().div_euclid(PACE);
         for (x, y) in grown.columns() {
             let (old, new) = (self.life(x, y), grown.get(x, y));
+            let ground = self.column(x, y).map_or(0, |c| c.ground);
+            let block = self.block(Cell(x, y, ground));
             let young = old.is_some_and(|life| {
-                let ground = self.column(x, y).map_or(0, |c| c.ground);
-                life.plant.tree()
-                    && self.block(Cell(x, y, ground))
-                        != Some(Block::Floor(Terrain::Plant(life.plant)))
+                life.plant.tree() && block != Some(Block::Floor(Terrain::Plant(life.plant)))
             });
-            if old != new || young {
-                self.sow((x, y), new, grown.now());
+            let filled = match block {
+                Some(Block::Floor(Terrain::Trunk(plant, way))) => Some((plant, way)),
+                _ => None,
+            };
+            if old != new || young || filled != grown.trunk(x, y) {
+                self.raise((x, y), grown);
             }
         }
     }

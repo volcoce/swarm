@@ -540,12 +540,13 @@ impl View {
                     f32::from(cell.2),
                 );
                 let spot = (cell.0, cell.1);
-                if matches!(block, Block::Floor(_)) {
-                    canopy.floor(world, spot, corner, scale, canvas.alpha);
+                if let Block::Floor(kind) = block {
+                    canopy.floor(world, spot, (corner, scale), (canvas.alpha, kind.soil()));
                 }
             }
             for (canvas, cell, block) in &row {
-                self.stand(world, canvas, (*cell, *block), position);
+                let light = canopy.light((cell.0, cell.1));
+                self.stand(world, canvas, (*cell, *block, light), position);
             }
             Canopy::row(
                 &groves,
@@ -563,7 +564,12 @@ impl View {
         }
         let hover = self.pick(world, player, mouse);
         let words = self.words(world, (&canopy, &frame), mouse);
-        let words = words.or_else(|| hover.map(|(cell, block)| describe(world, cell, block)));
+        let words = words.or_else(|| {
+            hover.map(|(cell, block)| {
+                let light = canopy.light((cell.0, cell.1));
+                describe(world, cell, block, light)
+            })
+        });
         Self::marks(world, player, &canvas, hover);
         self.hud(world, player, &words.unwrap_or_default());
     }
@@ -593,7 +599,7 @@ impl View {
         &self,
         world: &World,
         canvas: &Canvas,
-        (cell, block): (Cell, Block),
+        (cell, block, light): (Cell, Block, f32),
         position: (f32, f32, f32),
     ) {
         let scale = canvas.scale;
@@ -607,7 +613,10 @@ impl View {
         }
         if let Block::Floor(kind) = block {
             let at = canvas.middle(world, cell);
-            let dress = Dress::of(world, cell, kind, shade, self.time);
+            let mut dress = Dress::of(world, cell, kind, shade, self.time);
+            if let Some((plant, height, _)) = &mut dress.look {
+                *height *= crate::growth::stunted(plant.species(), light);
+            }
             let tall = dress.look.map_or(0.0, |(_, height, _)| stature(height));
             let canvas = Canvas {
                 alpha: canvas.alpha.min(sheer(cell, tall, position)),
@@ -629,7 +638,7 @@ impl View {
             return self.part(world, point);
         }
         let foot = canopy.pick(frame, point)?;
-        Some(describe(world, foot, world.block(foot)?))
+        Some(describe(world, foot, world.block(foot)?, 1.0))
     }
 
     /// The part of a tree under the mouse, on the level where the ground is cut.
@@ -854,11 +863,14 @@ fn level_name(level: i16) -> String {
 }
 
 /// The height of a plant, and whether it is young or old.
-fn size_of(plant: Plant, age: f32) -> String {
+fn size_of(plant: Plant, age: f32, light: f32) -> String {
     let species = plant.species();
-    let height = species.height(age);
+    let part = crate::growth::stunted(species, light);
+    let height = species.height(age) * part;
     let stage = if !species.ripe(age) {
         ", young"
+    } else if part < 1.0 {
+        ", small for lack of light"
     } else if age > f32::from(species.years) * 0.6 {
         ", old"
     } else {
@@ -872,12 +884,18 @@ fn size_of(plant: Plant, age: f32) -> String {
 }
 
 /// The words for the block under the mouse, on the present day.
-fn describe(world: &World, cell: Cell, block: Block) -> String {
+fn describe(world: &World, cell: Cell, block: Block, light: f32) -> String {
+    let foot = world.foot(cell);
+    if foot != cell {
+        return world
+            .block(foot)
+            .map_or_else(String::new, |block| describe(world, foot, block, light));
+    }
     let state = if let Block::Floor(Terrain::Plant(plant) | Terrain::Sapling(plant)) = block {
         let [shade, ..] = world.luck(cell.0, cell.1);
         let age = age_of(world, cell);
         let words = look_of(world, cell, plant, shade).words();
-        format!("{}{words}", size_of(plant, age))
+        format!("{}{words}", size_of(plant, age, light))
     } else {
         String::new()
     };
@@ -1154,6 +1172,8 @@ fn decoration(kind: Terrain, dress: Dress, at: Vec2, s: f32, color: impl Fn(u32)
                 block(u, v, w, 0.18, 0xb4_b5_a4);
             }
         }
+        // The foot of the tree draws the whole trunk.
+        Terrain::Trunk(..) => {}
         Terrain::Ground | Terrain::Stone | Terrain::Ice if shade >= 44 => {}
         Terrain::Ice => {
             block(-0.3, -0.08, 0.34, 0.04, 0xa9_cc_dc);

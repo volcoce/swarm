@@ -158,6 +158,9 @@ struct Months {
     color: u32,
 }
 
+/// Width in meters from which a trunk fills two columns by two.
+const BROAD: f32 = 2.6;
+
 /// A kind of plant.
 #[derive(Debug)]
 pub struct Species {
@@ -174,6 +177,8 @@ pub struct Species {
     /// Its height in meters once it is grown, and the years that it may live.
     high: f32,
     pub years: i16,
+    /// The width of the trunk of an old one in meters. Without it, it follows from the height.
+    girth: f32,
     /// The share of the daylight that it needs.
     pub light: f32,
     pub seeds: Seeds,
@@ -207,6 +212,7 @@ impl Species {
             share: 1.0,
             high: 1.0,
             years: 10,
+            girth: 0.0,
             light: 0.3,
             seeds: Seeds::Wind,
             lands: lands::ALL,
@@ -244,6 +250,11 @@ impl Species {
             light,
             ..self
         }
+    }
+
+    /// The width in meters of the trunk of an old one.
+    pub const fn stout(self, girth: f32) -> Self {
+        Self { girth, ..self }
     }
 
     pub const fn sows(self, seeds: Seeds) -> Self {
@@ -355,6 +366,23 @@ impl Species {
     pub fn height(&self, age: f32) -> f32 {
         let left = 1.0 - (age / self.grown()).clamp(0.0, 1.0);
         (left.mul_add(-left, 1.0) * self.high).max((self.high * 0.1).min(0.3))
+    }
+
+    /// Width of the trunk of a tree in meters after some years. It goes on long after the tree has
+    /// reached its height.
+    pub fn trunk(&self, age: f32) -> f32 {
+        let full = if self.girth > 0.0 {
+            self.girth
+        } else {
+            self.high * 0.025
+        };
+        let part = age / (f32::from(self.years) * 0.4).max(1.0);
+        full * part.clamp(0.0, 1.0).sqrt()
+    }
+
+    /// Whether its trunk needs two columns by two after some years.
+    pub fn broad(&self, age: f32) -> bool {
+        self.tree() && self.trunk(age) >= BROAD
     }
 
     /// Whether it is old enough to bear seeds.

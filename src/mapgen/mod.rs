@@ -98,6 +98,7 @@ pub fn fill(world: &mut World, planet: &Planet, scene: &Scene, start: Option<(i1
     if start.is_none() {
         deposits::first_ores(world);
     }
+    world.tidy(World::columns());
 }
 
 /// Levels of loose ground over the rock.
@@ -172,7 +173,7 @@ fn raise_column(
         Terrain::Ground
     };
     world.set(Cell(x, y, level), Block::Floor(terrain));
-    if let Some(life) = growth.get(x, y) {
-        world.sow((x, y), Some(life), growth.now());
+    if growth.get(x, y).is_some() || growth.trunk(x, y).is_some() {
+        world.raise((x, y), growth);
     }
 }
