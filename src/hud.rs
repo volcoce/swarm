@@ -240,19 +240,18 @@ impl Hud {
     }
 }
 
-/// Where the north is, in the upper right corner.
+/// Where the north is, in the upper right corner. The letters stay, and only the needle turns.
 fn compass(facing: Facing) {
     let scale = dpi();
     let (x, y) = (screen_width() / scale - MARGIN - ROSE, MARGIN + ROSE);
     let back = Color::new(INK.r, INK.g, INK.b, 0.82);
     draw_circle(x * scale, y * scale, ROSE * scale, back);
-    for (name, way) in [
-        ("N", (0.0, -1.0)),
+    for (name, (u, v)) in [
+        ("N", (0.0_f32, -1.0_f32)),
         ("E", (1.0, 0.0)),
         ("S", (0.0, 1.0)),
         ("W", (-1.0, 0.0)),
     ] {
-        let (u, v) = facing.stream(way);
         let ink = if name == "N" { GOLD } else { DIM };
         let (left, base) = (u.mul_add(23.0, x) - 4.0, v.mul_add(23.0, y) + 6.0);
         label(name, left, base, ink);
