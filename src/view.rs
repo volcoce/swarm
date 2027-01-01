@@ -4,12 +4,13 @@ use crate::{
     canopy::{Canopy, Frame, part_at},
     foliage::{self, stature},
     ground::{SNOW, ground_color, mix, pick, shallow_color, water_color},
-    mapgen::{AREA, Stream, column, hash},
+    hud::{Hud, Sight},
+    mapgen::{Stream, column, hash},
     overview::Overview,
     plants::{Look, Plant},
     player::Player,
     region::Salt,
-    sky::{Fall, Storm, wind_name},
+    sky::{Fall, Storm},
     timber,
     world::{
         BOTTOM, Block, Cell, Direction, Grade, HIGH, LOW, Ore, Province, Region, Rock, TOP,
@@ -28,17 +29,14 @@ pub const WHITE: Color = Color::from_hex(0xff_fc_e5);
 
 /// Height of one level on screen, in tiles.
 const LIFT: f32 = 0.5;
-/// Levels listed above and below the viewed one.
-const RUNGS: i16 = 7;
 /// Opacity of the high ground that hides the player.
 const VEIL: f32 = 0.3;
 
 pub struct View {
     pub grid: bool,
-    pub help: bool,
     pub follow: bool,
     pub zoom: f32,
-    pub blocked: f32,
+    pub hud: Hud,
     pub level: i16,
     /// The whole map, while it is open.
     pub overview: Option<Overview>,
@@ -55,11 +53,10 @@ pub struct View {
 impl Default for View {
     fn default() -> Self {
         Self {
-            grid: true,
-            help: false,
+            grid: false,
             follow: true,
             zoom: 1.0,
-            blocked: 0.0,
+            hud: Hud::default(),
             level: 0,
             overview: None,
             cut: None,
@@ -438,7 +435,6 @@ impl View {
     }
 
     pub fn track(&mut self, world: &World, player: &Player, dt: f32) {
-        self.blocked = (self.blocked - dt).max(0.0);
         self.time = (self.time + dt) % 1_000.0;
         if self.follow {
             self.cut = None;
@@ -565,7 +561,21 @@ impl View {
         let words = self.words(world, (&canopy, &frame), mouse);
         let words = words.or_else(|| hover.map(|(cell, block)| describe(world, cell, block)));
         Self::marks(world, player, &canvas, hover);
-        self.hud(world, player, &words.unwrap_or_default());
+        self.write((world, player), hover, &words.unwrap_or_default());
+    }
+
+    fn write(&self, (world, player): (&World, &Player), hover: Option<(Cell, Block)>, words: &str) {
+        self.hud.draw(
+            world,
+            player,
+            &Sight {
+                zoom: self.zoom,
+                level: self.level,
+                cut: self.cut.is_some(),
+                words,
+                cell: hover.map(|(cell, _)| cell),
+            },
+        );
     }
 
     /// Where the ground lies on the screen.
@@ -694,142 +704,6 @@ impl View {
             canvas.ring(player.cell, block, 2.0, marker(player.cell));
         }
     }
-
-    /// Every level from top to bottom, with the viewed one lit and the player's marked.
-    fn ladder(&self, world: &World, player: &Player) {
-        let d = dpi();
-        let x = screen_width() / d - 80.0;
-        let shown = self.level.saturating_sub(RUNGS)..=self.level.saturating_add(RUNGS);
-        let rows = f32::from(RUNGS).mul_add(2.0, 1.0);
-        draw_rectangle(
-            x * d,
-            71.0 * d,
-            66.0 * d,
-            24.0f32.mul_add(rows, 12.0) * d,
-            INK,
-        );
-        let mut y = 77.0;
-        for z in shown.rev() {
-            if !(BOTTOM..=TOP).contains(&z) {
-                y += 24.0;
-                continue;
-            }
-            let viewed = z == self.level;
-            if viewed {
-                draw_rectangle((x + 6.0) * d, y * d, 54.0 * d, 24.0 * d, GOLD);
-            }
-            let color = if viewed { INK } else { WHITE };
-            label(&level_name(world.rung(z)), x + 14.0, y + 18.0, color);
-            if z == player.cell.2 {
-                draw_circle((x + 48.0) * d, (y + 12.0) * d, 4.0 * d, color);
-            }
-            y += 24.0;
-        }
-    }
-
-    /// The date and the weather, under the name of the planet.
-    fn weather(world: &World, player: &Player) {
-        let (sky, level) = (&world.sky, player.cell.2);
-        let fall = match (sky.storm(level), sky.fall(level)) {
-            (Some(storm), _) => storm.name(),
-            (None, Fall::None) => "Dry",
-            (None, Fall::Rain) => "Rain",
-            (None, Fall::Snow) => "Snow",
-        };
-        let river = match world.river(player.cell) {
-            Some(stage) if stage >= 1.0 => "  ·  River in flood",
-            Some(stage) if stage <= -1.0 => "  ·  River low",
-            _ => "",
-        };
-        let speed = match sky.speed() {
-            1 => "T  Faster".to_owned(),
-            speed => format!("T  Time x{speed}"),
-        };
-        let text = format!(
-            "{}  ·  {}  ·  {} °C  ·  {fall}  ·  {}{river}  ·  {speed}",
-            sky.calendar(),
-            sky.season(),
-            sky.warmth(level).round() + 0.0,
-            wind_name(sky.wind()),
-        );
-        let letters = u8::try_from(text.chars().count()).unwrap_or(u8::MAX);
-        let (d, width) = (dpi(), f32::from(letters).mul_add(9.0, 28.0));
-        draw_rectangle(14.0 * d, 62.0 * d, width * d, 34.0 * d, INK);
-        label(&text, 26.0, 84.0, WHITE);
-    }
-
-    fn hud(&self, world: &World, player: &Player, terrain: &str) {
-        let d = dpi();
-        let bottom = screen_height() / d - 14.0;
-        draw_rectangle(14.0 * d, 14.0 * d, 290.0 * d, 43.0 * d, INK);
-        label("SWARM", 27.0, 41.0, GOLD);
-        label(
-            &format!(
-                "Planet {:05}   {:.0} %",
-                world.anchor.seed,
-                self.zoom * 100.0
-            ),
-            105.0,
-            41.0,
-            WHITE,
-        );
-        Self::weather(world, player);
-        let Cell(col, row, level) = player.cell;
-        let (east, south) = world.way(col, row);
-        let meters = f32::from(level.saturating_add(world.datum)) * AREA;
-        let region = if world.outdoors(player.cell) {
-            world.region(col, row).map_or("", Region::name)
-        } else {
-            "Underground"
-        };
-        let status = format!(
-            "{east}, {south}  ·  {region}  ·  {meters} m above the sea  ·  {} steps  ·  {terrain}",
-            player.steps
-        );
-        let letters = u8::try_from(status.chars().count()).unwrap_or(u8::MAX);
-        let width = f32::from(letters).mul_add(9.0, 28.0).max(590.0);
-        draw_rectangle(14.0 * d, (bottom - 41.0) * d, width * d, 41.0 * d, INK);
-        label(&status, 26.0, bottom - 14.0, WHITE);
-        if screen_width() / d > 700.0 {
-            let x = screen_width() / d - 377.0;
-            draw_rectangle(x * d, 14.0 * d, 363.0 * d, 43.0 * d, INK);
-            label(
-                "Tab  Map  ·  P  Planet  ·  H  Controls",
-                x + 12.0,
-                41.0,
-                WHITE,
-            );
-        }
-        self.ladder(world, player);
-        if self.blocked > 0.0 {
-            draw_rectangle(14.0 * d, (bottom - 88.0) * d, 134.0 * d, 41.0 * d, INK);
-            label("Path blocked", 26.0, bottom - 61.0, GOLD);
-        }
-        if self.help {
-            let x = (screen_width() / d).mul_add(0.5, -174.0);
-            let y = (screen_height() / d).mul_add(0.5, -220.0);
-            draw_rectangle(x * d, y * d, 348.0 * d, 440.0 * d, INK);
-            let mut line = y + 32.0;
-            for text in [
-                "CONTROLS    ·    H to close",
-                "Arrows    Tap to step or hold to walk",
-                "Two arrows    Diagonal",
-                "Left click    Choose a path",
-                "R / F    Cut one level up / down",
-                "Right drag    Pan the view",
-                "Scroll or + / -    Zoom",
-                "Tab    Map of the ground around you",
-                "Space    Recenter     0    Reset zoom",
-                "G    Grid     Esc    Stop",
-                "T    Time faster, then back to normal",
-                "P    Planet, to start somewhere else",
-                "N    New planet",
-            ] {
-                label(text, x + 17.0, line, WHITE);
-                line += 32.0;
-            }
-        }
-    }
 }
 
 /// The player, who hops a little while walking.
@@ -843,14 +717,6 @@ fn walker(player: &Player, canvas: &Canvas, position: (f32, f32, f32)) {
         (player.progress * std::f32::consts::PI).sin() * scale * 0.07
     };
     explorer(at.x, at.y - hop, (scale / 32.0).max(0.82 * dpi()));
-}
-
-fn level_name(level: i16) -> String {
-    if level > 0 {
-        format!("+{level}")
-    } else {
-        level.to_string()
-    }
 }
 
 /// The height of a plant, and whether it is young or old.

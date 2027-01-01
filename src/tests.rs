@@ -1,15 +1,17 @@
 use crate::{
+    camera::Camera,
     chart::{Chart, SIDE},
     direction,
     ground::{ground_color, region_color},
     growth::{Growth, Life, PACE, Site as Kind, Spot, TRUNK},
     mapgen::{
-        AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Summer, Tile, WIDE,
-        Year, column, columns, length,
+        AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Summer, TILE, Tile,
+        WIDE, Year, column, columns, length,
     },
     plants::{Habitat, Home, Layer, Look, Plant, Soil, homes, lands},
     player::Player,
     region::{Salt, Zone},
+    sheets::{district_of, region_of, settle},
     sky::{Fall, Site, Sky},
     timber::{self, DEPTH, SPREAD, Wood},
     view::{cell_at, veil},
@@ -2044,12 +2046,18 @@ fn drainage_follows_the_slope_the_water_and_the_climate() {
     assert!(granite.drainage() < plain);
 }
 
+/// The place suggested on a planet.
+fn suggested(planet: &Planet) -> (f32, f32) {
+    let (x, y) = planet.suggest();
+    (f32::from(x), f32::from(y))
+}
+
 #[test]
 fn the_map_of_a_planet_shows_land_and_sea() {
     let planet = Planet::new(7);
     for chart in [
         Chart::planet(&planet),
-        Chart::country(&planet, planet.suggest()),
+        Chart::around(&planet, suggested(&planet), 32.0),
     ] {
         let bytes = chart.bytes();
         let pixels = usize::from(SIDE).saturating_mul(usize::from(SIDE));
@@ -2530,4 +2538,58 @@ fn each_kind_of_tree_has_its_own_shape() {
     // The same tree keeps its trunk and grows over the years.
     assert!(of("Oak", 12.0).len() < oak.len());
     assert_eq!(oak, of("Oak", 24.0));
+}
+
+/// The map stays under the mouse when it gets closer, on both kinds of planets.
+#[test]
+fn the_map_gets_closer_around_the_mouse() {
+    let earth = Planet::earth().into_iter();
+    for planet in earth.chain([Planet::new(7)]) {
+        let screen = (1_280.0, 800.0);
+        let mut camera = Camera::of(&planet, screen);
+        assert!(camera.whole(&planet));
+        let mouse = (700.0, 330.0);
+        let under = camera.place(&planet, mouse);
+        for _ in 0..8 {
+            camera.push(1.0, mouse);
+            for _ in 0..40 {
+                camera.tick(&planet, screen, 1.0 / 60.0);
+            }
+        }
+        assert!(!camera.whole(&planet));
+        let now = camera.point(&planet, under);
+        let away = length(now.0 - mouse.0, now.1 - mouse.1);
+        // A tile is over a hundred points wide by now.
+        assert!(away < 20.0, "{}: {away}", planet.seed);
+        camera.fly(&planet, under, 4.0);
+        for _ in 0..240 {
+            camera.tick(&planet, screen, 1.0 / 60.0);
+        }
+        let (x, y) = camera.point(&planet, under);
+        assert!((x - 640.0).abs() < 1.0 && (y - 400.0).abs() < 1.0);
+        assert!((camera.span().0 - 4.0).abs() < 0.05);
+    }
+}
+
+/// The player starts where the pin is, as precisely as they have placed it.
+#[test]
+fn the_start_is_close_to_the_pin() {
+    for planet in planets().take(3) {
+        let middle = suggested(planet);
+        for (away, around) in [(0.0, 120_000.0), (1.2, 20_000.0), (0.7, 100.0)] {
+            let place = (middle.0 + away, middle.1 - away);
+            if !planet.habitable((column(place.0).unwrap_or(0), column(place.1).unwrap_or(0))) {
+                continue;
+            }
+            let tile = region_of(planet, place);
+            let cell = district_of(planet, tile, place);
+            assert!(cell.0.abs() <= INNER && cell.1.abs() <= INNER);
+            let atlas = settle(planet, place, around, None);
+            let (u, v) = atlas.whereabouts(atlas.anchor((0, 0)).at(0, 0));
+            let meters = length(u - place.0, v - place.1) * TILE;
+            // Water under the pin sends the player elsewhere in the same district.
+            let most = around.mul_add(1.5, 12_000.0);
+            assert!(meters < most, "{}: {meters}", planet.seed);
+        }
+    }
 }

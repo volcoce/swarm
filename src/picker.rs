@@ -1,352 +1,619 @@
-//! The map of the planet, then of a region and of a district, where the player picks the place to
-//! live in.
+//! The map of the planet, where the player picks the place to live in. It is a single map: the
+//! wheel goes closer, dragging moves it, a click puts the pin down and the game starts there.
 
 use crate::{
-    chart::{self, Chart},
+    camera::{Camera, Point, within},
     flow::Flow,
+    hud::{letters, panel, plate},
     layers::{Layer, Legend, along},
     mapgen::{
-        Atlas, Climate, Frame, HALF, HIGH, INNER, LIMIT, LOW, Planet, Scene, Tile, WIDE, column,
-        columns, hash,
+        Atlas, Climate, HALF, INNER, LEVEL, Planet, Scene, TILE, Tile, Year, column, columns, hash,
+        length,
     },
-    overview::scene_color,
+    sheets::{Sheets, lay, region_of, settle, texture},
     view::{GOLD, INK, WHITE, dpi, label},
-    world::{Direction, Province, Region},
+    world::{Direction, Province, Region, World},
 };
 use macroquad::prelude::{
-    Color, DrawTextureParams, FilterMode, Texture2D, clear_background, draw_line, draw_rectangle,
-    draw_rectangle_lines, draw_texture_ex, get_frame_time, screen_height, screen_width, vec2,
+    Color, KeyCode, MouseButton, Texture2D, clear_background, draw_circle, draw_line,
+    draw_rectangle, draw_triangle, is_key_pressed, is_mouse_button_down, is_mouse_button_pressed,
+    is_mouse_button_released, screen_height, screen_width, vec2,
+};
+use std::sync::{
+    Arc,
+    mpsc::{Receiver, TryRecvError, channel},
 };
 
-use std::sync::Arc;
-
 const SIDE: u16 = 512;
-/// Width of the column of text, and the space around the map.
-const PANEL: f32 = 400.0;
-const MARGIN: f32 = 20.0;
-const HEAD: f32 = 48.0;
 /// Tiles between two arrows of the plates.
 const ARROWS: i16 = 30;
-/// Seconds before a held arrow repeats, and between two steps.
-const WAIT: f32 = 0.3;
-const PACE: f32 = 0.05;
+/// Width of the card about the pin, and of the panel for debugging.
+const CARD: f32 = 292.0;
+const PANEL: f32 = 380.0;
+const MARGIN: f32 = 14.0;
+/// Points on the screen that a click may miss by, and that the mouse moves before it drags.
+const MISS: f32 = 14.0;
+const STILL: f32 = 5.0;
+/// Seconds between the two parts of a double click.
+const TWICE: f32 = 0.35;
+/// Lengths of 80 km on the screen under which the ground is read from the region.
+const NEAR: f32 = 4.5;
+/// Points that the arrows move the map by in a second.
+const PAN: f32 = 700.0;
+/// The land furthest from the click where the player may start, in meters.
+const FREE: f32 = 120_000.0;
+/// Lengths of 80 km shown around a place that was found for the player.
+const AROUND: f32 = 40.0;
+const EDGE: Color = Color::from_hex(0x2c_46_4b);
+
+/// What the player asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Wish {
+    Start,
+    Random,
+    Planet,
+    Earth,
+    Debug,
+    Back,
+}
+
+/// The place where the player would start.
+struct Pin {
+    place: Point,
+    /// How far from it the start may be, in meters.
+    around: f32,
+    name: &'static str,
+    lines: Vec<String>,
+}
+
+/// The ground at a place, as far as the map knows it.
+struct Ground {
+    name: &'static str,
+    dry: bool,
+    year: Year,
+}
+
+/// The ground that is being made, and the world on it.
+pub type Ready = (Atlas, World);
 
 pub struct Picker {
-    texture: Texture2D,
-    /// The country around the place chosen on the planet.
-    country: Option<Frame>,
-    /// The region and the district that were entered so far.
-    views: Vec<Scene>,
-    /// The tile or the cell in the middle of the next view.
-    pub spot: (i16, i16),
+    camera: Camera,
+    sheets: Sheets,
+    pin: Option<Pin>,
+    /// Where the player is in the game that waits.
+    home: Option<Point>,
     layer: Layer,
-    /// The moving air or water, if the layer shows it.
+    /// The drawing of the layer, and the moving air or water on it.
+    cause: Option<Texture2D>,
     flow: Option<Flow>,
-    /// Whether the player can live there.
-    pub fine: bool,
     facts: Vec<String>,
-    /// The most common climates of the area.
     climates: Vec<Climate>,
-    /// Left, top, width and height of the button, on the last frame.
-    button: (f32, f32, f32, f32),
-    /// Time until a held arrow moves the area again.
-    pause: f32,
+    /// Left, top, width and height of the buttons, on the last frame.
+    buttons: Vec<(Wish, [f32; 4])>,
+    /// Height of the card about the pin.
+    card: f32,
+    /// Where the mouse was pressed, and whether it has moved the map since.
+    pressed: Option<(Point, bool)>,
+    mouse: Point,
+    /// Seconds since the last click.
+    since: f32,
+    /// Places found for the player so far.
+    found: i16,
+    starting: Option<Receiver<Ready>>,
+}
+
+fn screen() -> Point {
+    (screen_width(), screen_height())
 }
 
 impl Picker {
-    pub fn of(planet: &Planet, spot: (i16, i16)) -> Self {
+    /// The whole planet with a good place, or the ground around the player who is already there.
+    pub fn of(planet: &Planet, home: Option<Point>) -> Self {
         let mut picker = Self {
-            texture: paint(planet, Layer::Regions),
-            country: None,
+            camera: Camera::of(planet, screen()),
+            sheets: Sheets::of(planet),
+            pin: None,
+            home,
             layer: Layer::Regions,
-            views: Vec::new(),
+            cause: None,
             flow: None,
-            spot,
-            fine: true,
             facts: Vec::new(),
             climates: Vec::new(),
-            button: (0.0, 0.0, 0.0, 0.0),
-            pause: 0.0,
+            buttons: Vec::new(),
+            card: 0.0,
+            pressed: None,
+            mouse: (-1.0, -1.0),
+            since: TWICE,
+            found: 0,
+            starting: None,
         };
-        picker.choose(planet, spot);
+        if let Some(place) = home {
+            picker.camera.jump(planet, place, AROUND);
+        } else {
+            let (x, y) = planet.suggest();
+            picker.put(planet, (f32::from(x), f32::from(y)), FREE);
+        }
         picker
     }
 
-    fn choose(&mut self, planet: &Planet, (x, y): (i16, i16)) {
-        let limit = if self.views.is_empty() { LIMIT } else { INNER };
-        let inside = |v: i16| v.clamp(limit.saturating_neg(), limit);
-        self.spot = (inside(x), inside(y));
-        if let Some(view) = self.views.last() {
-            self.fine = view.habitable(self.spot);
-            self.climates = Vec::new();
-            self.facts = close_facts(planet, view, self.spot);
-        } else {
-            self.fine = planet.habitable(self.spot);
-            self.climates = climates(planet, self.spot);
-            self.facts = facts(planet, self.spot, &self.climates);
-        }
-    }
-
-    /// Whether the next step is the ground itself.
-    pub fn last(&self) -> bool {
-        self.views.len() == 2
-    }
-
-    /// Looks closer at the chosen place. Gives the place to live in once it is close enough.
-    pub fn enter(&mut self, planet: &Arc<Planet>) -> Option<Atlas> {
-        if self.views.is_empty() && self.country.is_none() {
-            self.visit(planet, self.spot);
+    /// The region under a place, once the map is close enough to show it.
+    fn region(&self, planet: &Planet, place: Point) -> Option<(Arc<Scene>, Direction)> {
+        if self.camera.span().0 > NEAR {
             return None;
         }
-        if self.last() {
-            let district = self.views.pop()?;
-            let region = self.views.pop()?;
-            return Some(Atlas::new(Arc::clone(planet), region, district, self.spot));
+        let view = self.sheets.region(region_of(planet, place))?;
+        let (x, y) = view.frame.cell(place);
+        let inside = |v: f32| column(v).filter(|v| v.abs() <= 250);
+        let cell = (inside(x)?, inside(y)?);
+        Some((view, cell))
+    }
+
+    fn ground(&self, planet: &Planet, place: Point) -> Ground {
+        let (u, v) = place;
+        if let Some((view, (x, y))) = self.region(planet, place) {
+            let (region, _) = view.biome(planet, x, y);
+            return Ground {
+                name: region.name(),
+                dry: !view.salt(x, y) && view.lake.get(x, y) != Some(true),
+                year: view.year(planet, x, y),
+            };
         }
-        let next = match self.views.last() {
-            Some(view) => view.closer(planet, self.spot),
-            None => Scene::region(planet, self.spot),
-        };
-        self.texture = paint_view(planet, &next);
-        self.flow = None;
-        let spot = next.suggest(planet);
-        self.views.push(next);
-        self.choose(planet, spot);
-        None
-    }
-
-    /// Shows the country around a tile.
-    fn visit(&mut self, planet: &Planet, tile: (i16, i16)) {
-        self.texture = drawn(&Chart::country(planet, tile));
-        self.flow = None;
-        self.country = Some(planet.frame(tile, WIDE));
-        self.choose(planet, tile);
-    }
-
-    /// Goes back to the wider view, if there is one.
-    pub fn leave(&mut self, planet: &Planet) -> bool {
-        let Some(view) = self.views.pop() else {
-            if self.country.take().is_none() {
-                return false;
-            }
-            self.texture = paint(planet, self.layer);
-            self.flow = self.layer.field(planet).map(Flow::new);
-            self.choose(planet, self.spot);
-            return true;
-        };
-        if let Some(wider) = self.views.last() {
-            self.texture = paint_view(planet, wider);
-            self.choose(planet, view.place.region);
+        let finest = self.camera.grain() / TILE;
+        let at = |u, v| planet.land.at(u, v, finest);
+        let spot = at(u, v);
+        let high = |u, v| at(u, v).height.max(0.0);
+        let step = finest.max(0.02);
+        let slope = length(
+            high(u + step, v) - spot.height,
+            high(u, v + step) - spot.height,
+        ) / (step * TILE);
+        let name = if spot.sea {
+            if planet.icy(u, v) { "Sea ice" } else { "Sea" }
+        } else if spot.lake {
+            "Lake"
         } else {
-            self.visit(planet, view.place.tile);
+            planet.biome_at(place, spot.height, slope).name()
+        };
+        Ground {
+            name,
+            dry: !spot.sea && !spot.lake,
+            year: planet.year_at(u, v, spot.height.max(0.0) / LEVEL),
         }
+    }
+
+    /// Puts the pin on a place, or on the closest land if the player has just missed it.
+    fn put(&mut self, planet: &Planet, place: Point, around: f32) {
+        let (wide, high) = self.camera.tile(planet);
+        let step = MISS * dpi() / 4.0;
+        let close = (0..=4_u8).flat_map(|ring| {
+            (0..16_u8).map(move |turn| {
+                let angle = f32::from(turn) * std::f32::consts::TAU / 16.0;
+                let far = f32::from(ring) * step;
+                (
+                    (angle.cos() * far).mul_add(1.0 / wide, place.0),
+                    (angle.sin() * far).mul_add(1.0 / high, place.1),
+                )
+            })
+        });
+        let found = close
+            .filter(|place| within(*place))
+            .map(|place| (place, self.ground(planet, place)))
+            .find(|(_, ground)| ground.dry);
+        self.pin = found.map(|(place, Ground { name, year, .. })| {
+            // Adding zero turns -0 into 0.
+            let degrees = |warmth: f32| warmth.round() + 0.0;
+            Pin {
+                place,
+                around,
+                name,
+                lines: vec![
+                    format!(
+                        "Winter {} °C, summer {} °C",
+                        degrees(year.coldest()),
+                        degrees(year.warmest())
+                    ),
+                    format!("{} mm of rain a year", (year.rain() / 10.0).round() * 10.0),
+                ],
+            }
+        });
+        self.learn(planet);
+    }
+
+    /// Everything about the pin, for debugging.
+    fn learn(&mut self, planet: &Planet) {
+        self.facts.clear();
+        self.climates.clear();
+        let Some(pin) = &self.pin else {
+            return;
+        };
+        let near = |v: f32| column(v).unwrap_or(0);
+        let tile = (near(pin.place.0), near(pin.place.1));
+        self.climates = climates(planet, tile);
+        self.facts = match self.region(planet, pin.place) {
+            Some((view, (x, y))) => {
+                let inside = |v: i16| v.clamp(INNER.saturating_neg(), INNER);
+                close_facts(planet, &view, (inside(x), inside(y)))
+            }
+            None => facts(planet, tile, &self.climates),
+        };
+    }
+
+    /// Finds another place where one can live, and shows it.
+    fn wander(&mut self, planet: &Planet) {
+        for _ in 0..2_000 {
+            self.found = self.found.wrapping_add(1);
+            let [a, b, c, d] = hash(self.found, 0, planet.seed);
+            let along = |bytes| f32::from(i16::from_le_bytes(bytes)) / 32_768.0 * 230.0;
+            let tile = (along([a, b]).round(), along([c, d]).round());
+            let at = (column(tile.0).unwrap_or(0), column(tile.1).unwrap_or(0));
+            let mild = planet.year_at(tile.0, tile.1, 0.0).warmest() > 9.0;
+            if mild && planet.spacious(at) {
+                self.put(planet, tile, FREE);
+                self.camera.fly(planet, tile, AROUND);
+                return;
+            }
+        }
+    }
+
+    /// Shows another cause of the biomes.
+    fn turn(&mut self, planet: &Planet, layer: Layer) {
+        self.layer = layer;
+        self.cause = (layer != Layer::Regions).then(|| {
+            let colors =
+                columns().flat_map(|(x, y)| -> [u8; 4] { layer.color(planet, x, y).into() });
+            texture(SIDE, &colors.collect::<Vec<u8>>())
+        });
+        self.flow = layer.field(planet).map(Flow::new);
+    }
+
+    /// Starts to make the ground at the pin.
+    fn start(&mut self, planet: &Arc<Planet>) {
+        let Some(pin) = &self.pin else {
+            return;
+        };
+        let (place, around) = (pin.place, pin.around);
+        let region = self.sheets.region(region_of(planet, place));
+        let (send, ready) = channel();
+        let maker = Arc::clone(planet);
+        std::thread::spawn(move || {
+            let atlas = settle(&maker, place, around, region);
+            let world = World::new(&atlas);
+            send.send((atlas, world))
+        });
+        self.starting = Some(ready);
+        // The map goes down to the place in the meantime.
+        self.camera.fly(planet, place, 0.0);
+    }
+
+    /// Starts at once where the pin is, to check that everything works.
+    pub fn hurry(&mut self, planet: &Arc<Planet>) {
+        if self.starting.is_none() {
+            self.start(planet);
+        }
+    }
+
+    /// The ground that was asked for, once it is made.
+    pub fn ready(&mut self) -> Option<Ready> {
+        match self.starting.as_ref()?.try_recv() {
+            Ok(ready) => Some(ready),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => {
+                self.starting = None;
+                None
+            }
+        }
+    }
+
+    /// Goes one step back. Gives false if there is none left.
+    fn back(&mut self, planet: &Planet) -> bool {
+        if self.starting.take().is_some() {
+            self.camera.fly(planet, self.camera.middle, AROUND);
+            return true;
+        }
+        if self.home.is_some() || self.camera.whole(planet) {
+            return false;
+        }
+        self.camera
+            .fly(planet, self.camera.middle, f32::from(SIDE) * 2.0);
         true
     }
 
-    /// Shows another cause of the regions.
-    pub fn turn(&mut self, planet: &Planet) {
-        if self.country.is_some() {
-            return;
-        }
-        self.layer = self.layer.next();
-        self.texture = paint(planet, self.layer);
-        self.flow = self.layer.field(planet).map(Flow::new);
-    }
-
-    /// Moves the area with the arrows.
+    /// The keys, then the mouse.
     pub fn steer(
         &mut self,
-        planet: &Planet,
+        planet: &Arc<Planet>,
         held: Option<Direction>,
-        pressed: Option<Direction>,
+        (notches, mouse): (f32, Point),
+        debug: bool,
         dt: f32,
-    ) {
-        self.pause -= dt;
-        let Some((dx, dy)) = pressed
-            .or(held)
-            .filter(|_| pressed.is_some() || self.pause <= 0.0)
-        else {
-            return;
-        };
-        self.pause = if pressed.is_some() { WAIT } else { PACE };
-        let (x, y) = self.spot;
-        self.choose(planet, (x.saturating_add(dx), y.saturating_add(dy)));
-    }
-
-    /// Moves the area to the tile under the mouse.
-    pub fn click(&mut self, planet: &Planet, mouse: (f32, f32)) {
-        let (left, top, wide, high) = self.frame(planet);
-        let share = |place: f32, start: f32, side: f32| (place - start) / side;
-        let (x, y) = (share(mouse.0, left, wide), share(mouse.1, top, high));
-        if !(0.0..1.0).contains(&x) || !(0.0..1.0).contains(&y) {
-            return;
+    ) -> Option<Wish> {
+        let moved = (mouse.0 - self.mouse.0, mouse.1 - self.mouse.1);
+        self.mouse = mouse;
+        self.since += dt;
+        let mut wish = [
+            (KeyCode::Enter, Wish::Start),
+            (KeyCode::KpEnter, Wish::Start),
+            (KeyCode::R, Wish::Random),
+            (KeyCode::N, Wish::Planet),
+            (KeyCode::E, Wish::Earth),
+            (KeyCode::Escape, Wish::Back),
+            (KeyCode::P, Wish::Back),
+        ]
+        .into_iter()
+        .find_map(|(key, wish)| is_key_pressed(key).then_some(wish));
+        if is_mouse_button_pressed(MouseButton::Left) {
+            if let Some(button) = self.button(mouse) {
+                wish = Some(button);
+            } else if self.starting.is_none() && !self.covered(mouse) {
+                self.pressed = Some((mouse, false));
+            }
         }
-        let cell = |v: f32| v.mul_add(f32::from(SIDE), f32::from(LOW));
-        let country = self.country.filter(|_| self.views.is_empty());
-        let (x, y) = country.map_or_else(
-            || (cell(x).floor(), cell(y).floor()),
-            |country| country.place(cell(x), cell(y)),
-        );
-        let near = |v: f32| column(v.clamp(f32::from(LOW), f32::from(HIGH))).unwrap_or(0);
-        self.choose(planet, (near(x), near(y)));
-    }
-
-    /// Left, top, width and height of the map on the screen. The map of the Earth is twice as wide
-    /// as it is high.
-    fn frame(&self, planet: &Planet) -> (f32, f32, f32, f32) {
-        let d = dpi();
-        let high = (HEAD + MARGIN).mul_add(-d, screen_height()).max(1.0);
-        let wide = (PANEL + MARGIN).mul_add(-d, screen_width()).max(1.0);
-        let (left, top) = (MARGIN * d, HEAD * d);
-        if planet.real && self.country.is_none() {
-            let wide = wide.min(high * 2.0);
-            return (left, top, wide, wide * 0.5);
+        if self.starting.is_none() {
+            if notches != 0.0 {
+                self.camera.push(notches * 0.5, mouse);
+            }
+            if let Some((x, y)) = held {
+                let step = PAN * dpi() * dt;
+                let way = (f32::from(x) * -step, f32::from(y) * -step);
+                self.camera.drag(planet, way);
+            }
+            self.grab(planet, mouse, moved);
+            if debug && is_key_pressed(KeyCode::V) {
+                self.turn(planet, self.layer.next());
+            }
         }
-        let side = wide.min(high);
-        (left, top, side, side)
-    }
-
-    /// The middle and the half sides of the next view, in cells of this one.
-    fn target(&self, planet: &Planet) -> ((f32, f32), (f32, f32)) {
-        let (x, y) = (f32::from(self.spot.0), f32::from(self.spot.1));
-        if let Some(view) = self.views.last() {
-            let half = f32::from(view.reach());
-            return ((x, y), (half, half));
+        if !debug && self.layer != Layer::Regions {
+            self.turn(planet, Layer::Regions);
         }
-        if let Some(country) = self.country {
-            let half = f32::from(HALF) * WIDE;
-            return (country.cell((x, y)), (half, half));
+        self.camera.tick(planet, screen(), dt);
+        self.sheets.tick(planet, &self.camera, dt);
+        if let Some(pin) = &mut self.pin {
+            // Seen from closer, the pin means this very place.
+            pin.around = pin.around.min(self.camera.grain() * MISS * dpi());
         }
-        let (across, down) = planet.stretch(self.spot.1);
-        let half = 256.0 / WIDE;
-        ((x, y), (half * across, half * down))
-    }
-
-    /// Whether the mouse is on the button that starts the game.
-    pub fn on_button(&self, mouse: (f32, f32)) -> bool {
-        let (x, y, wide, high) = self.button;
-        self.fine && (x..x + wide).contains(&mouse.0) && (y..y + high).contains(&mouse.1)
-    }
-
-    pub fn draw(&mut self, planet: &Planet, playing: bool) {
-        let d = dpi();
-        clear_background(INK);
-        let (left, top, wide, high) = self.frame(planet);
-        let stretch = DrawTextureParams {
-            dest_size: Some(vec2(wide, high)),
-            ..DrawTextureParams::default()
-        };
-        let plain = Color::new(1.0, 1.0, 1.0, 1.0);
-        draw_texture_ex(&self.texture, left, top, plain, stretch.clone());
         if let Some(flow) = &mut self.flow {
-            flow.tick(get_frame_time());
-            draw_texture_ex(&flow.texture, left, top, plain, stretch);
+            flow.tick(dt);
         }
-        let tile = (wide / f32::from(SIDE), high / f32::from(SIDE));
-        if self.country.is_none() {
-            self.arrows(planet, (left, top), tile);
+        match wish? {
+            Wish::Start if self.starting.is_none() => self.start(planet),
+            Wish::Random if self.starting.is_none() => self.wander(planet),
+            Wish::Back if self.back(planet) => {}
+            Wish::Start | Wish::Random => {}
+            wish => return Some(wish),
         }
-        self.outline(planet, (left, top), tile);
-        let heading = if planet.real {
+        None
+    }
+
+    /// Drags the map, or puts the pin down where the mouse has not moved.
+    fn grab(&mut self, planet: &Planet, mouse: Point, moved: Point) {
+        let Some((from, dragged)) = self.pressed else {
+            return;
+        };
+        let away = length(mouse.0 - from.0, mouse.1 - from.1);
+        if is_mouse_button_down(MouseButton::Left) {
+            if dragged {
+                self.camera.drag(planet, moved);
+            } else if away > STILL * dpi() {
+                self.camera
+                    .drag(planet, (mouse.0 - from.0, mouse.1 - from.1));
+                self.pressed = Some((from, true));
+            }
+        }
+        if is_mouse_button_released(MouseButton::Left) {
+            self.pressed = None;
+            if dragged {
+                return;
+            }
+            if self.since < TWICE {
+                self.camera.push(2.0, mouse);
+                self.since = TWICE;
+                return;
+            }
+            self.since = 0.0;
+            let around = (self.camera.grain() * MISS * dpi()).min(FREE);
+            let place = self.camera.place(planet, mouse);
+            self.put(planet, place, around);
+        }
+    }
+
+    fn button(&self, mouse: Point) -> Option<Wish> {
+        self.buttons
+            .iter()
+            .find(|(_, [x, y, wide, high])| {
+                (*x..x + wide).contains(&mouse.0) && (*y..y + high).contains(&mouse.1)
+            })
+            .map(|(wish, _)| *wish)
+    }
+
+    /// Whether the card about the pin hides the map there.
+    fn covered(&self, (x, y): Point) -> bool {
+        let (x, y) = (x / dpi() - MARGIN, y / dpi() - MARGIN);
+        x < CARD && y < self.card
+    }
+
+    pub fn draw(&mut self, planet: &Planet, debug: bool) {
+        clear_background(INK);
+        self.sheets.draw(planet, &self.camera);
+        let whole = [-256.5, -256.5, 255.5, 255.5];
+        if let Some(cause) = &self.cause {
+            lay(cause, whole, 1.0, (planet, &self.camera));
+        }
+        if let Some(flow) = &self.flow {
+            lay(&flow.texture, whole, 1.0, (planet, &self.camera));
+        }
+        self.arrows(planet);
+        if let Some(place) = self.home {
+            let (x, y) = self.camera.point(planet, place);
+            plate("You are here", x / dpi() + 12.0, y / dpi() - 12.0, WHITE);
+            draw_circle(x, y, 6.0 * dpi(), INK);
+            draw_circle(x, y, 4.0 * dpi(), WHITE);
+        }
+        if let Some(pin) = &self.pin {
+            needle(self.camera.point(planet, pin.place));
+        }
+        self.buttons.clear();
+        self.card(planet);
+        self.keys(planet, debug);
+        self.ruler();
+        if debug {
+            self.causes();
+        }
+        self.hint(planet);
+    }
+
+    /// The name of the ground under the mouse.
+    fn hint(&self, planet: &Planet) {
+        let over = self.button(self.mouse).is_some() || self.covered(self.mouse);
+        let over = over || self.starting.is_some();
+        if over || self.pressed.is_some_and(|(_, dragged)| dragged) {
+            return;
+        }
+        let place = self.camera.place(planet, self.mouse);
+        if within(place) {
+            let Ground { name, .. } = self.ground(planet, place);
+            let (x, y) = (self.mouse.0 / dpi(), self.mouse.1 / dpi());
+            let wide = letters(name);
+            let x = (x + 16.0).min(screen_width() / dpi() - wide - MARGIN);
+            plate(name, x, y + 14.0, WHITE);
+        }
+    }
+
+    /// What the player should know about the pin, and the button that starts the game.
+    fn card(&mut self, planet: &Planet) {
+        let (x, mut y) = (MARGIN, MARGIN);
+        let lines = self.pin.as_ref().map_or(1, |pin| pin.lines.len());
+        let rows = f32::from(u8::try_from(lines).unwrap_or(0));
+        let high = if self.pin.is_some() { 120.0 } else { 62.0 };
+        self.card = rows.mul_add(24.0, high);
+        panel(x, y, CARD, self.card);
+        let title = if planet.real {
             "Earth".to_owned()
         } else {
             format!("Planet {:05}", planet.seed)
         };
-        label(&heading, MARGIN, 31.0, GOLD);
-        label(
-            match self.views.len() {
-                0 if self.country.is_none() => "Click or use the arrows to choose a country",
-                0 => "Country of 2600 km. Choose a region",
-                1 => "Region of 330 km. Choose a district",
-                _ => "District of 20 km. Choose the place to live",
-            },
-            MARGIN + 150.0,
-            31.0,
-            WHITE,
-        );
-        let panel = (left + wide) / d + MARGIN;
-        let mut line = if self.country.is_none() {
-            self.legend(panel, HEAD + 20.0)
-        } else {
-            HEAD + 20.0
+        label(&title, x + 14.0, y + 26.0, Color::from_hex(0x9d_b4_b2));
+        y += 52.0;
+        let Some(pin) = &self.pin else {
+            label("Click on land to start there", x + 14.0, y, WHITE);
+            return;
         };
-        for text in &self.facts {
-            label(text, panel, line, WHITE);
-            line += 25.0;
+        label(pin.name, x + 14.0, y, GOLD);
+        for line in &pin.lines {
+            y += 24.0;
+            label(line, x + 14.0, y, WHITE);
         }
-        line += 14.0;
-        let (note, color) = if self.fine {
-            (
-                if self.last() {
-                    "Enter or click    Play here"
-                } else {
-                    "Enter or click    Look closer"
-                },
-                GOLD,
-            )
+        y += 18.0;
+        let text = if self.starting.is_some() {
+            "Creating the ground..."
         } else {
-            ("Too little land here", WHITE)
+            "Start here        Enter"
         };
-        if self.fine {
-            let width = MARGIN.mul_add(-2.0, PANEL);
-            let edge = Color::from_hex(0x2c_46_4b);
-            self.button = (panel * d, (line - 24.0) * d, width * d, 36.0 * d);
-            let (x, y, wide, high) = self.button;
-            draw_rectangle(x, y, wide, high, edge);
-        }
-        label(
-            note,
-            panel + if self.fine { 12.0 } else { 0.0 },
-            line,
-            color,
-        );
-        line += 42.0;
-        let mut keys = vec!["N    Another planet"];
+        self.press(Wish::Start, text, [x + 12.0, y, CARD - 24.0, 36.0]);
+    }
+
+    /// A button with its words.
+    fn press(&mut self, wish: Wish, text: &str, [x, y, wide, high]: [f32; 4]) {
+        let d = dpi();
+        let place = [x * d, y * d, wide * d, high * d];
+        self.buttons.push((wish, place));
+        let over = self.button(self.mouse) == Some(wish);
+        let (back, ink) = match (wish, over) {
+            (Wish::Start, _) if self.starting.is_some() => (EDGE, WHITE),
+            (Wish::Start, false) => (GOLD, INK),
+            (Wish::Start, true) => (WHITE, INK),
+            (_, true) => (EDGE, WHITE),
+            (_, false) => (Color::new(INK.r, INK.g, INK.b, 0.8), WHITE),
+        };
+        draw_rectangle(x * d, y * d, wide * d, high * d, back);
+        label(text, x + 12.0, high.mul_add(0.5, y) + 6.0, ink);
+    }
+
+    /// The other things that the player can do, along the bottom.
+    fn keys(&mut self, planet: &Planet, debug: bool) {
+        let y = screen_height() / dpi() - MARGIN - 32.0;
+        let mut x = MARGIN;
+        let mut keys = vec![
+            (Wish::Random, "R  Random place"),
+            (Wish::Planet, "N  New planet"),
+        ];
         if !planet.real {
-            keys.push("E    The real Earth");
+            keys.push((Wish::Earth, "E  Earth"));
         }
-        if self.country.is_some() {
-            keys.push("Esc    Back to the wider map");
-        } else if playing {
-            keys.push("Esc    Back to the game");
+        if self.starting.is_some() {
+            keys = vec![(Wish::Back, "Esc  Cancel")];
+        } else if self.home.is_some() {
+            keys.push((Wish::Back, "Esc  Back to the game"));
+        } else if !self.camera.whole(planet) {
+            keys.push((Wish::Back, "Esc  Whole planet"));
         }
-        for key in keys {
-            label(key, panel, line, WHITE);
-            line += 28.0;
+        if debug {
+            keys.push((Wish::Debug, "I  Close debug"));
+        }
+        for (wish, text) in keys {
+            let wide = letters(text);
+            self.press(wish, text, [x, y, wide, 32.0]);
+            x += wide + 8.0;
+        }
+        if self.camera.whole(planet) && self.starting.is_none() {
+            let text = "Scroll to zoom, drag to move, click to choose";
+            plate(text, MARGIN, y - 38.0, WHITE);
         }
     }
 
-    /// The frame around the next view.
-    fn outline(&self, planet: &Planet, (left, top): (f32, f32), tile: (f32, f32)) {
+    /// A length to compare with.
+    fn ruler(&self) {
         let d = dpi();
-        let (middle, half) = self.target(planet);
-        let edge =
-            |v: f32, limit: f32, start: f32, tile: f32| (v.clamp(0.0, limit)).mul_add(tile, start);
-        let side = f32::from(SIDE);
-        let line = |v: f32| v - f32::from(LOW) + 0.5;
+        let each = self.camera.grain() * d / 1_000.0;
+        let mut length = 0.1_f32;
+        for step in [2.0, 2.5, 2.0].into_iter().cycle().take(18) {
+            if length * step / each > 150.0 {
+                break;
+            }
+            length *= step;
+        }
+        let wide = length / each;
         let (x, y) = (
-            edge(line(middle.0 - half.0), side, left, tile.0),
-            edge(line(middle.1 - half.1), side, top, tile.1),
+            screen_width() / d - MARGIN - wide.max(80.0) - 20.0,
+            screen_height() / d - MARGIN - 40.0,
         );
-        let (right, down) = (
-            edge(line(middle.0 + half.0), side, left, tile.0),
-            edge(line(middle.1 + half.1), side, top, tile.1),
+        panel(x, y, wide.max(80.0) + 20.0, 40.0);
+        label(
+            &format!("{} km", (length * 10.0).round() / 10.0),
+            x + 10.0,
+            y + 20.0,
+            WHITE,
         );
-        for (grow, thick, color) in [(3.0, 6.0, INK), (2.0, 3.0, GOLD)] {
-            let grow = grow * d;
-            draw_rectangle_lines(
-                x - grow,
-                y - grow,
-                grow.mul_add(2.0, right - x),
-                grow.mul_add(2.0, down - y),
-                thick * d,
-                color,
-            );
+        draw_rectangle((x + 10.0) * d, (y + 28.0) * d, wide * d, 3.0 * d, WHITE);
+    }
+
+    /// The layers and all the facts about the pin.
+    fn causes(&self) {
+        let x = screen_width() / dpi() - MARGIN - PANEL;
+        let lines = f32::from(u8::try_from(self.facts.len()).unwrap_or(0));
+        panel(x, MARGIN, PANEL, lines.mul_add(23.0, 200.0));
+        let x = x + 14.0;
+        let mut line = self.legend(x, MARGIN + 26.0);
+        let (wide, high) = self.camera.span();
+        let (u, v) = self.camera.middle;
+        for text in [
+            format!("View  {u:.2}, {v:.2}"),
+            format!(
+                "{:.0} x {:.0} km{}",
+                wide * 81.92,
+                high * 81.92,
+                if self.sheets.busy() { ", drawing" } else { "" }
+            ),
+        ]
+        .iter()
+        .chain(&self.facts)
+        {
+            label(text, x, line, WHITE);
+            line += 23.0;
         }
     }
 
     /// The way of the plates.
-    fn arrows(&self, planet: &Planet, (left, top): (f32, f32), tile: (f32, f32)) {
+    fn arrows(&self, planet: &Planet) {
         let d = dpi();
         for (x, y) in columns().filter(|(x, y)| {
             x.abs().max(y.abs()) < 240
@@ -356,10 +623,7 @@ impl Picker {
             let Some((east, south)) = self.layer.drift(planet, x, y) else {
                 continue;
             };
-            let at = |v: i16, start: f32, tile: f32| {
-                (f32::from(v) - f32::from(LOW)).mul_add(tile, start)
-            };
-            let (x, y) = (at(x, left, tile.0), at(y, top, tile.1));
+            let (x, y) = self.camera.point(planet, (f32::from(x), f32::from(y)));
             let (east, south) = (east * 9.0 * d, south * 9.0 * d);
             let end = (x + east, y + south);
             draw_line(x - east, y - south, end.0, end.1, 1.5 * d, WHITE);
@@ -421,36 +685,22 @@ impl Picker {
     }
 }
 
-fn drawn(chart: &Chart) -> Texture2D {
-    let texture = Texture2D::from_rgba8(chart::SIDE, chart::SIDE, &chart.bytes());
-    texture.set_filter(FilterMode::Linear);
-    texture
-}
-
-/// Draws a layer of the whole planet once.
-fn paint(planet: &Planet, layer: Layer) -> Texture2D {
-    if layer == Layer::Regions {
-        return drawn(&Chart::planet(planet));
+/// A pin whose point touches the place.
+fn needle((x, y): Point) {
+    let d = dpi();
+    for (size, color) in [(11.0, INK), (8.5, GOLD)] {
+        let size = size * d;
+        let top = 22.0f32.mul_add(-d, y);
+        draw_circle(x, top, size, color);
+        let foot = 11.0f32.mul_add(d, -size).mul_add(-1.6, y);
+        draw_triangle(
+            vec2(size.mul_add(-0.85, x), size.mul_add(0.52, top)),
+            vec2(size.mul_add(0.85, x), size.mul_add(0.52, top)),
+            vec2(x, foot),
+            color,
+        );
     }
-    let colors: Vec<u8> = columns()
-        .flat_map(|(x, y)| -> [u8; 4] { layer.color(planet, x, y).into() })
-        .collect();
-    let texture = Texture2D::from_rgba8(SIDE, SIDE, &colors);
-    texture.set_filter(FilterMode::Linear);
-    texture
-}
-
-/// Draws a region or a district once.
-fn paint_view(planet: &Planet, view: &Scene) -> Texture2D {
-    let colors: Vec<u8> = columns()
-        .flat_map(|(x, y)| -> [u8; 4] {
-            let [shade, ..] = hash(x, y, planet.seed);
-            scene_color(planet, view, (x, y), shade).into()
-        })
-        .collect();
-    let texture = Texture2D::from_rgba8(SIDE, SIDE, &colors);
-    texture.set_filter(FilterMode::Linear);
-    texture
+    draw_circle(x, 22.0f32.mul_add(-d, y), 3.5 * d, INK);
 }
 
 /// What the player should know about a place inside a region or a district.

@@ -6,7 +6,7 @@ At 1280 × 800 logical pixels the starting view spans about 40 columns, and `Tab
 
 ## Planet
 
-A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same ground, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 162,-132` to play near a tile directly. The map (`Tab`) shows the full address of the start, such as `--area 102,114,-200,110,-120,-10`, which opens exactly that ground again.
+A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same ground, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 162,-132` to play near a tile directly. The debug panel (`I`) shows the full address of the start, next to **Start**, such as `--area 102,114,-200,110,-120,-10`, which opens exactly that ground again.
 
 The planet is a map of 512 × 512 tiles of about 80 km, as wide as the Earth. Each step follows from the ones before it:
 
@@ -43,11 +43,11 @@ The relief in `src/mapgen/earth.png` is a mean of ETOPO1 (NOAA, public domain), 
 
 ## From the planet to the ground
 
-The player goes closer in four steps. Every map of a world, on the Earth or not, reads the same ground: a coast, a range, a lake or a river stays where the map above shows it. A closer map only adds what was too small to show there, and never moves the mean height of the ground.
+The player chooses a place on a single map, and the ground gets closer behind it in four steps. Every map of a world, on the Earth or not, reads the same ground: a coast, a range, a lake or a river stays where the map above shows it. A closer map only adds what was too small to show there, and never moves the mean height of the ground.
 
 | Map | Width | One cell | What it adds |
 | --- | --- | --- | --- |
-| Country | 2600 km | 5 km | the shape of coasts and ranges, to choose a region |
+| Country | 2600 km | 5 km | the shape of coasts and ranges |
 | Region | 330 km | 640 m | ranges, valleys, coasts, rivers |
 | District | 20 km | 40 m | hills, streams, small lakes |
 | Ground | no limit | 2 m | slopes, banks, beaches, pools |
@@ -98,7 +98,7 @@ Everything follows from the summer and the winter that the planet computed for t
 - **Temperature:** it swings between the winter and the summer of the place, with milder and colder spells of a few days, and between the day and the night. High ground is colder, by 2.7 degrees for each 490 m.
 - **Rain and snow:** the rain of a year is the one of the climate. The wet season has more wet days, and water falls as snow below 1 degree. The wind turns from the one of July to the one of January.
 - **Storms:** each climate has its own. Gales come from the meeting of cold and warm air, mostly in winter, and turn into blizzards when it freezes. Thunder breaks out on warm and damp afternoons, with soft flashes. Cyclones reach the coasts of hot seas at the end of summer, and the wind raises sand in the deserts. Storms bring their part of the rain of the year, not more.
-- **Rivers:** rain and melting snow fill the ground, which gives the water back to the rivers, at once when it is full and slowly when it is not. Streams follow the weather of the place. Great rivers follow the climate of all the land that they come from, even far away. In a flood, the water turns brown, covers the ground that lies as low as the river, and makes the fords too deep to cross. Shallow flood water can be waded. In a drought the bed shows along the banks, and small rivers dry up. The line of the weather tells when a river close to the player is high or low.
+- **Rivers:** rain and melting snow fill the ground, which gives the water back to the rivers, at once when it is full and slowly when it is not. Streams follow the weather of the place. Great rivers follow the climate of all the land that they come from, even far away. In a flood, the water turns brown, covers the ground that lies as low as the river, and makes the fords too deep to cross. Shallow flood water can be waded. In a drought the bed shows along the banks, and small rivers dry up. The line of the weather tells when a river close to the player is in flood.
 - **Snow:** it piles up on the ground in patches and then everywhere, and melts by a few millimeters for each warm day.
 - **Ice:** it thickens on still and running water when it freezes for long. From 8 cm it carries the player, who goes back to the shore when it melts. The sea needs a harder cold.
 - **Plants:** each kind blooms and bears fruit in its own months. New leaves are bright in spring. Oaks, birches and larches turn yellow, orange or red in autumn and stand bare in winter. In the tropics, thorn trees and baobabs lose their leaves in the dry season instead. Mushrooms only come out in autumn. Pointing at a plant tells whether it is in bloom, in fruit or without leaves.
@@ -127,7 +127,7 @@ Every cell of every level holds air, solid rock, a floor or a ramp, so a cave ca
 
 The map is seen from above at a slight tilt. Outdoors the whole landscape shows, hills included, and high ground turns transparent where it hides the player. Under a roof the ground is cut at the player's level, so that the cave is visible.
 
-`R` and `F` cut the ground at a chosen level. Solid ground there appears as a dark cut that hides what is above it. Lower levels stay visible through open air and look dimmer with depth. The list on the right lights the viewed level and puts a dot next to the player's, and the bar at the bottom gives the height above the sea.
+`R` and `F` cut the ground at a chosen level. Solid ground there appears as a dark cut that hides what is above it. Lower levels stay visible through open air and look dimmer with depth. While the ground is cut, the list on the right lights the viewed level and puts a dot next to the player's. The debug panel gives the height above the sea.
 
 ## Run
 
@@ -137,7 +137,23 @@ On Apple Silicon, run `bash build-mac.command` to create the app and reveal it i
 
 ## Controls
 
-On the planet, click or use the arrow keys to move the frame, then press Enter or click **Look closer**. Do the same on the country, the region and the district, where the button becomes **Play here**. Esc goes back to the wider map. `V` changes the map: biomes, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates.
+### Choosing a place
+
+The planet is one map. Scroll to go closer, down to a few kilometers, and drag to move. A good place is already marked, so Enter starts at once. Click anywhere on land to start there instead. From far away, a good place is looked for around the click, up to about 120 km from it. From close by, the game starts at the pin itself, unless it stands in water. The finer maps are drawn in the background, and the map stays usable in the meantime.
+
+| Input | Action |
+| --- | --- |
+| Scroll, or + / − | Zoom around the mouse |
+| Drag, or arrow keys | Move the map |
+| Click / double click | Put the pin down / go closer |
+| Enter, or **Start here** | Start at the pin |
+| R | Show a random place where one can live |
+| N / E | Create another planet / open the real Earth |
+| Esc | Whole planet, cancel, or back to the game |
+
+### In the game
+
+Only the season, the temperature and the weather stay on the screen. The name of what the mouse points at shows when the mouse rests, and the name of a biome when the player enters it.
 
 | Input | Action |
 | --- | --- |
@@ -147,14 +163,17 @@ On the planet, click or use the arrow keys to move the frame, then press Enter o
 | Right drag | Pan |
 | Scroll or + / − | Zoom |
 | 0 / Space | Restore initial zoom / follow the player |
-| G / H | Toggle the grid / pause and display controls |
+| H | Pause and display the controls |
 | Esc | Finish the current step and clear the route |
 | Tab | Show or hide the map of the ground around the player |
-| V | On the planet, show another map |
 | P | Show the planet, to start somewhere else. This starts over there. Esc returns to the game. |
 | T | Make the time pass faster, then at its normal pace again |
-| N | Create the next planet |
-| E | On the planet, open the real Earth |
+| I, or F3 | Show or hide the debug panel |
+| G | Show or hide the grid |
+
+### Debugging
+
+`I` opens the debug panel, in the game and on the planet. In the game it lists the frame rate, the seed, the address of the start, the position, the height, the climate, the date, the wind, the rain, the snow, the river, and all about the tile under the mouse. On the planet it gives everything about the pin, and `V` changes the map: biomes, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates.
 
 ## Checks
 

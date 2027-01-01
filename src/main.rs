@@ -1,4 +1,5 @@
 mod basin;
+mod camera;
 mod canopy;
 mod chart;
 mod flora;
@@ -6,6 +7,7 @@ mod flow;
 mod foliage;
 mod ground;
 mod growth;
+mod hud;
 mod layers;
 mod mapgen;
 mod overview;
@@ -13,6 +15,7 @@ mod picker;
 mod plants;
 mod player;
 mod region;
+mod sheets;
 mod sky;
 mod timber;
 mod view;
@@ -26,7 +29,7 @@ use macroquad::prelude::{
 };
 use mapgen::{Atlas, Planet};
 use overview::Overview;
-use picker::Picker;
+use picker::{Picker, Ready, Wish};
 use player::Player;
 use std::sync::{
     Arc,
@@ -56,6 +59,12 @@ fn direction(active: impl Fn(KeyCode) -> bool) -> Option<Direction> {
     let x = i16::from(active(KeyCode::Right)).saturating_sub(i16::from(active(KeyCode::Left)));
     let y = i16::from(active(KeyCode::Down)).saturating_sub(i16::from(active(KeyCode::Up)));
     (x != 0 || y != 0).then_some((x, y))
+}
+
+/// How far the wheel has turned, in notches. A Mac counts in points, ten for each notch.
+fn notches() -> f32 {
+    let each = if cfg!(target_os = "macos") { 0.1 } else { 1.0 };
+    (mouse_wheel().1 * each).clamp(-2.0, 2.0)
 }
 
 /// What follows an option on the command line.
@@ -124,6 +133,11 @@ struct Game {
 impl Game {
     fn new(atlas: Atlas) -> Self {
         let world = World::new(&atlas);
+        Self::on((atlas, world))
+    }
+
+    /// A game on ground that is already made.
+    fn on((atlas, world): Ready) -> Self {
         let player = Player::at(world.start);
         let view = View::of(&world, &player);
         Self {
@@ -208,9 +222,20 @@ impl Game {
         }
     }
 
+    /// Where the player is, in tiles of the planet.
+    fn place(&self) -> (f32, f32) {
+        let Cell(x, y, _) = self.player.cell;
+        self.atlas.whereabouts(self.world.anchor.at(x, y))
+    }
+
     fn frame(&mut self, dt: f32, last_mouse: (f32, f32)) {
         self.explore();
         self.grow();
+        self.view.hud.busy = match (&self.ahead, &self.spring) {
+            (Some(_), _) => "the ground ahead",
+            (None, Some(_)) => "the plants of the year",
+            (None, None) => "nothing",
+        };
         let Self {
             world,
             player,
@@ -221,11 +246,11 @@ impl Game {
             view.grid = !view.grid;
         }
         if is_key_pressed(KeyCode::H) {
-            view.help = !view.help;
+            view.hud.help = !view.hud.help;
             view.overview = None;
         }
         if is_key_pressed(KeyCode::Tab) {
-            view.help = false;
+            view.hud.help = false;
             view.overview = if view.overview.is_none() {
                 Some(Overview::of(world))
             } else {
@@ -240,12 +265,12 @@ impl Game {
         }
         if is_key_pressed(KeyCode::Escape) {
             player.stop();
-            view.help = false;
+            view.hud.help = false;
             view.overview = None;
         }
         let mouse = mouse_position();
-        if !view.help && view.overview.is_none() {
-            let wheel = mouse_wheel().1.clamp(-2.0, 2.0);
+        if !view.hud.help && view.overview.is_none() {
+            let wheel = notches();
             let scale = f32::from(u8::from(is_key_pressed(KeyCode::Equal)))
                 - f32::from(u8::from(is_key_pressed(KeyCode::Minus)));
             view.zoom = (view.zoom * 1.2_f32.powf(wheel + scale)).clamp(0.3, 3.6);
@@ -269,7 +294,7 @@ impl Game {
                     if player.go_to(world, cell) {
                         view.follow = true;
                     } else {
-                        view.blocked = 1.2;
+                        view.hud.blocked = 1.2;
                     }
                 }
             }
@@ -279,6 +304,7 @@ impl Game {
             world.sky.tick(dt);
             player.tick(world, dt, held, pressed);
             view.track(world, player, dt);
+            view.hud.tick(world, player, mouse, dt);
         }
         // When the time is sped up, the seasons also pass on the map, one day after the other.
         if view.overview.is_some() && world.sky.speed() > 1 {
@@ -308,55 +334,50 @@ async fn main() {
             let atlas = Atlas::found(planet, *tile, area.get(1), area.get(2));
             game = Some(Game::new(atlas));
         }
-        None => picker = Some(Picker::of(&planet, planet.suggest())),
+        None => picker = Some(Picker::of(&planet, None)),
     }
     let mut last_mouse = mouse_position();
+    // Debugging stays on from the map to the game and back.
+    let mut debug = false;
     loop {
         let dt = get_frame_time().min(0.1);
         let mouse = mouse_position();
-        let earth = picker.is_some() && is_key_pressed(KeyCode::E);
-        if is_key_pressed(KeyCode::N) || earth {
-            announce("Creating the planet...").await;
-            planet = make((!earth).then(|| planet.seed.wrapping_add(1)));
-            game = None;
-            picker = Some(Picker::of(&planet, planet.suggest()));
-        } else if let Some(choice) = &mut picker {
+        if is_key_pressed(KeyCode::I) || is_key_pressed(KeyCode::F3) {
+            debug = !debug;
+        }
+        if let Some(choice) = &mut picker {
             let held = direction(is_key_down);
-            let pressed = direction(is_key_pressed).map(|d| held.unwrap_or(d));
-            choice.steer(&planet, held, pressed, dt);
-            if is_key_pressed(KeyCode::V) {
-                choice.turn(&planet);
+            let keys = f32::from(u8::from(is_key_pressed(KeyCode::Equal)))
+                - f32::from(u8::from(is_key_pressed(KeyCode::Minus)));
+            let wheel = (notches() + keys, mouse);
+            let wish = choice.steer(&planet, held, wheel, debug, dt);
+            if smoke {
+                choice.hurry(&planet);
             }
-            if is_mouse_button_pressed(MouseButton::Left) {
-                choice.click(&planet, mouse);
-            }
-            choice.draw(&planet, game.is_some());
-            let enter = is_key_pressed(KeyCode::Enter)
-                || is_key_pressed(KeyCode::KpEnter)
-                || (is_mouse_button_pressed(MouseButton::Left) && choice.on_button(mouse));
-            let back = is_key_pressed(KeyCode::Escape);
-            if (enter || smoke) && choice.fine {
-                next_frame().await;
-                announce(if choice.last() {
-                    "Creating the ground..."
-                } else {
-                    "Looking closer..."
-                })
-                .await;
-                if let Some(atlas) = choice.enter(&planet) {
-                    game = Some(Game::new(atlas));
-                    picker = None;
-                }
-            } else if !(back && choice.leave(&planet))
-                && game.is_some()
-                && (back || is_key_pressed(KeyCode::P))
-            {
+            choice.draw(&planet, debug);
+            if let Some(ready) = choice.ready() {
+                game = Some(Game::on(ready));
                 picker = None;
+            } else {
+                match wish {
+                    Some(Wish::Debug) => debug = false,
+                    Some(Wish::Back) if game.is_some() => picker = None,
+                    Some(wish @ (Wish::Planet | Wish::Earth)) => {
+                        next_frame().await;
+                        announce("Creating the planet...").await;
+                        let next = planet.seed.wrapping_add(1);
+                        planet = make((wish == Wish::Planet).then_some(next));
+                        game = None;
+                        picker = Some(Picker::of(&planet, None));
+                    }
+                    _ => {}
+                }
             }
         } else if let Some(played) = &mut game {
+            played.view.hud.debug = debug;
             played.frame(dt, last_mouse);
             if is_key_pressed(KeyCode::P) {
-                picker = Some(Picker::of(&planet, played.world.place.tile));
+                picker = Some(Picker::of(&planet, Some(played.place())));
             }
             if smoke {
                 next_frame().await;
