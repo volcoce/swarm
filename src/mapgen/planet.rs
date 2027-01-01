@@ -366,6 +366,16 @@ impl Planet {
             .max_by(f32::total_cmp)
     }
 
+    /// How much of the ground around a place is sea, from 0 to 1.
+    pub fn coast(&self, (x, y): (i16, i16)) -> f32 {
+        let (mut wet, mut all) = (0.0_f32, 0.0_f32);
+        for (u, v, _) in disk(x, y, 3) {
+            wet += f32::from(u8::from(self.sea.get(u, v) == Some(true)));
+            all += 1.0;
+        }
+        (wet / all.max(1.0) * 2.5).min(1.0)
+    }
+
     /// The year over all the ground that the largest river close to a place comes from. The
     /// seasons are those of the place, even where the river comes from across the equator.
     pub fn upstream(&self, (x, y): (i16, i16)) -> Option<Year> {

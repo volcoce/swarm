@@ -38,7 +38,7 @@ pub use koppen::Dry;
 pub use koppen::Summer;
 pub use koppen::{Climate, Year};
 pub use land::{Course, Spot, soft};
-pub use noise::{Anchor, Grid, HIGH, LOW, chance, column, columns, disk, hash, length};
+pub use noise::{Anchor, Grid, HIGH, LOW, chance, column, columns, disk, hash, length, narrow};
 pub use planet::{HALF, LIMIT, Planet, Tile};
 pub use scene::{AREA, INNER, LEVEL, Place, Scene, Stream, TILE};
 pub use sheet::Sheet;

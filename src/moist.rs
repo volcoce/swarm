@@ -143,10 +143,10 @@ impl Default for Soils {
 
 impl Soils {
     /// Some days pass, with the millimeters that fall in them and the sun on the three kinds of
-    /// slopes, 1 for that on flat ground.
-    pub fn pass(&mut self, warmth: f32, water: f32, suns: [f32; 3], days: f32) {
+    /// slopes, 1 for that on flat ground. Dry air and wind draw more water out of the ground.
+    pub fn pass(&mut self, warmth: f32, water: f32, (suns, draws): ([f32; 3], f32), days: f32) {
         let warm = warmth.max(0.0);
-        let thirst = warm.mul_add(0.16, 0.1) * days;
+        let thirst = warm.mul_add(0.16, 0.1) * draws * days;
         for ((row, snow), sun) in self.full.0.iter_mut().zip(&mut self.snow).zip(suns) {
             let melt = (warm * MELT * sun.mul_add(0.5, 0.5) * days).min(*snow);
             let (rain, fresh) = if warmth < 1.0 {

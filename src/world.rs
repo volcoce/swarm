@@ -2,6 +2,7 @@
 
 pub use crate::region::Region;
 use crate::{
+    bolt::Thunder,
     fallen::Log,
     growth::{BESIDE, Growth, Humus, Life, PACE, Site as Soil, Spot, TRUNK},
     mapgen::{self, Anchor, Atlas, Place, Stream, hash},
@@ -532,6 +533,8 @@ pub struct World {
     pub sites: Arc<Vec<Soil>>,
     /// The floods that the plants have grown up with, at the same time.
     pub usual: Ledger,
+    /// What lightning does and has done.
+    pub thunder: Thunder,
     slots: Vec<Slot>,
 }
 
@@ -599,6 +602,7 @@ impl World {
             years: 0,
             sites: Arc::default(),
             usual: Ledger::default(),
+            thunder: Thunder::default(),
             slots: vec![bare; CHUNKS],
         }
     }
@@ -668,6 +672,7 @@ impl World {
             start,
             sky,
             years,
+            thunder,
             ..
         } = old;
         self.middle = middle;
@@ -677,6 +682,7 @@ impl World {
         self.first = first;
         self.sky = sky;
         self.years = years;
+        self.thunder = thunder;
         self.sky.base = datum;
         let (x, y) = atlas.start();
         let home = |v: i16, plot: i16| v.saturating_sub(plot.saturating_mul(PLOT));
@@ -691,6 +697,9 @@ impl World {
             inside == 0 || inside == PLOT.saturating_sub(1)
         };
         self.tidy(Self::columns().filter(|(x, y)| border(*x) || border(*y)));
+        if !plots.is_empty() {
+            self.mend(f32::MIN);
+        }
         Cell(aside.0, aside.1, down)
     }
 
@@ -768,7 +777,7 @@ impl World {
     }
 
     /// Notes what the plants have made of the soil of a column, and the trunk that lies there.
-    fn lay(&mut self, (x, y): (i16, i16), (humus, log): (Humus, Option<Log>)) {
+    pub fn lay(&mut self, (x, y): (i16, i16), (humus, log): (Humus, Option<Log>)) {
         if let Some((slot, place)) = locate(x, y) {
             let chunk = self.slots.get_mut(slot);
             let chunk = chunk.map(|slot| Arc::make_mut(&mut slot.chunk));
@@ -907,6 +916,8 @@ impl World {
                 self.raise((x, y), grown);
             }
         }
+        // The lightning that struck while they grew.
+        self.mend(f32::from(grown.now()));
     }
 
     /// The years that the plants have lived through since the start of the game.
@@ -1164,6 +1175,21 @@ impl World {
         turn.is_some_and(|turn| turn.spring)
     }
 
+    /// How thick the fog is over a cell, from 0 to 1. It gathers over water and wet ground, and under
+    /// trees.
+    pub fn fog(&self, cell: Cell) -> f32 {
+        let Some(column) = self.column(cell.0, cell.1).filter(|c| c.ground <= cell.2) else {
+            return 0.0;
+        };
+        let (water, shade) = match self.block(Cell(cell.0, cell.1, column.ground)) {
+            Some(Block::Floor(Terrain::Water)) => (1.0, 0.0),
+            _ => self
+                .lie(Cell(cell.0, cell.1, column.ground))
+                .map_or((0.0, 0.0), |(lie, near)| (near, lie.shade)),
+        };
+        self.sky.fog(water, shade)
+    }
+
     /// What a column offers to its plants.
     fn place_of(&self, x: i16, y: i16) -> Option<&Soil> {
         let (slot, _) = locate(x, y)?;
@@ -1175,6 +1201,11 @@ impl World {
         };
         let column = self.column(x, y)?;
         sites.get(usize::try_from(column.site).ok()?)
+    }
+
+    /// Whether the plants of a column burn in the dry season.
+    pub fn burns(&self, x: i16, y: i16) -> bool {
+        self.place_of(x, y).is_some_and(|site| site.burns)
     }
 
     /// The kind of ground of a cell, for the water in it.
