@@ -4,7 +4,7 @@
 use crate::{
     ground::{mix, region_color, water_color},
     layers::{Scale, along},
-    mapgen::{Course, Frame, LEVEL, Planet, Spot, TILE, WIDE, soft},
+    mapgen::{Course, Frame, LEVEL, Planet, Spot, TILE, column, soft},
     region::Salt,
 };
 use macroquad::prelude::Color;
@@ -35,6 +35,8 @@ pub fn lit(color: Color, light: f32) -> Color {
     Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0)
 }
 
+/// Width of the maps that find the rivers of the Earth, in lengths of 80 km.
+const COUNTRY: f32 = 32.0;
 /// Points along the side of a map.
 pub const SIDE: u16 = 1_024;
 
@@ -59,17 +61,20 @@ impl Chart {
         Self::of(planet, frame, TILE * step, &planet.land.courses)
     }
 
-    /// The country around a tile, 2600 km wide.
-    pub fn country(planet: &Planet, tile: (i16, i16)) -> Self {
-        let more = f32::from(SIDE) / 512.0;
-        let frame = planet.frame(tile, WIDE * more);
-        let found = planet.rivers(tile);
-        let courses = if planet.land.surveyed() {
-            &found
-        } else {
-            &planet.land.courses
+    /// The ground around a place, some lengths of 80 km wide.
+    pub fn around(planet: &Planet, place: (f32, f32), wide: f32) -> Self {
+        let near = |v: f32| column(v).unwrap_or(0);
+        let tile = (near(place.0), near(place.1));
+        let frame = Frame {
+            middle: place,
+            ..planet.frame(tile, f32::from(SIDE) / wide)
         };
-        Self::of(planet, frame, TILE / WIDE / more, courses)
+        let size = TILE * wide / f32::from(SIDE);
+        // The true valleys of the Earth are followed as far as a country.
+        if planet.land.surveyed() && wide <= COUNTRY {
+            return Self::of(planet, frame, size, &planet.rivers(tile));
+        }
+        Self::of(planet, frame, size, &planet.land.courses)
     }
 
     fn of(planet: &Planet, frame: Frame, size: f32, courses: &[Course]) -> Self {
@@ -239,6 +244,14 @@ impl Chart {
                 }
             }
         }
+    }
+
+    /// Left, top, right and bottom, in tiles of the planet.
+    pub fn edges(&self) -> [f32; 4] {
+        let half = f32::from(self.side) * 0.5;
+        let (left, top) = self.frame.place(-half - 0.5, -half - 0.5);
+        let (right, down) = self.frame.place(half - 0.5, half - 0.5);
+        [left, top, right, down]
     }
 
     pub fn bytes(&self) -> Vec<u8> {

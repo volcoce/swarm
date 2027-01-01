@@ -552,7 +552,7 @@ impl Planet {
     }
 
     /// Whether there is land everywhere close to a place, and enough further away.
-    fn spacious(&self, place: (i16, i16)) -> bool {
+    pub fn spacious(&self, place: (i16, i16)) -> bool {
         let dry = self
             .around(place, COUNTRY)
             .filter(|t| !t.region.ocean() && !t.lake);

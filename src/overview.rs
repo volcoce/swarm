@@ -4,9 +4,13 @@ use crate::{
     chart::sea_color,
     foliage::crown_color,
     ground::{mix, region_color, water_color},
+    hud::{panel, plate},
+    keys::{Action, Keys},
     mapgen::{Planet, Scene, disk},
+    plans::{Key, Plan},
     player::Player,
     region::Salt,
+    scape::Scape,
     view::{GOLD, INK, WHITE, age_of, dpi, label, look_of, surface_color},
     world::{Block, Cell, HIGH, LOW, Province, TOP, Terrain, World},
 };
@@ -16,8 +20,13 @@ use macroquad::prelude::{
 };
 
 const SIDE: u16 = 960;
+const DARK_ICE: u32 = 0x4c_76_94;
 
-pub struct Overview(Texture2D);
+pub struct Overview {
+    texture: Texture2D,
+    plan: Plan,
+    key: Key,
+}
 
 /// The crown that covers each column as seen from above: its height and its color.
 fn crowns(world: &World) -> Vec<(f32, u32)> {
@@ -33,10 +42,10 @@ fn crowns(world: &World) -> Vec<(f32, u32)> {
             continue;
         }
         let [shade, ..] = world.luck(x, y);
-        let look = look_of(world, cell, plant, shade);
+        let look = look_of(&Scape::north(world), cell, plant, shade);
         let color = crown_color(&look, world.sky.band(cell.2).snow > 6.0);
         let species = plant.species();
-        let height = species.height(age_of(world, cell));
+        let height = species.height(age_of(&Scape::north(world), cell));
         let crown = species.crown(height).max(0.4);
         // Bare branches hide little.
         let crown = if look.bare { crown * 0.6 } else { crown };
@@ -62,43 +71,104 @@ fn crowns(world: &World) -> Vec<(f32, u32)> {
 pub fn pixels(world: &World) -> Vec<u8> {
     let crowns = crowns(world);
     let height = |x: i16, y: i16| world.top(x, y, TOP).map_or(0, |(c, _)| c.2);
-    World::columns()
+    let colors: Vec<(Option<u32>, bool)> = World::columns()
         .zip(crowns)
-        .flat_map(|((x, y), (tall, crown))| {
+        .map(|((x, y), (tall, crown))| {
             let Some((cell, block)) = world.top(x, y, TOP) else {
-                return [0; 4];
+                return (None, true);
             };
             let block = world.today(cell, block);
             let [shade, ..] = world.luck(x, y);
-            let color = Color::from_hex(match block {
-                _ if tall > 0.0 => crown,
+            let wet = matches!(
+                block,
+                Block::Floor(Terrain::Water | Terrain::Ford | Terrain::Ice)
+            );
+            let color = match block {
+                // The ground shows a little between the crowns.
+                _ if tall > 0.0 => mix(
+                    crown,
+                    surface_color(&Scape::north(world), cell, block, 128),
+                    0.45,
+                ),
                 Block::Floor(Terrain::Plant(plant)) => {
-                    let look = look_of(world, cell, plant, shade);
+                    let look = look_of(&Scape::north(world), cell, plant, shade);
                     let white = world.sky.band(cell.2).snow > 6.0;
-                    let ground = surface_color(world, cell, block, shade);
+                    let ground = surface_color(&Scape::north(world), cell, block, shade);
                     // Low plants let the ground show between them.
                     let part = if look.hidden || white { 0.0 } else { 0.35 };
                     mix(ground, crown_color(&look, white), part)
                 }
                 Block::Floor(Terrain::Boulder) => 0x86_84_7a,
-                // The way down into a tunnel.
+                // Pale ice would draw the eye more than the land.
+                _ if wet && world.frozen(cell) => mix(
+                    surface_color(&Scape::north(world), cell, block, 128),
+                    DARK_ICE,
+                    0.5,
+                ),
+                // The way down into a tunnel is for the player to find.
                 Block::Ramp(_) if world.column(x, y).is_some_and(|c| cell.2 < c.ground) => {
-                    0x14_18_1c
+                    return (None, wet);
                 }
-                _ => surface_color(world, cell, block, shade),
-            });
-            // Light comes from the north-west, and high ground is brighter.
-            let slope = height(x.saturating_add(2), y.saturating_add(2))
-                .saturating_sub(height(x.saturating_sub(2), y.saturating_sub(2)));
-            let light = f32::from(slope.clamp(-5, 5)).mul_add(0.07, 0.94);
+                _ => surface_color(&Scape::north(world), cell, block, 128),
+            };
+            (Some(color), wet)
+        })
+        .collect();
+    let even = even(&colors);
+    World::columns()
+        .zip(even)
+        .flat_map(|((x, y), color)| -> [u8; 4] {
+            // Light comes from the north-west, and shows the hills more than single steps.
+            let side = |by: i16| {
+                let (u, v) = (x.saturating_add(by), y.saturating_add(by));
+                height(u.clamp(LOW, HIGH), v.clamp(LOW, HIGH))
+            };
+            let near = f32::from(side(2).saturating_sub(side(-2)).clamp(-5, 5));
+            let wide = f32::from(side(9).saturating_sub(side(-9)).clamp(-12, 12));
+            let light = near
+                .mul_add(0.05, wide.mul_add(0.035, 0.97))
+                .clamp(0.55, 1.35);
             let lit = |v: f32| (v * light).clamp(0.0, 1.0);
             Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0).into()
         })
         .collect()
 }
 
+/// Mixes each color with those around it, so that a wood is one surface and not a cloud of dots.
+/// Water and land stay apart.
+fn even(colors: &[(Option<u32>, bool)]) -> Vec<Color> {
+    let side = i32::from(SIDE);
+    let at = |x: i32, y: i32| {
+        let inside = (0..side).contains(&x) && (0..side).contains(&y);
+        let slot = y.checked_mul(side)?.checked_add(x)?;
+        colors.get(usize::try_from(slot).ok()?).filter(|_| inside)
+    };
+    (0..side)
+        .flat_map(|y| (0..side).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let own = at(x, y).is_some_and(|c| c.1);
+            let (mut sum, mut all) = ([0.0_f32; 3], 0.0_f32);
+            for dy in -3..=3_i32 {
+                for dx in -3..=3_i32 {
+                    let near = at(x.saturating_add(dx), y.saturating_add(dy));
+                    let Some(color) = near.filter(|c| c.1 == own).and_then(|c| c.0) else {
+                        continue;
+                    };
+                    let color = Color::from_hex(color);
+                    for (sum, part) in sum.iter_mut().zip([color.r, color.g, color.b]) {
+                        *sum += part;
+                    }
+                    all += 1.0;
+                }
+            }
+            let [r, g, b] = sum.map(|part| part / all.max(1.0));
+            Color::new(r, g, b, 1.0)
+        })
+        .collect()
+}
+
 /// The color of a cell of a region or of a district.
-pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16), shade: u8) -> Color {
+pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16)) -> Color {
     if view.salt(x, y) {
         if view.ice(planet, x, y) {
             return Color::from_hex(0xcf_e4_ee);
@@ -112,7 +182,7 @@ pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16), shade: u8)
     }
     let province = view.province.get(x, y).unwrap_or(Province::Basin);
     let (region, _) = view.biome(planet, x, y);
-    let color = Color::from_hex(region_color(region, province, shade));
+    let color = Color::from_hex(region_color(region, province, 128));
     if region.lake() {
         return color;
     }
@@ -121,36 +191,34 @@ pub fn scene_color(planet: &Planet, view: &Scene, (x, y): (i16, i16), shade: u8)
     Color::new(lit(color.r), lit(color.g), lit(color.b), 1.0)
 }
 
-/// The place where the player started.
-fn mark((x, y): (f32, f32)) {
-    for (half, color) in [(5.0, INK), (3.0, WHITE)] {
-        let half = half * dpi();
-        draw_rectangle(x - half, y - half, half * 2.0, half * 2.0, color);
-    }
-}
-
 impl Overview {
-    pub fn of(world: &World) -> Self {
-        let texture = Texture2D::from_rgba8(SIDE, SIDE, &pixels(world));
+    pub fn of(world: &World, plan: Plan) -> Self {
+        let (colors, key) = if plan == Plan::Ground {
+            (pixels(world), Key::None)
+        } else {
+            plan.paint(world)
+        };
+        let texture = Texture2D::from_rgba8(SIDE, SIDE, &colors);
         texture.set_filter(FilterMode::Linear);
-        Self(texture)
+        Self { texture, plan, key }
     }
 
-    pub fn draw(&self, world: &World, player: &Player) {
+    pub const fn plan(&self) -> Plan {
+        self.plan
+    }
+
+    pub fn draw(&self, world: &World, player: &Player, keys: &Keys) {
         let d = dpi();
         clear_background(INK);
-        let side = 56.0f32
-            .mul_add(-d, screen_height())
-            .min(screen_width())
-            .max(1.0);
+        let side = screen_height().min(screen_width()).max(1.0);
         let left = (screen_width() - side) * 0.5;
-        let top = 48.0 * d;
+        let top = (screen_height() - side) * 0.5;
         let stretch = DrawTextureParams {
             dest_size: Some(vec2(side, side)),
             ..DrawTextureParams::default()
         };
         draw_texture_ex(
-            &self.0,
+            &self.texture,
             left,
             top,
             macroquad::prelude::Color::new(1.0, 1.0, 1.0, 1.0),
@@ -165,29 +233,40 @@ impl Overview {
             )
         };
         let near = |v: i16| (LOW..=HIGH).contains(&v);
-        if near(world.start.0) && near(world.start.1) {
-            mark(place(world.start));
+        let mut marks = vec![("You", player.cell, GOLD)];
+        let (own, first) = (place(player.cell), place(world.start));
+        // The names would cover each other.
+        let apart = (own.0 - first.0).abs() > 60.0 * d || (own.1 - first.1).abs() > 32.0 * d;
+        if apart && near(world.start.0) && near(world.start.1) {
+            marks.insert(0, ("Start", world.start, WHITE));
         }
-        let (x, y) = place(player.cell);
-        draw_circle(x, y, 7.0 * d, INK);
-        draw_circle(x, y, 5.0 * d, GOLD);
-        let crate::mapgen::Place {
-            tile,
-            region,
-            district,
-            ..
-        } = world.place;
-        let place = [tile, region, district].map(|(x, y)| format!("{x},{y}"));
-        label(&format!("Start {}", place.join(",")), 16.0, 31.0, GOLD);
-        label(
-            &format!(
-                "{}  ·  {}  ·  2 km across  ·  T Faster  ·  Tab Close",
-                world.sky.calendar(),
-                world.sky.season(),
-            ),
-            330.0,
-            31.0,
+        for (name, cell, color) in marks {
+            let (x, y) = place(cell);
+            draw_circle(x, y, 7.0 * d, INK);
+            draw_circle(x, y, 5.0 * d, color);
+            plate(name, x / d + 11.0, y / d - 15.0, color);
+        }
+        let (left, down) = (left / d, (top + side) / d);
+        // 500 m are 250 columns.
+        let wide = side / d * 250.0 / span;
+        panel(left + 14.0, down - 54.0, wide + 20.0, 40.0);
+        label("500 m", left + 24.0, down - 34.0, WHITE);
+        draw_rectangle(
+            (left + 24.0) * d,
+            (down - 26.0) * d,
+            wide * d,
+            3.0 * d,
             WHITE,
         );
+        plate(&keys.hint(Action::Around, "Close"), 14.0, 14.0, WHITE);
+        let turn = keys.name(Action::Next);
+        let mut line = 52.0;
+        for (plan, name) in Plan::ALL {
+            let color = if plan == self.plan { GOLD } else { WHITE };
+            let key = if plan == self.plan.next() { turn } else { " " };
+            plate(&format!("{key}  {name}"), 14.0, line, color);
+            line += 34.0;
+        }
+        self.key.draw();
     }
 }

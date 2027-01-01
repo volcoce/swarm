@@ -4,7 +4,9 @@
 
 use crate::{
     basin::Basin,
-    mapgen::{AREA, Climate, Dry, LAPSE, LEVEL, Planet, Year, chance, column, gale, length},
+    mapgen::{
+        AREA, Climate, Dry, LAPSE, LEVEL, Planet, Year, chance, column, cooled, gale, length,
+    },
     tide::{Ledger, Tide},
     world::Turn,
 };
@@ -794,6 +796,16 @@ impl Sky {
             (_, true) => "Spring",
             _ => "Autumn",
         }
+    }
+
+    /// The climate of the place at a height.
+    pub fn climate(&self, level: i16) -> Climate {
+        let high = f32::from(level.saturating_add(self.base)) * AREA / LEVEL;
+        Year {
+            warmth: cooled(self.site.year.warmth, high.max(0.0)),
+            ..self.site.year
+        }
+        .climate()
     }
 
     /// The date and the hour, as they are read on the screen.

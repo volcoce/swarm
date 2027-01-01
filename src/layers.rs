@@ -2,7 +2,8 @@
 
 use crate::{
     flow::Field,
-    mapgen::{Climate, Grid, Planet, Sheet, Wind, cooled, hash},
+    mapgen::{Climate, Grid, LEVEL, Planet, Sheet, Wind, cooled, hash},
+    plans::HEIGHTS,
     view::INK,
     world::Province,
 };
@@ -11,6 +12,7 @@ use macroquad::prelude::Color;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
     Regions,
+    Heights,
     Climate,
     Temperature,
     /// One day in the northern summer and in the northern winter.
@@ -32,6 +34,8 @@ const HEAT: Scale = [0x2b_3f_8c, 0x5a_9b_d4, 0xe8_e6_d0, 0xf0_a0_4b, 0xb8_32_2e]
 /// Temperatures at both ends of the scale.
 const HEAT_RANGE: (f32, f32) = (-20.0, 32.0);
 const RAIN: Scale = [0xdc_bf_82, 0xc6_cf_8e, 0x6f_b5_8c, 0x2f_82_a8, 0x22_46_8a];
+/// The height at the end of the scale, in meters.
+const HIGHEST: f32 = 6_000.0;
 const SOIL: Scale = [0x3a_6e_74, 0x6f_98_78, 0xb9_bd_86, 0xcf_a0_66, 0xa8_64_40];
 const STREAM: Scale = [0x4a_9c_ec, 0x2c_5a_8c, 0x14_28_3c, 0x78_3a_38, 0xe8_6c_4c];
 /// Pressure of the air, from storms to calm weather.
@@ -79,9 +83,25 @@ fn lit(color: Color, light: f32) -> Color {
 }
 
 impl Layer {
+    pub const ALL: [Self; 12] = [
+        Self::Regions,
+        Self::Heights,
+        Self::Climate,
+        Self::Temperature,
+        Self::WindJuly,
+        Self::WindJanuary,
+        Self::July,
+        Self::January,
+        Self::Drainage,
+        Self::Currents,
+        Self::Rock,
+        Self::Plates,
+    ];
+
     pub const fn next(self) -> Self {
         match self {
-            Self::Regions => Self::Climate,
+            Self::Regions => Self::Heights,
+            Self::Heights => Self::Climate,
             Self::Climate => Self::Temperature,
             Self::Temperature => Self::WindJuly,
             Self::WindJuly => Self::WindJanuary,
@@ -98,6 +118,7 @@ impl Layer {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Regions => "Biomes",
+            Self::Heights => "Heights",
             Self::Climate => "Köppen climates",
             Self::Temperature => "Temperature",
             Self::WindJuly => "Wind on a day in July",
@@ -113,7 +134,8 @@ impl Layer {
 
     pub const fn legend(self) -> Legend {
         match self {
-            Self::Regions => Legend::Note("Press V to see the causes"),
+            Self::Regions => Legend::Note("Point at the map for a name"),
+            Self::Heights => Legend::Scale(HEIGHTS, "0 m", "6000 m"),
             Self::Climate => Legend::Climates,
             Self::Temperature => Legend::Scale(HEAT, "-20 °C", "32 °C"),
             Self::WindJuly | Self::WindJanuary => Legend::Scale(PRESSURE, "Low", "High"),
@@ -121,7 +143,7 @@ impl Layer {
             Self::Drainage => Legend::Scale(SOIL, "Soaked", "Drained"),
             Self::Currents => Legend::Scale(STREAM, "Cold", "Warm"),
             Self::Rock => Legend::Kinds(ROCK),
-            Self::Plates => Legend::Note("Mountains rise where they meet"),
+            Self::Plates => Legend::Note("Mountains mark their edges"),
         }
     }
 
@@ -155,7 +177,11 @@ impl Layer {
                 let (low, high) = HEAT_RANGE;
                 along(HEAT, (warmth - low) / (high - low))
             }
-            Self::Climate | Self::Drainage | Self::Rock if salt => Color::from_hex(0x24_3f_52),
+            Self::Heights | Self::Climate | Self::Drainage | Self::Rock if salt => {
+                Color::from_hex(0x24_3f_52)
+            }
+            // The square root tells the plains apart, where most of the land lies.
+            Self::Heights => along(HEIGHTS, (tile.height * LEVEL / HIGHEST).max(0.0).sqrt()),
             Self::Climate => {
                 let climate = planet.climate(x, y).unwrap_or(Climate::Tundra);
                 Color::from_hex(climate.card().2)

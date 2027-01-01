@@ -1475,6 +1475,11 @@ impl Scene {
 
     /// A place with a river, some slopes, woods and open land, for those who do not want to choose.
     pub fn suggest(&self, planet: &Planet) -> (i16, i16) {
+        self.suggest_near(planet, (0, 0), INNER)
+    }
+
+    /// The same, no further than some cells from a place.
+    pub fn suggest_near(&self, planet: &Planet, near: (i16, i16), around: i16) -> (i16, i16) {
         let reach = self.reach();
         let score = |place: (i16, i16)| {
             let dry = self.dry(place);
@@ -1503,15 +1508,23 @@ impl Scene {
                 fields += f32::from(u8::from(region.open_land()));
             }
             let mix = (woods.min(3.0) + 1.0) * (fields.min(3.0) + 1.0);
-            let middle = length(f32::from(place.0), f32::from(place.1)) / 400.0;
+            let away = |v: i16, near: i16| f32::from(v.saturating_sub(near));
+            let middle = length(away(place.0, near.0), away(place.1, near.1))
+                / (f32::from(around.max(1)) * 2.0);
             water * climb * mix * dry * (1.2 - middle)
         };
-        let along = || (INNER.saturating_neg()..=INNER).filter(|v| v.rem_euclid(10) == 0);
-        along()
-            .flat_map(|y| along().map(move |x| (x, y)))
+        let step = around.div_euclid(20).max(1);
+        let along = |near: i16| {
+            (around.saturating_neg()..=around)
+                .filter(move |v| v.rem_euclid(step) == 0)
+                .map(move |v| near.saturating_add(v))
+                .filter(|v| v.abs() <= INNER)
+        };
+        along(near.1)
+            .flat_map(|y| along(near.0).map(move |x| (x, y)))
             .map(|place| (score(place), place))
             .max_by(|a, b| a.0.total_cmp(&b.0).then(b.1.cmp(&a.1)))
-            .map_or((0, 0), |(_, place)| place)
+            .map_or(near, |(_, place)| place)
     }
 
     /// The color of a cell on the map of a view, with its relief lit from the north-west.

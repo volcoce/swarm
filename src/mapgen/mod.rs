@@ -41,7 +41,9 @@ pub use scene::{AREA, INNER, LEVEL, Place, Scene, Stream, TILE};
 pub use sheet::Sheet;
 #[cfg(test)]
 pub use soil::Ground;
-pub use survey::{Frame, WIDE};
+pub use survey::Frame;
+#[cfg(test)]
+pub use survey::WIDE;
 
 use crate::{
     growth::Growth,

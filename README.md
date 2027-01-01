@@ -6,7 +6,7 @@ At 1280 × 800 logical pixels the starting view spans about 40 columns, and `Tab
 
 ## Planet
 
-A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same ground, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 162,-132` to play near a tile directly. The map (`Tab`) shows the full address of the start, such as `--area 102,114,-200,110,-120,-10`, which opens exactly that ground again.
+A seed from 0 to 65535 decides everything. The same seed gives the same planet, and the same place gives the same ground, on every computer. Start with `cargo run --release --locked -- --seed 263` to see a planet again, and add `--area 162,-132` to play near a tile directly. The debug panel (`I`) shows the full address of the start, next to **Start**, such as `--area 102,114,-200,110,-120,-10`, which opens exactly that ground again.
 
 The planet is a map of 512 × 512 tiles of about 80 km, as wide as the Earth. Each step follows from the ones before it:
 
@@ -43,11 +43,11 @@ The relief in `src/mapgen/earth.png` is a mean of ETOPO1 (NOAA, public domain), 
 
 ## From the planet to the ground
 
-The player goes closer in four steps. Every map of a world, on the Earth or not, reads the same ground: a coast, a range, a lake or a river stays where the map above shows it. A closer map only adds what was too small to show there, and never moves the mean height of the ground.
+The player chooses a place on a single map, and the ground gets closer behind it in four steps. Every map of a world, on the Earth or not, reads the same ground: a coast, a range, a lake or a river stays where the map above shows it. A closer map only adds what was too small to show there, and never moves the mean height of the ground.
 
 | Map | Width | One cell | What it adds |
 | --- | --- | --- | --- |
-| Country | 2600 km | 5 km | the shape of coasts and ranges, to choose a region |
+| Country | 2600 km | 5 km | the shape of coasts and ranges |
 | Region | 330 km | 640 m | ranges, valleys, coasts, rivers |
 | District | 20 km | 40 m | hills, streams, small lakes |
 | Ground | no limit | 2 m | slopes, banks, beaches, pools |
@@ -103,7 +103,7 @@ Everything follows from the summer and the winter that the planet computed for t
 - **Temperature:** it swings between the winter and the summer of the place, with milder and colder spells of a few days, and between the day and the night. High ground is colder, by 2.7 degrees for each 490 m.
 - **Rain and snow:** the rain of a year is the one of the climate. The wet season has more wet days, and water falls as snow below 1 degree. The wind turns from the one of July to the one of January.
 - **Storms:** each climate has its own. Gales come from the meeting of cold and warm air, mostly in winter, and turn into blizzards when it freezes. Thunder breaks out on warm and damp afternoons, with soft flashes. Cyclones reach the coasts of hot seas at the end of summer, and the wind raises sand in the deserts. Storms bring their part of the rain of the year, not more.
-- **Rivers:** rain and melting snow fill the ground, which gives the water back to the rivers, at once when it is full and slowly when it is not. Streams follow the weather of the place. Great rivers follow the climate of all the land that they come from, even far away. In a flood, the water turns brown, covers the ground that lies as low as the river, and makes the fords too deep to cross. Shallow flood water can be waded. In a drought the bed shows along the banks, and small rivers dry up. The line of the weather tells when a river close to the player is high or low.
+- **Rivers:** rain and melting snow fill the ground, which gives the water back to the rivers, at once when it is full and slowly when it is not. Streams follow the weather of the place. Great rivers follow the climate of all the land that they come from, even far away. In a flood, the water turns brown, covers the ground that lies as low as the river, and makes the fords too deep to cross. Shallow flood water can be waded. In a drought the bed shows along the banks, and small rivers dry up. The line of the weather tells when a river close to the player is in flood.
 - **After the water:** the top of the ground holds the rain and the melting snow, and a flooded bank stays wet for one or two weeks. Mud dries faster in the heat, and lies longest in the thaw, when the ground below is still frozen. Sand hardly makes any, and roots and dead leaves give a better footing. At the end of each year, the plants get what the water did: how many days their roots were flooded while they grew, and how much water the soil held. Each of the 342 kinds stands a number of days under water, from one week for plants of dry land to months for willows and a year for reeds. Beyond that it grows less, then may die. A flood strikes once a year, although the plants live five years in it, and the years are kept, so that ground made again later has had the same floods (`src/tide.rs`).
 - **Walking:** a step takes up to 1.6 times longer in mud, 1.7 in a ford or in flood water, 1.3 up a ramp and 2.5 in deep snow. Only the worst of water, mud and snow counts. The search for a path counts the same times, so it goes around a muddy bank when that is quicker. When the river closes a ford on the way, the player looks for another path, or stops and says why.
 - **Snow:** it piles up on the ground in patches and then everywhere, and melts by a few millimeters for each warm day.
@@ -130,11 +130,11 @@ Below the equator the seasons are the other way around. The length of the year a
 
 Each plot has 400 levels of 2 m: 64 below its lowest ground and 335 above it. This holds the steepest square kilometers of the Himalayas, which climb by 600 m. Level 0 is close to the lowest ground of the first plot, and the world moves up and down with the player, so that a walk can lead from a beach to a summit. `DEEP` and `PEAK` in `src/world.rs` set these limits. A plot takes about 2.5 s of one processor core to make.
 
-Every cell of every level holds air, solid rock, a floor or a ramp, so a cave can lie under walkable ground. Ramps are the only way to change level. Their arrows point uphill.
+Every cell of every level holds air, solid rock, a floor or a ramp, so a cave can lie under walkable ground. Ramps are the only way to change level. They have the color of the ground, grass or earth, and only their light tells them apart: bright where they face north or west, dark where they face south or east.
 
 The map is seen from above at a slight tilt. Outdoors the whole landscape shows, hills included, and high ground turns transparent where it hides the player. Under a roof the ground is cut at the player's level, so that the cave is visible.
 
-`R` and `F` cut the ground at a chosen level. Solid ground there appears as a dark cut that hides what is above it. Lower levels stay visible through open air and look dimmer with depth. The list on the right lights the viewed level and puts a dot next to the player's, and the bar at the bottom gives the height above the sea.
+`R` and `F` cut the ground at a chosen level. Solid ground there appears as a dark cut that hides what is above it. Lower levels stay visible through open air and look dimmer with depth. While the ground is cut, the list on the right lights the viewed level and puts a dot next to the player's. The debug panel gives the height above the sea.
 
 ## Run
 
@@ -144,24 +144,52 @@ On Apple Silicon, run `bash build-mac.command` to create the app and reveal it i
 
 ## Controls
 
-On the planet, click or use the arrow keys to move the frame, then press Enter or click **Look closer**. Do the same on the country, the region and the district, where the button becomes **Play here**. Esc goes back to the wider map. `V` changes the map: biomes, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates.
+### Choosing a place
+
+The planet is one map. Scroll to go closer, down to a few kilometers, and drag to move. A good place is already marked, so Enter starts at once. Click anywhere on land to start there instead. From far away, a good place is looked for around the click, up to about 120 km from it. From close by, the game starts at the pin itself, unless it stands in water. The finer maps are drawn in the background, and the map stays usable in the meantime.
 
 | Input | Action |
 | --- | --- |
-| Arrow keys | Tap for one step or hold to walk. Combine horizontal and vertical keys for diagonals. Walk toward a ramp's arrows to climb. |
-| Left click | Walk to a tile along the quickest path, on any level. An arrow takes over after the current step. |
-| R / F, or Page Up / Page Down | Cut the view one level up / down. Walking or Space returns to the player's view. |
+| Scroll, or + / − | Zoom around the mouse |
+| Drag, or WASD / ZQSD | Move the map |
+| Click / double click | Put the pin down / go closer |
+| Enter, or **Start here** | Start at the pin |
+| R | Show a random place where one can live |
+| V, or the list at the top right | Show another map: biomes, heights, Köppen climates, temperature, wind on a day in July and in January, rain in July and in January, drainage, sea currents, rock, and plates |
+| N / T | Create another planet / open the real Earth. While a game waits, only the buttons do this, because it ends that game |
+| Esc | Cancel, whole planet, back to the game, or the menu |
+
+### In the game
+
+Only the season, the temperature, the weather and a compass stay on the screen. The name of what the mouse points at shows when the mouse rests, and the name of a biome when the player enters it.
+
+| Input | Action |
+| --- | --- |
+| WASD, which is ZQSD on an AZERTY keyboard | Tap for one step or hold to walk, toward the sides of the screen. Combine two keys for diagonals. Walk up a ramp to climb. |
+| Shift | Hold to run |
+| Q / E, which is A / E on an AZERTY keyboard | Turn the camera by a quarter to the left / to the right. The red tip of the compass, at the top right, points to the north |
+| Left click | Walk to a tile along the quickest path, on any level. A key takes over after the current step. |
+| R / F | Cut the view one level up / down. Walking or Space returns to the player's view. |
 | Right drag | Pan |
 | Scroll or + / − | Zoom |
 | 0 / Space | Restore initial zoom / follow the player |
-| G / H | Toggle the grid / pause and display controls |
-| Esc | Finish the current step and clear the route |
-| Tab | Show or hide the map of the ground around the player |
-| V | On the planet, show another map |
+| H | Show the controls, and change them |
+| Esc | Close what is open, or open the menu: resume, controls, choose another place, quit. The time stands still, and games are not saved yet |
+| Tab | Show or hide the map of the ground around the player. `V` goes from the ground to the biomes and to the heights |
 | P | Show the planet, to start somewhere else. This starts over there. Esc returns to the game. |
 | T | Make the time pass faster, then at its normal pace again |
-| N | Create the next planet |
-| E | On the planet, open the real Earth |
+| I | Show or hide the debug panel |
+| G | Show or hide the grid |
+
+### Changing the keys
+
+`H`, or **Controls** in the menu, lists the keys. Click on one, then press the key that it should have. An action whose key is taken gets the old one in exchange, or none if something else needs that one. Esc, Enter, the mouse, `+`, `-` and `0` stay as they are. The choices are kept in `Swarm/keys.txt`, in `~/Library/Application Support` on a Mac and in `~/.config` on Linux.
+
+On a Mac and on Windows, the keys go by their place, so that WASD is ZQSD on an AZERTY keyboard. The names on the screen follow the keyboard: the game guesses it from the language of the computer, then checks it with the first letters that are typed. On Linux the keys go by their letter, so an AZERTY keyboard needs its own choice.
+
+### Debugging
+
+`I` opens the debug panel, in the game and on the planet. In the game it lists the frame rate, the seed, the address of the start, the position, the height, the climate, the date, the wind, the rain, the snow, the river, and all about the tile under the mouse. On the planet it gives everything about the pin.
 
 ## Checks
 

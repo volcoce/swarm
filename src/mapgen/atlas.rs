@@ -68,11 +68,16 @@ const fn along((x, y): Direction, (dx, dy): Direction, step: i16) -> Direction {
 
 impl Atlas {
     /// The ground around a cell of a district.
-    pub fn new(planet: Arc<Planet>, region: Scene, home: Scene, spot: Direction) -> Self {
+    pub fn new(
+        planet: Arc<Planet>,
+        region: impl Into<Arc<Scene>>,
+        home: Scene,
+        spot: Direction,
+    ) -> Self {
         let blank = World::empty(planet.seed).cut_out((0, 0));
         let mut atlas = Self {
             planet,
-            region: Arc::new(region),
+            region: region.into(),
             home: Arc::new(home),
             spot,
             regions: Views::default(),
@@ -143,8 +148,8 @@ impl Atlas {
         }
     }
 
-    /// The climate of a column of the ground.
-    pub fn site(&self, (east, south): (i32, i32)) -> Site {
+    /// Where a column of the ground lies, in tiles of the planet.
+    pub fn whereabouts(&self, (east, south): (i32, i32)) -> (f32, f32) {
         let first = self.home.anchor;
         let cell = |v: i32, from: i32| {
             let tiles = v.saturating_sub(from.saturating_mul(20));
@@ -154,7 +159,12 @@ impl Atlas {
             f32::from(i16::try_from(cells).unwrap_or(i16::MAX)) + rest
         };
         let place = (cell(east, first.east), cell(south, first.south));
-        Site::of(&self.planet, self.home.frame.place(place.0, place.1))
+        self.home.frame.place(place.0, place.1)
+    }
+
+    /// The climate of a column of the ground.
+    pub fn site(&self, at: (i32, i32)) -> Site {
+        Site::of(&self.planet, self.whereabouts(at))
     }
 
     /// The plots asked for, made side by side, with their plants after the past years of the game.
