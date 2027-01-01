@@ -6,11 +6,13 @@ use crate::{
     ground::{SNOW, ground_color, mix, pick, shallow_color, water_color},
     growth::Humus,
     hud::{Hud, Sight},
+    keys::Keys,
     mapgen::{Stream, column, hash},
     overview::Overview,
     plants::{Look, Plant},
     player::Player,
     region::Salt,
+    scape::{Facing, Scape},
     sky::{Fall, Storm},
     timber,
     world::{
@@ -38,6 +40,8 @@ pub struct View {
     pub zoom: f32,
     pub hud: Hud,
     pub level: i16,
+    /// Where the camera looks.
+    pub facing: Facing,
     /// The whole map, while it is open.
     pub overview: Option<Overview>,
     /// The level chosen by hand, instead of the whole landscape.
@@ -58,6 +62,7 @@ impl Default for View {
             zoom: 1.0,
             hud: Hud::default(),
             level: 0,
+            facing: Facing::North,
             overview: None,
             cut: None,
             canopy: RefCell::default(),
@@ -143,7 +148,7 @@ fn corners(cell: Cell, block: Block) -> [f32; 4] {
 /// The cell seen at a point of the tilted plane. The southernmost column hides the others,
 /// unless it is left out by the filter.
 pub fn cell_at(
-    world: &World,
+    world: &Scape,
     level: i16,
     (x, y): (f32, f32),
     shown: impl Fn(Cell, Block) -> bool,
@@ -160,7 +165,7 @@ pub fn cell_at(
 }
 
 /// Whether a ramp is cut into the ground.
-fn sunken(world: &World, cell: Cell) -> bool {
+fn sunken(world: &Scape, cell: Cell) -> bool {
     world
         .column(cell.0, cell.1)
         .is_some_and(|column| cell.2 < column.ground)
@@ -178,7 +183,7 @@ fn lit(color: u32, block: Block) -> u32 {
 }
 
 /// Height at which the south face of a column meets the next one.
-fn foot(world: &World, cell: Cell, level: i16) -> i16 {
+fn foot(world: &Scape, cell: Cell, level: i16) -> i16 {
     let own = world.block(cell).map_or(0, |block| roof(cell, block));
     world
         .top(cell.0, cell.1.saturating_add(1), level)
@@ -222,7 +227,7 @@ impl Canvas {
         Color::new(0.0, 0.0, 0.0, opacity * self.alpha)
     }
 
-    fn middle(&self, world: &World, cell: Cell) -> Vec2 {
+    fn middle(&self, world: &Scape, cell: Cell) -> Vec2 {
         self.point(f32::from(cell.0), f32::from(cell.1), world.footing(cell))
     }
 
@@ -244,7 +249,7 @@ impl Canvas {
         }
     }
 
-    fn ground(&self, world: &World, cell: Cell, block: Block) {
+    fn ground(&self, world: &Scape, cell: Cell, block: Block) {
         let [shade, ..] = world.luck(cell.0, cell.1);
         let color = lit(surface_color(world, cell, block, shade), block);
         let color = self.tone(color, cell.2);
@@ -281,8 +286,25 @@ impl Canvas {
         }
     }
 
+    /// The ground of a cell, with the shade and the old leaves of the trees on it.
+    fn covered(&self, world: &Scape, canopy: &Canopy, cell: Cell, block: Block) {
+        self.ground(world, cell, block);
+        let spot = (cell.0, cell.1);
+        if let Block::Floor(kind) = block {
+            let corner = self.point(
+                f32::from(cell.0) - 0.5,
+                f32::from(cell.1) - 0.5,
+                f32::from(cell.2),
+            );
+            canopy.floor(world, spot, (corner, self.scale), (self.alpha, kind.soil()));
+        } else if matches!(block, Block::Ramp(_)) && world.outdoors(cell) {
+            let part = (self.alpha, !sunken(world, cell));
+            canopy.slope(world, spot, self.outline(cell, block), part);
+        }
+    }
+
     /// The rock seen below a floor or a cut, down to the next column to the south.
-    fn south_face(&self, world: &World, cell: Cell, block: Block, overlap: f32) {
+    fn south_face(&self, world: &Scape, cell: Cell, block: Block, overlap: f32) {
         let (x, y) = (f32::from(cell.0), f32::from(cell.1) + 0.5);
         let mut low = foot(world, cell, self.ceiling);
         let mut high = roof(cell, block);
@@ -344,7 +366,7 @@ impl Canvas {
     }
 
     /// Marks every side where the ground drops, including those that hide their face.
-    fn ledges(&self, world: &World, cell: Cell, block: Block, [nw, ne, se, sw]: [Vec2; 4]) {
+    fn ledges(&self, world: &Scape, cell: Cell, block: Block, [nw, ne, se, sw]: [Vec2; 4]) {
         let own = roof(cell, block);
         let dark = Color::new(0.08, 0.12, 0.12, 0.6 * self.alpha);
         for (way, a, b) in [
@@ -381,10 +403,20 @@ impl View {
 
     /// Follows the ground when it moves by some columns, rows and levels.
     pub fn shift(&mut self, Cell(x, y, z): Cell) {
+        let (x, y) = self.facing.way((x, y));
         self.center.0 += f32::from(x);
         self.center.1 += f32::from(z).mul_add(-LIFT, f32::from(y));
         self.level = self.level.saturating_add(z);
         self.cut = self.cut.map(|level| level.saturating_add(z));
+    }
+
+    /// Turns the camera by a quarter around the middle of the screen.
+    pub fn turn(&mut self, to: Facing) {
+        let lift = f32::from(self.level) * LIFT;
+        let middle = self.facing.ground((self.center.0, self.center.1 + lift));
+        let (x, y) = to.point(middle);
+        self.center = (x, y - lift);
+        self.facing = to;
     }
 
     fn scale(&self) -> f32 {
@@ -431,12 +463,19 @@ impl View {
         if self.follow {
             self.cut = None;
             self.level = player.cell.2;
-            let (x, y, height) = player.position(world);
+            let (x, y, height) = self.position(world, player);
             let y = height.mul_add(-LIFT, y);
             let f = 1.0 - (-dt * 12.0).exp();
             self.center.0 = (x - self.center.0).mul_add(f, self.center.0);
             self.center.1 = (y - self.center.1).mul_add(f, self.center.1);
         }
+    }
+
+    /// Where the player is seen: column, row and height.
+    fn position(&self, world: &World, player: &Player) -> (f32, f32, f32) {
+        let (x, y, height) = player.position(world);
+        let (x, y) = self.facing.point((x, y));
+        (x, y, height)
     }
 
     /// The place under the mouse on the tilted plane.
@@ -449,10 +488,17 @@ impl View {
     }
 
     /// The cell under the mouse, looking through the high ground that hides the player.
-    pub fn pick(&self, world: &World, player: &Player, mouse: (f32, f32)) -> Option<(Cell, Block)> {
+    pub fn pick(&self, world: &World, player: &Player, mouse: (f32, f32)) -> Option<Cell> {
+        let (cell, _) = self.under(world, player, mouse)?;
+        Some(self.facing.cell_back(cell))
+    }
+
+    /// The same cell where it is seen, and what it holds.
+    fn under(&self, world: &World, player: &Player, mouse: (f32, f32)) -> Option<(Cell, Block)> {
         let (x, y) = self.point(mouse);
         let ceiling = self.ceiling(world, player);
-        let position = player.position(world);
+        let position = self.position(world, player);
+        let world = &Scape::new(world, self.facing);
         cell_at(world, ceiling, (x, y), |cell, block| {
             veil(cell, block, position) > 0.65
         })
@@ -460,9 +506,9 @@ impl View {
         .map(|(cell, block)| (cell, world.today(cell, block)))
     }
 
-    pub fn draw(&self, world: &World, player: &Player, mouse: (f32, f32)) {
+    pub fn draw(&self, world: &World, player: &Player, mouse: (f32, f32), keys: &Keys) {
         if let Some(overview) = &self.overview {
-            overview.draw(world, player);
+            overview.draw(world, player, keys);
             return;
         }
         let ceiling = self.ceiling(world, player);
@@ -478,7 +524,11 @@ impl View {
         let columns: Vec<_> = (LOW..=HIGH)
             .filter(|x| (f32::from(*x) - self.center.0).abs() < half_width / scale + 1.0)
             .collect();
-        let position = player.position(world);
+        let position = self.position(world, player);
+        let (land, turned) = (world, Scape::new(world, self.facing));
+        let (own, shown) = (player, self.facing.player(player));
+        let hover = self.under(land, own, mouse);
+        let (world, player) = (&turned, &shown);
         let frame = self.frame(
             &columns,
             half_height / scale,
@@ -521,19 +571,7 @@ impl View {
                 })
                 .collect();
             for (canvas, cell, block) in &row {
-                canvas.ground(world, *cell, *block);
-                let corner = canvas.point(
-                    f32::from(cell.0) - 0.5,
-                    f32::from(y) - 0.5,
-                    f32::from(cell.2),
-                );
-                let spot = (cell.0, cell.1);
-                if let Block::Floor(kind) = block {
-                    canopy.floor(world, spot, (corner, scale), (canvas.alpha, kind.soil()));
-                } else if matches!(block, Block::Ramp(_)) && world.outdoors(*cell) {
-                    let part = (canvas.alpha, !sunken(world, *cell));
-                    canopy.slope(world, spot, canvas.outline(*cell, *block), part);
-                }
+                canvas.covered(world, &canopy, *cell, *block);
             }
             for (canvas, cell, block) in &row {
                 let light = canopy.light((cell.0, cell.1));
@@ -550,10 +588,9 @@ impl View {
                 walker(player, &canvas, position);
             }
         }
-        if self.landscape(world, player) {
+        if landscape {
             air(world, player.cell.2, self.time);
         }
-        let hover = self.pick(world, player, mouse);
         let words = self.words(world, (&canopy, &frame), mouse);
         let words = words.or_else(|| {
             hover.map(|(cell, block)| {
@@ -562,10 +599,16 @@ impl View {
             })
         });
         Self::marks(world, player, &canvas, hover);
-        self.write((world, player), hover, &words.unwrap_or_default());
+        let hover = hover.map(|(cell, _)| self.facing.cell_back(cell));
+        self.write((land, own, keys), hover, &words.unwrap_or_default());
     }
 
-    fn write(&self, (world, player): (&World, &Player), hover: Option<(Cell, Block)>, words: &str) {
+    fn write(
+        &self,
+        (world, player, keys): (&World, &Player, &Keys),
+        cell: Option<Cell>,
+        words: &str,
+    ) {
         self.hud.draw(
             world,
             player,
@@ -574,7 +617,9 @@ impl View {
                 level: self.level,
                 cut: self.cut.is_some(),
                 words,
-                cell: hover.map(|(cell, _)| cell),
+                cell,
+                facing: self.facing,
+                keys,
             },
         );
     }
@@ -602,7 +647,7 @@ impl View {
     /// Draws what stands on a cell.
     fn stand(
         &self,
-        world: &World,
+        world: &Scape,
         canvas: &Canvas,
         (cell, block, light): (Cell, Block, f32),
         position: (f32, f32, f32),
@@ -634,7 +679,7 @@ impl View {
     /// The words for the tree under the mouse.
     fn words(
         &self,
-        world: &World,
+        world: &Scape,
         (canopy, frame): (&Canopy, &Frame),
         mouse: (f32, f32),
     ) -> Option<String> {
@@ -647,7 +692,7 @@ impl View {
     }
 
     /// The part of a tree under the mouse, on the level where the ground is cut.
-    fn part(&self, world: &World, (x, y): (f32, f32)) -> Option<String> {
+    fn part(&self, world: &Scape, (x, y): (f32, f32)) -> Option<String> {
         let row = (f32::from(self.level) + 0.5).mul_add(LIFT, y);
         let cell = Cell(column(x)?, column(row)?, self.level);
         let (plant, height, wood) = part_at(world, cell)?;
@@ -681,7 +726,7 @@ impl View {
     }
 
     /// The path, the player's tile and the tile under the mouse, then the panels.
-    fn marks(world: &World, player: &Player, canvas: &Canvas, hover: Option<(Cell, Block)>) {
+    fn marks(world: &Scape, player: &Player, canvas: &Canvas, hover: Option<(Cell, Block)>) {
         let (scale, ceiling) = (canvas.scale, canvas.ceiling);
         let sees = |cell: Cell| {
             world
@@ -767,7 +812,7 @@ pub fn soil_of(world: &World, cell: Cell) -> String {
 }
 
 /// The words for the block under the mouse, on the present day.
-fn describe(world: &World, cell: Cell, block: Block, light: f32) -> String {
+fn describe(world: &Scape, cell: Cell, block: Block, light: f32) -> String {
     let foot = world.foot(cell);
     if foot != cell {
         return world
@@ -825,7 +870,7 @@ struct Dress {
 }
 
 /// How a plant looks on the present day.
-pub fn look_of(world: &World, cell: Cell, plant: Plant, shade: u8) -> Look {
+pub fn look_of(world: &Scape, cell: Cell, plant: Plant, shade: u8) -> Look {
     let date = world.sky.date() + if world.sky.south() { 0.5 } else { 0.0 };
     let luck = f32::from(shade) / 256.0;
     let look = plant.look(&world.sky.band(cell.2), date, luck);
@@ -841,13 +886,13 @@ pub fn look_of(world: &World, cell: Cell, plant: Plant, shade: u8) -> Look {
 }
 
 /// The years that the plant of a cell has lived.
-pub fn age_of(world: &World, cell: Cell) -> f32 {
+pub fn age_of(world: &Scape, cell: Cell) -> f32 {
     let born = world.column(cell.0, cell.1).map_or(0, |c| c.born);
     (world.age() - f32::from(born)).max(0.0)
 }
 
 impl Dress {
-    fn of(world: &World, cell: Cell, kind: Terrain, shade: u8, time: f32) -> Self {
+    fn of(world: &Scape, cell: Cell, kind: Terrain, shade: u8, time: f32) -> Self {
         let water = matches!(kind, Terrain::Water | Terrain::Ford);
         let column = Some(cell).filter(|_| water);
         let column = column.and_then(|c| world.column(c.0, c.1));
@@ -871,7 +916,7 @@ impl Dress {
 }
 
 /// Whether water stands in a column above a level.
-fn falls(world: &World, cell: Cell, level: i16) -> bool {
+fn falls(world: &Scape, cell: Cell, level: i16) -> bool {
     let top = world.top(cell.0, cell.1, TOP);
     top.is_some_and(|(c, b)| c.2 > level && b == Block::Floor(Terrain::Water))
 }
@@ -907,8 +952,8 @@ fn ripples(dress: Dress, block: impl Fn(f32, f32, f32, f32, u32), line: impl Fn(
 }
 
 /// The light of the hour, and the rain or the snow that falls.
-fn air(world: &World, level: i16, time: f32) {
-    let sky = &world.sky;
+fn air(world: &Scape, level: i16, time: f32) {
+    let sky = world.sky;
     let (width, height) = (screen_width(), screen_height());
     let cover = |color: Color| draw_rectangle(0.0, 0.0, width, height, color);
     let storm = sky.storm(level);
@@ -925,7 +970,7 @@ fn air(world: &World, level: i16, time: f32) {
     if storm.is_some_and(Storm::flashes) && sky.speed() == 1 {
         cover(Color::new(0.9, 0.93, 1.0, flash(time)));
     }
-    let (east, _) = sky.wind();
+    let (east, _) = world.facing.stream(sky.wind());
     let drops = match (storm, sky.fall(level)) {
         (Some(Storm::Sand), _) => Drops {
             count: 420,
@@ -1146,9 +1191,9 @@ const fn face_color(rock: Rock) -> u32 {
 }
 
 /// The color of a block seen from above, on the present day.
-pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
+pub fn surface_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 {
     let white = || {
-        let [luck, ..] = world.anchor.roll(cell.0, cell.1, 7).to_le_bytes();
+        let luck = world.flake(cell.0, cell.1);
         // Snow lies in drifts of a few tiles.
         let [drift, ..] = world.drift(cell.0, cell.1);
         let luck = f32::from(luck).mul_add(0.4, f32::from(drift) * 0.6) / 256.0;
@@ -1173,7 +1218,7 @@ pub fn surface_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 
 }
 
 /// The color of a block without snow nor ice.
-fn bare_color(world: &World, cell: Cell, block: Block, shade: u8) -> u32 {
+fn bare_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 {
     let pick = |colors| pick(colors, shade);
     match block {
         Block::Air => 0x14_18_1c,

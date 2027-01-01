@@ -5,6 +5,7 @@
 use crate::{
     mapgen::{column, disk, hash, length},
     plants::{Form, Species},
+    scape::Facing,
 };
 use std::collections::BTreeMap;
 
@@ -328,4 +329,26 @@ pub fn widened(tree: &Tree) -> Tree {
         }
     }
     wide
+}
+
+/// The cells of a tree as a turned camera sees them.
+pub fn turned(tree: Tree, facing: Facing) -> Tree {
+    if facing == Facing::North {
+        return tree;
+    }
+    let turn = |(x, y, z): Spot| {
+        let (x, y) = facing.way((x, y));
+        (x, y, z)
+    };
+    tree.into_iter()
+        .map(|((z, y, x), bit)| {
+            let (x, y, z) = turn((x, y, z));
+            let wood = match bit.wood {
+                Wood::Bough(from) => Wood::Bough(turn(from)),
+                Wood::Branch(from) => Wood::Branch(turn(from)),
+                wood => wood,
+            };
+            ((z, y, x), Bit { wood, ..bit })
+        })
+        .collect()
 }

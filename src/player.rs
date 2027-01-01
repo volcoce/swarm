@@ -1,12 +1,18 @@
 use crate::world::{Cell, Direction, World};
 use std::collections::VecDeque;
 
-#[derive(Default)]
+/// Tiles crossed in a second.
+const WALK: f32 = 6.5;
+const RUN: f32 = 11.5;
+
+#[derive(Clone, Default)]
 pub struct Player {
     pub cell: Cell,
     pub path: VecDeque<Cell>,
     pub steps: u64,
     pub progress: f32,
+    /// Whether the player runs.
+    pub runs: bool,
     queued: Option<Direction>,
 }
 
@@ -104,9 +110,10 @@ impl Player {
         if self.path.is_empty() {
             return;
         }
+        let pace = if self.runs { RUN } else { WALK };
         self.progress = dt
             .clamp(0.0, 0.1)
-            .mul_add(6.5 / self.stride(), self.progress);
+            .mul_add(pace / self.stride(), self.progress);
         if self.progress >= 1.0 {
             if let Some(next) = self.path.pop_front() {
                 self.cell = next;

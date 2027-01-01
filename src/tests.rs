@@ -1,9 +1,9 @@
 use crate::{
     camera::Camera,
     chart::{Chart, SIDE},
-    direction,
     ground::{ground_color, region_color},
     growth::{BESIDE, Growth, Life, PACE, Site as Kind, Spot, TRUNK, stunted},
+    keys::{Action, Keys, Layout},
     mapgen::{
         AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Summer, TILE, Tile,
         WIDE, Year, column, columns, length,
@@ -12,6 +12,7 @@ use crate::{
     plants::{Habitat, Home, Layer, Look, Plant, homes, lands},
     player::Player,
     region::{Salt, Zone},
+    scape::{Facing, Scape},
     sheets::{district_of, region_of, settle},
     sky::{Fall, Site, Sky},
     timber::{self, DEPTH, SPREAD, Wood},
@@ -1290,14 +1291,16 @@ fn cannot_walk_into_trees_or_cliffs() {
 #[test]
 fn the_mouse_finds_tiles_on_the_viewed_level() {
     let world = sample();
-    let pick = |level, x, y| cell_at(&world, level, (x, y), |_, _| true).map(|(cell, _)| cell);
+    let pick = |level, x, y| {
+        cell_at(&Scape::north(&world), level, (x, y), |_, _| true).map(|(cell, _)| cell)
+    };
     assert_eq!(pick(0, 3.2, 0.3), Some(Cell(3, 0, 0)));
     // The same column shows the surface or the cave below it.
     assert_eq!(pick(0, 0.0, 13.0), Some(Cell(0, 13, 0)));
     assert_eq!(pick(-1, 0.0, 13.5), Some(Cell(0, 13, -1)));
     // The hill is a wall at ground level and a floor from its summit.
     assert_eq!(
-        cell_at(&world, 0, (-15.0, -9.5), |_, _| true),
+        cell_at(&Scape::north(&world), 0, (-15.0, -9.5), |_, _| true),
         Some((Cell(-15, -9, 0), Block::Solid(Rock::Limestone)))
     );
     assert_eq!(pick(TOP, -15.0, -10.0), Some(Cell(-15, -9, 2)));
@@ -1315,19 +1318,113 @@ fn only_a_roof_ends_the_outdoors() {
 
 #[test]
 fn keys_support_chords_and_opposing_directions() {
-    assert_eq!(
-        direction(|k| matches!(k, KeyCode::Left | KeyCode::Up)),
-        Some((-1, -1))
-    );
-    assert_eq!(
-        direction(|k| matches!(k, KeyCode::Left | KeyCode::Right)),
-        None
-    );
-    assert_eq!(
-        direction(|k| matches!(k, KeyCode::D | KeyCode::Down)),
-        Some((1, 1))
-    );
-    assert_eq!(direction(|k| matches!(k, KeyCode::A | KeyCode::D)), None);
+    let keys = Keys::default();
+    let way = |held: &[KeyCode]| keys.way(|key| held.contains(&key));
+    assert_eq!(way(&[KeyCode::A, KeyCode::W]), Some((-1, -1)));
+    assert_eq!(way(&[KeyCode::A, KeyCode::D]), None);
+    assert_eq!(way(&[KeyCode::Left, KeyCode::Up]), None);
+}
+
+#[test]
+fn a_key_never_does_two_things_at_once() {
+    let mut keys = Keys::default();
+    let clear = |keys: &Keys| {
+        Action::ALL
+            .iter()
+            .all(|a| keys.key(*a).is_none_or(|key| keys.free(*a, key)))
+    };
+    assert!(clear(&keys));
+    // The two actions exchange their keys.
+    assert_eq!(keys.bind(Action::Run, KeyCode::E), Some(Action::TurnRight));
+    assert_eq!(keys.key(Action::TurnRight), Some(KeyCode::LeftShift));
+    // R also finds a random place on the planet, so the map cannot take it.
+    assert_eq!(keys.bind(Action::Higher, KeyCode::V), Some(Action::Next));
+    assert_eq!(keys.key(Action::Next), None);
+    assert!(clear(&keys));
+    let mut read = Keys::default();
+    read.read(&keys.write());
+    assert_eq!(read, keys);
+    read.read("Run = Nothing\nsome noise\nUp = F5");
+    assert_eq!(read.key(Action::Run), Some(KeyCode::E));
+    assert_eq!(read.key(Action::Up), Some(KeyCode::F5));
+    read.reset();
+    assert_eq!(read, Keys::default());
+}
+
+#[test]
+fn the_keys_have_the_names_of_the_keyboard() {
+    let azerty = Layout::guess("fr_FR.UTF-8");
+    assert_eq!(azerty, Layout::Azerty);
+    let keys = [
+        KeyCode::W,
+        KeyCode::A,
+        KeyCode::S,
+        KeyCode::D,
+        KeyCode::Q,
+        KeyCode::E,
+    ];
+    let names = keys.map(|key| azerty.written(key));
+    assert_eq!(names, [Some("Z"), Some("Q"), None, None, Some("A"), None]);
+    // The first key that types another letter tells which keyboard it is.
+    assert_eq!(Layout::Qwerty.learn(KeyCode::W, 'Z'), Layout::Azerty);
+    assert_eq!(Layout::Azerty.learn(KeyCode::W, 'w'), Layout::Qwerty);
+    assert_eq!(Layout::Azerty.learn(KeyCode::D, 'd'), Layout::Azerty);
+}
+
+#[test]
+fn a_turned_camera_sees_the_same_ground() {
+    let world = World::empty(3);
+    for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
+        let seen = Scape::new(&world, facing);
+        for cell in [Cell(LOW, HIGH, 2), Cell(0, 0, 0), Cell(-7, 31, 1)] {
+            let back = facing.cell_back(facing.cell(cell));
+            assert_eq!(back, cell);
+            let Cell(x, y, _) = facing.cell(cell);
+            assert_eq!(seen.luck(x, y), world.luck(cell.0, cell.1));
+            let (u, v) = facing.point((f32::from(cell.0), f32::from(cell.1)));
+            assert!((u - f32::from(x)).abs() < 0.01 && (v - f32::from(y)).abs() < 0.01);
+            // One step on the screen is the same step in the world.
+            for way in [(1, 0), (0, 1), (-1, -1)] {
+                let next = facing.cell(cell.offset(facing.way_back(way), 0));
+                assert_eq!(next, facing.cell(cell).offset(way, 0));
+            }
+        }
+        assert_eq!(facing.left().right(), facing);
+    }
+    // Looking east, what lies to the east is up the screen.
+    assert_eq!(Facing::East.way((1, 0)), (0, -1));
+    assert_eq!(Facing::East.way((0, 1)), (1, 0));
+}
+
+#[test]
+fn a_broad_trunk_stays_in_one_piece_when_the_camera_turns() {
+    let trees = Plant::all().filter(|plant| plant.tree()).take(1);
+    let trees = trees.map(|plant| timber::tree(plant.species(), 30.0, [9, 80, 7, 3]));
+    let tree = timber::widened(&trees.last().unwrap_or_default());
+    for facing in [Facing::North, Facing::East, Facing::South, Facing::West] {
+        let turned = timber::turned(tree.clone(), facing);
+        assert_eq!(turned.len(), tree.len());
+        let (x, y) = facing.way((1, 1));
+        let (x, y) = (x.min(0), y.min(0));
+        for (u, v) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let at = (0, y.saturating_add(v), x.saturating_add(u));
+            assert_eq!(turned.get(&at).map(|bit| bit.wood), Some(Wood::Trunk));
+        }
+    }
+}
+
+#[test]
+fn running_is_faster_than_walking() {
+    let world = sample();
+    let after = |runs| {
+        let mut player = Player::at(HOME);
+        player.runs = runs;
+        for _ in 0..6 {
+            player.tick(&world, 0.05, Some((1, 0)), None);
+        }
+        f32::from(player.cell.0) + player.progress
+    };
+    assert!(after(true) > after(false) + 0.5);
 }
 
 #[test]
@@ -1411,9 +1508,9 @@ fn the_mouse_reaches_through_transparent_ground() {
     world.set(Cell(0, 1, 0), Block::Solid(Rock::Limestone));
     world.set(Cell(0, 1, 1), Block::Floor(Terrain::Ground));
     let point = (0.0, 0.2);
-    let wall = cell_at(&world, TOP, point, |_, _| true).map(|(cell, _)| cell);
+    let wall = cell_at(&Scape::north(&world), TOP, point, |_, _| true).map(|(cell, _)| cell);
     assert_eq!(wall, Some(Cell(0, 1, 1)));
-    let through = cell_at(&world, TOP, point, |cell, block| {
+    let through = cell_at(&Scape::north(&world), TOP, point, |cell, block| {
         veil(cell, block, (0.0, 0.0, 0.0)) > 0.65
     });
     assert_eq!(through.map(|(cell, _)| cell), Some(HOME));
@@ -2847,7 +2944,8 @@ fn broad_trunks_block_the_way_and_leave_with_their_tree() {
     for cell in parts {
         assert!(!world.open(cell) && world.foot(cell) == foot);
         assert!(
-            crate::canopy::part_at(&world, cell).is_some_and(|(_, _, wood)| wood == Wood::Trunk)
+            crate::canopy::part_at(&Scape::north(&world), cell)
+                .is_some_and(|(_, _, wood)| wood == Wood::Trunk)
         );
     }
     world.sow((x, y), None, 0);

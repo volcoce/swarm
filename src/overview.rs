@@ -5,10 +5,12 @@ use crate::{
     foliage::crown_color,
     ground::{mix, region_color, water_color},
     hud::{panel, plate},
+    keys::{Action, Keys},
     mapgen::{Planet, Scene, disk},
     plans::{Key, Plan},
     player::Player,
     region::Salt,
+    scape::Scape,
     view::{GOLD, INK, WHITE, age_of, dpi, label, look_of, surface_color},
     world::{Block, Cell, HIGH, LOW, Province, TOP, Terrain, World},
 };
@@ -40,10 +42,10 @@ fn crowns(world: &World) -> Vec<(f32, u32)> {
             continue;
         }
         let [shade, ..] = world.luck(x, y);
-        let look = look_of(world, cell, plant, shade);
+        let look = look_of(&Scape::north(world), cell, plant, shade);
         let color = crown_color(&look, world.sky.band(cell.2).snow > 6.0);
         let species = plant.species();
-        let height = species.height(age_of(world, cell));
+        let height = species.height(age_of(&Scape::north(world), cell));
         let crown = species.crown(height).max(0.4);
         // Bare branches hide little.
         let crown = if look.bare { crown * 0.6 } else { crown };
@@ -83,25 +85,31 @@ pub fn pixels(world: &World) -> Vec<u8> {
             );
             let color = match block {
                 // The ground shows a little between the crowns.
-                _ if tall > 0.0 => mix(crown, surface_color(world, cell, block, 128), 0.45),
+                _ if tall > 0.0 => mix(
+                    crown,
+                    surface_color(&Scape::north(world), cell, block, 128),
+                    0.45,
+                ),
                 Block::Floor(Terrain::Plant(plant)) => {
-                    let look = look_of(world, cell, plant, shade);
+                    let look = look_of(&Scape::north(world), cell, plant, shade);
                     let white = world.sky.band(cell.2).snow > 6.0;
-                    let ground = surface_color(world, cell, block, shade);
+                    let ground = surface_color(&Scape::north(world), cell, block, shade);
                     // Low plants let the ground show between them.
                     let part = if look.hidden || white { 0.0 } else { 0.35 };
                     mix(ground, crown_color(&look, white), part)
                 }
                 Block::Floor(Terrain::Boulder) => 0x86_84_7a,
                 // Pale ice would draw the eye more than the land.
-                _ if wet && world.frozen(cell) => {
-                    mix(surface_color(world, cell, block, 128), DARK_ICE, 0.5)
-                }
+                _ if wet && world.frozen(cell) => mix(
+                    surface_color(&Scape::north(world), cell, block, 128),
+                    DARK_ICE,
+                    0.5,
+                ),
                 // The way down into a tunnel is for the player to find.
                 Block::Ramp(_) if world.column(x, y).is_some_and(|c| cell.2 < c.ground) => {
                     return (None, wet);
                 }
-                _ => surface_color(world, cell, block, 128),
+                _ => surface_color(&Scape::north(world), cell, block, 128),
             };
             (Some(color), wet)
         })
@@ -199,7 +207,7 @@ impl Overview {
         self.plan
     }
 
-    pub fn draw(&self, world: &World, player: &Player) {
+    pub fn draw(&self, world: &World, player: &Player, keys: &Keys) {
         let d = dpi();
         clear_background(INK);
         let side = screen_height().min(screen_width()).max(1.0);
@@ -250,11 +258,12 @@ impl Overview {
             3.0 * d,
             WHITE,
         );
-        plate("Tab  Close", 14.0, 14.0, WHITE);
+        plate(&keys.hint(Action::Around, "Close"), 14.0, 14.0, WHITE);
+        let turn = keys.name(Action::Next);
         let mut line = 52.0;
         for (plan, name) in Plan::ALL {
             let color = if plan == self.plan { GOLD } else { WHITE };
-            let key = if plan == self.plan.next() { "V" } else { " " };
+            let key = if plan == self.plan.next() { turn } else { " " };
             plate(&format!("{key}  {name}"), 14.0, line, color);
             line += 34.0;
         }

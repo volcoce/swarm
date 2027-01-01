@@ -2,6 +2,7 @@
 
 use crate::{
     hud::{letters, panel},
+    keys::{Action, Keys},
     view::{GOLD, INK, WHITE, dpi, label},
 };
 use macroquad::prelude::{
@@ -45,8 +46,9 @@ impl Menu {
     /// Opens over a game, or over the map of the planet.
     pub fn open(&mut self, playing: bool) {
         self.rows = vec![Choice::Resume];
+        self.rows.push(Choice::Controls);
         if playing {
-            self.rows.extend([Choice::Controls, Choice::Place]);
+            self.rows.push(Choice::Place);
         }
         self.rows.push(Choice::Quit);
         self.picked = 0;
@@ -87,7 +89,7 @@ impl Menu {
     }
 
     /// Reads the keys and the mouse. Gives what was chosen, if anything.
-    pub fn steer(&mut self) -> Option<Choice> {
+    pub fn steer(&mut self, keys: &Keys) -> Option<Choice> {
         let mouse = mouse_position();
         let under = self.row(mouse);
         if mouse != self.mouse {
@@ -95,10 +97,10 @@ impl Menu {
             self.picked = under.unwrap_or(self.picked);
         }
         let last = self.rows.len().saturating_sub(1);
-        if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
+        if is_key_pressed(KeyCode::Down) || keys.pressed(Action::Down) {
             self.picked = self.picked.saturating_add(1).min(last);
         }
-        if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
+        if is_key_pressed(KeyCode::Up) || keys.pressed(Action::Up) {
             self.picked = self.picked.saturating_sub(1);
         }
         if is_key_pressed(KeyCode::Escape) {
