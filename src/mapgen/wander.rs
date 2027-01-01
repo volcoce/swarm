@@ -718,23 +718,36 @@ fn join(rivers: Vec<Wandered>) -> (Vec<Bed>, Near) {
 
 /// Places along a river from one island to the next, at least.
 const APART: u8 = 24;
+/// Places along a river over which it widens where another one comes in.
+const WIDENS: usize = 8;
+/// Islands for each place along a river that leaves all its sand.
+const MOST: f32 = 0.15;
 
 /// Islands, as in the Seine: where the current slows down, the river leaves its sand in its middle
-/// and goes around it. The smaller of the two ways around is a river of its own.
-fn islands(beds: &mut Vec<Bed>, near: &Near, seed: u16) {
+/// and goes around it. That is on flatter ground, and below the place where another river brings its
+/// own sand. The smaller of the two ways around is a river of its own.
+fn islands(beds: &mut Vec<Bed>, near: &Near, seed: u16, laid: impl Fn(f32, f32) -> f32) {
     let mut sides = Vec::new();
     for bed in beds.iter_mut().filter(|bed| !bed.old) {
-        let mut free = APART;
+        let mut free = 3_u8;
         for (at, knot) in bed.points.iter().enumerate() {
             free = free.saturating_sub(1);
             // Only the place counts, and not how much of the river is known.
             let key = |v: f32| column((v * 64.0).rem_euclid(1.0) * 250.0).unwrap_or(0);
             let (x, y) = (key(knot.x), key(knot.y));
             let luck = |purpose| chance(x, y, purpose, seed);
-            if free > 0 || luck(86) > 0.03 {
+            if free > 0 {
                 continue;
             }
-            let long = column(luck(87).mul_add(7.0, 7.0)).unwrap_or(7);
+            // Below a place where rivers meet, the bed widens.
+            let ahead = bed.points.get(at.saturating_add(WIDENS)).unwrap_or(knot);
+            let more = (ahead.flow / knot.flow.max(0.1) - 1.0).clamp(0.0, 0.5);
+            let sand = more.mul_add(2.0, laid(knot.x, knot.y)).min(1.0);
+            // Without sand there is no island. Chance only chooses the exact place.
+            if luck(86) >= sand * MOST {
+                continue;
+            }
+            let long = column(luck(87).mul_add(4.0, sand.mul_add(5.0, 6.0))).unwrap_or(7);
             let end = at.saturating_add(usize::from(long.unsigned_abs()));
             let side = around(bed, at..=end, (luck(89), luck(85)));
             if side.is_some() {
@@ -777,7 +790,7 @@ fn around(
     let aside = (middle.x - first.x).mul_add(south, -(middle.y - first.y) * east);
     let turn = if aside >= 0.0 { 1.0 } else { -1.0 };
     let part = share.mul_add(0.2, 0.35);
-    let whole = first.flow.min(last.flow);
+    let whole = first.flow.max(last.flow);
     let (wide, flow) = (width(whole) / TILE, whole * part * part);
     let most = size.mul_add(0.6, part.mul_add(0.5, 0.95)) * wide;
     let count = f32::from(u16::try_from(points.len()).ok()?) - 1.0;
@@ -801,7 +814,13 @@ fn around(
 }
 
 /// Lets some rivers wander, each on its own, and then meet.
-pub fn all(courses: &[&Course], seed: u16, free: impl Fn(f32, f32) -> f32 + Sync) -> Vec<Bed> {
+/// `free` and `laid` tell how freely a river wanders at a place, and how much sand it leaves there.
+pub fn all(
+    courses: &[&Course],
+    seed: u16,
+    free: impl Fn(f32, f32) -> f32 + Sync,
+    laid: impl Fn(f32, f32) -> f32,
+) -> Vec<Bed> {
     let free = &free;
     let part = courses.len().div_ceil(4).max(1);
     let mut rivers: Vec<Wandered> = Vec::new();
@@ -833,7 +852,7 @@ pub fn all(courses: &[&Course], seed: u16, free: impl Fn(f32, f32) -> f32 + Sync
         flow.then(last(a).cmp(&last(b)))
     });
     let (mut beds, near) = join(rivers);
-    islands(&mut beds, &near, seed);
+    islands(&mut beds, &near, seed, laid);
     beds.extend(arms);
     beds
 }

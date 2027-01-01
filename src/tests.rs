@@ -7,8 +7,8 @@ use crate::{
     growth::{BESIDE, Growth, Life, PACE, Site as Kind, Spot, TRUNK, stunted},
     keys::{Action, Keys, Layout},
     mapgen::{
-        AREA, Anchor, Atlas, Bed, Climate, Dry, Ground, INNER, Knot, LIMIT, Planet, Scene, Stream,
-        Summer, TILE, Tile, WIDE, Year, column, columns, disk, length,
+        AREA, Anchor, Atlas, Bed, Climate, Course, Dry, Ground, INNER, Knot, LIMIT, Planet, Scene,
+        Stream, Summer, TILE, Tile, WIDE, Year, column, columns, disk, length, wandering,
     },
     plans::{Key, Plan},
     plants::{Habitat, Home, Layer, Look, Plant, homes, lands},
@@ -1130,6 +1130,37 @@ fn rivers_run_down_and_never_stop() {
     assert!(
         all > 500 && lost.saturating_mul(200) < all,
         "{lost} of {all}"
+    );
+}
+
+/// A stream that comes to an old arm of a river ends in it, and the arm runs into the river.
+#[test]
+fn streams_do_not_run_through_old_arms() {
+    let (mut through, mut all) = (0_usize, 0_usize);
+    for planet in planets() {
+        let region = Scene::region(planet, planet.suggest());
+        let arms: Vec<_> = region.beds.iter().filter(|bed| bed.old).collect();
+        let large = arms.iter().map(|bed| bed.flow).fold(0.0, f32::max);
+        for bed in region
+            .beds
+            .iter()
+            .filter(|b| !b.old && b.flow < large * 0.1)
+        {
+            for arm in &arms {
+                let inside = |knot: &Knot| bank(&region, arm, knot) < 0.0;
+                let Some(last) = bed.points.iter().rposition(inside) else {
+                    continue;
+                };
+                let rest = bed.points.iter().skip(last);
+                let long: f32 = rest.clone().zip(rest.skip(1)).map(|(a, b)| a.far(*b)).sum();
+                all = all.saturating_add(1);
+                through = through.saturating_add(usize::from(long > 4.0));
+            }
+        }
+    }
+    assert!(
+        all > 5 && through.saturating_mul(20) < all,
+        "{through} {all}"
     );
 }
 
@@ -4305,4 +4336,30 @@ fn a_flood_breaks_the_ice_of_its_river() {
         bound > 1_000 && floods > 50 && icy > 0,
         "{bound} {floods} {icy}"
     );
+}
+
+/// Islands lie where a river leaves its sand, and below the places where rivers meet.
+#[test]
+fn islands_lie_where_rivers_leave_their_sand() {
+    let count = |flow: f32, from: f32, laid: f32| {
+        let mut beds = 0_usize;
+        for row in 0..12_u8 {
+            let y = f32::from(row).mul_add(3.0, 0.3);
+            let points = (0..=32_u8).map(|x| {
+                let x = f32::from(x) / 4.0;
+                (x, y, 10.0 - x)
+            });
+            let course = Course {
+                from,
+                ..Course::new(points.collect(), flow)
+            };
+            let all = wandering(&[&course], 5, |_, _| 0.1, |_, _| laid);
+            beds = beds.saturating_add(all.iter().filter(|bed| !bed.old).count());
+        }
+        beds.saturating_sub(12)
+    };
+    assert_eq!(count(4_000.0, 4_000.0, 0.0), 0);
+    let (some, many) = (count(4_000.0, 4_000.0, 0.02), count(4_000.0, 4_000.0, 1.0));
+    assert!(some > 0 && many > some.saturating_mul(2), "{some} {many}");
+    assert!(count(4_000.0, 2_000.0, 0.0) > 0);
 }

@@ -153,9 +153,35 @@ pub struct Land {
     /// The parts of rivers close to each tile.
     near: Vec<Vec<Reach>>,
     silt: Grid<f32>,
+    /// How much of its force a river loses at each tile, from 0 to 1.
+    slows: Grid<f32>,
     deltas: Vec<Delta>,
     /// The true relief, on the Earth.
     globe: Option<Globe>,
+}
+
+/// How much of its force each river loses at a tile: its slope and its water give the force.
+fn slowing(tiles: &Tiles, level: &Grid<f32>, order: &[(f32, (i16, i16))]) -> Grid<f32> {
+    let get = |grid: &Grid<f32>, at: (i16, i16)| grid.get(at.0, at.1).unwrap_or(0.0).max(0.0);
+    let (mut comes, mut slows) = (Grid::new(0.0_f32), Grid::new(0.0_f32));
+    // From the highest to the lowest.
+    for (_, at) in order.iter().rev() {
+        let Some(to) = tiles.outlet.get(at.0, at.1).filter(|to| to != at) else {
+            continue;
+        };
+        let (east, south) = (
+            f32::from(to.0) - f32::from(at.0),
+            f32::from(to.1) - f32::from(at.1),
+        );
+        let fall = (get(level, *at) - get(level, to)).max(0.0) / length(east, south);
+        let force = fall * get(tiles.flow, *at).sqrt();
+        let before = get(&comes, *at);
+        if before > force {
+            slows.set(at.0, at.1, 1.0 - force / before);
+        }
+        comes.set(to.0, to.1, get(&comes, to).max(force));
+    }
+    slows
 }
 
 /// A smooth value between the middles of the tiles.
@@ -262,6 +288,7 @@ impl Land {
             courses: Vec::new(),
             near: Vec::new(),
             silt: tiles.silt.clone(),
+            slows: Grid::new(0.0),
             deltas: Vec::new(),
             globe,
         };
@@ -307,6 +334,7 @@ impl Land {
             .collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
         let level = self.levels(tiles, &order);
+        self.slows = slowing(tiles, &level, &order);
         let middle = |at: (i16, i16)| {
             let aside = |purpose| (chance(at.0, at.1, purpose, tiles.seed) - 0.5) * 0.5;
             (
@@ -713,6 +741,13 @@ impl Land {
         // The water hardly runs through a delta.
         let slow = if self.delta(x, y) > 0.0 { 0.6 } else { 1.0 };
         slow / high.mul_add(high, 1.0)
+    }
+
+    /// How much sand and mud a river leaves at a place, from 0 to 1. It is what the ages of erosion
+    /// laid down there, and more where the river comes to flatter ground.
+    pub fn laid(&self, x: f32, y: f32) -> f32 {
+        let old = soft(&self.silt, x, y).clamp(0.0, 1.0);
+        soft(&self.slows, x, y).mul_add(0.7, old * 0.5).min(1.0)
     }
 
     /// The ground at a place. `finest` is the width of the smallest shape that is still visible.

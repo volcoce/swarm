@@ -12,6 +12,9 @@ use super::{
 /// Water in a second that makes a stream.
 const SPRING: f32 = 0.25;
 
+/// The most meters from an old arm to its river.
+const FAR: f32 = REGION * 2.5;
+
 type Cell = (i16, i16);
 
 /// A region with its great rivers, and how the water runs over it.
@@ -140,8 +143,9 @@ impl Streams<'_> {
             .collect()
     }
 
-    /// The way of a stream from its spring. Tells whether it comes to a great river.
-    fn follow(&self, spring: Cell) -> (Vec<Knot>, bool) {
+    /// The way of a stream from its spring. Where it comes to a great river, tells how many meters
+    /// away that may lie.
+    fn follow(&self, spring: Cell) -> (Vec<Knot>, Option<f32>) {
         let first = self.knot(spring);
         let mut before = Knot {
             flow: first.flow * 0.3,
@@ -152,7 +156,7 @@ impl Streams<'_> {
             let own = self.knot(here);
             let Some(next) = self.next(here) else {
                 points.push(own);
-                return (points, false);
+                return (points, None);
             };
             let after = self.knot(next);
             let meets = self.above(here).1;
@@ -170,7 +174,8 @@ impl Streams<'_> {
                     ..after
                 };
                 points.extend([own.to(end, 0.5), end]);
-                return (points, self.great.get(next.0, next.1) == Some(true));
+                let joins = self.great.get(next.0, next.1) == Some(true);
+                return (points, joins.then_some(FAR));
             }
             if let Some(main) = self.above(next).0.filter(|main| *main != here) {
                 points.extend(self.meeting(own, next, main));
@@ -179,8 +184,8 @@ impl Streams<'_> {
                 }
                 // The other one may come into a great river before that.
                 let soon = (0..3).try_fold(next, |at, _| self.next(at).filter(|at| self.is(*at)));
-                let ends = soon.is_none();
-                return (points, ends);
+                let joins = soon.is_none();
+                return (points, joins.then_some(REGION * 1.5));
             }
             (before, here) = (own, next);
         }
@@ -210,14 +215,44 @@ impl Streams<'_> {
         for (number, bed) in great.iter().enumerate().filter(|(_, bed)| !bed.old) {
             near.add(number, bed);
         }
-        columns()
+        let mut old = Near::new(0.4, REGION);
+        for (number, bed) in great.iter().enumerate().filter(|(_, bed)| bed.old) {
+            old.add(number, bed);
+        }
+        let mut ways: Vec<_> = columns()
             .filter(|at| self.is(*at) && self.above(*at).0.is_none())
             .map(|spring| {
                 let (points, joins) = self.follow(spring);
-                let mut points: Vec<_> = points.into_iter().map(|k| self.wound(k)).collect();
-                if joins {
-                    points = enter(points, great, &near);
-                }
+                let points: Vec<_> = points.into_iter().map(|k| self.wound(k)).collect();
+                (points, joins)
+            })
+            .collect();
+        // What an old arm takes in does not go on behind it.
+        let mut dry = Vec::new();
+        for (points, joins) in &mut ways {
+            if let Some(way) = emptied(points, great, &near, &old) {
+                let before = std::mem::replace(points, way);
+                dry.push(Dry {
+                    before,
+                    now: points.clone(),
+                    joins: *joins,
+                });
+            } else if let Some(reach) = *joins {
+                *points = enter(std::mem::take(points), great, &near, reach);
+            }
+        }
+        for (points, _) in &mut ways {
+            let Some(Dry { joins, .. }) = go_on(points, &dry) else {
+                continue;
+            };
+            if let Some(way) = emptied(points, great, &near, &old) {
+                *points = way;
+            } else if let Some(reach) = *joins {
+                *points = enter(std::mem::take(points), great, &near, reach);
+            }
+        }
+        ways.into_iter()
+            .map(|(mut points, _)| {
                 calm(&mut points);
                 let flow = points.iter().map(|k| k.flow).fold(0.0, f32::max);
                 Bed {
@@ -228,6 +263,67 @@ impl Streams<'_> {
             })
             .collect()
     }
+}
+
+/// A stream that an old arm has taken in, with the way that it had before.
+struct Dry {
+    before: Vec<Knot>,
+    now: Vec<Knot>,
+    /// How far away the great river was that it came to then.
+    joins: Option<f32>,
+}
+
+/// A stream that comes to an old arm of a river ends in it. The arm gives its water to the river at
+/// the end that lies the closest to it.
+fn emptied(points: &[Knot], great: &[Bed], near: &Near, old: &Near) -> Option<Vec<Knot>> {
+    let mut all = points.iter().enumerate();
+    let (at, (arm, place)) = all.find_map(|(at, k)| Some((at, old.met(great, k, 0.0)?)))?;
+    let arm = &great.get(arm)?.points;
+    let gap = |end: Option<&Knot>| {
+        let end = end?;
+        let (river, place) = near.met(great, end, FAR)?;
+        Some(great.get(river)?.points.get(place)?.far(*end))
+    };
+    let (start, end) = (gap(arm.first()), gap(arm.last()));
+    start.or(end)?;
+    let back = start.unwrap_or(f32::MAX) < end.unwrap_or(f32::MAX);
+    let ahead: Vec<_> = if back {
+        arm.iter()
+            .take(place.saturating_add(1))
+            .rev()
+            .copied()
+            .collect()
+    } else {
+        arm.iter().skip(place).copied().collect()
+    };
+    let flow = points.iter().map(|knot| knot.flow).fold(0.0, f32::max);
+    let level = ahead.first()?.level;
+    let mut way: Vec<_> = points.iter().take(at.saturating_add(1)).copied().collect();
+    for knot in &mut way {
+        knot.level = knot.level.max(level);
+    }
+    way.extend(ahead.into_iter().map(|knot| Knot {
+        flow,
+        loose: 0.0,
+        ..knot
+    }));
+    Some(enter(way, great, near, FAR))
+}
+
+/// A stream that came into one that is dry there now takes its bed. Gives that one.
+fn go_on<'a>(points: &mut Vec<Knot>, dry: &'a [Dry]) -> Option<&'a Dry> {
+    let end = points.last().copied()?;
+    let place = |bed: &[Knot]| bed.iter().position(|knot| knot.far(end) < 0.05);
+    let (rest, other) = dry.iter().find_map(|bed| {
+        let at = place(&bed.before).filter(|_| place(&bed.now).is_none())?;
+        Some((bed.before.get(at.saturating_add(1)..)?, bed))
+    })?;
+    points.extend(rest.iter().map(|knot| Knot {
+        flow: end.flow,
+        level: knot.level.min(end.level),
+        ..*knot
+    }));
+    Some(other)
 }
 
 /// The small bends of a stream die out before it meets another one.
@@ -244,15 +340,15 @@ fn calm(points: &mut [Knot]) {
     }
 }
 
-/// Brings a stream into the great river beside its end, if there is one.
-fn enter(mut points: Vec<Knot>, great: &[Bed], near: &Near) -> Vec<Knot> {
+/// Brings a stream into the great river beside its end, if there is one within some meters.
+fn enter(mut points: Vec<Knot>, great: &[Bed], near: &Near, reach: f32) -> Vec<Knot> {
     let met = |knot: &Knot, apart: f32| near.met(great, knot, apart);
     let start = points.len().saturating_sub(16);
     let mut last = points.iter().enumerate().skip(start);
     let touch = last.find_map(|(at, knot)| Some((at, met(knot, 0.0)?)));
     let found = touch.or_else(|| {
         // The great river runs a little further.
-        let place = met(points.last()?, REGION * 1.5)?;
+        let place = met(points.last()?, reach)?;
         let other = great.get(place.0)?.points.get(place.1)?;
         let flow = points.last()?.flow;
         points.push(Knot { flow, ..*other });

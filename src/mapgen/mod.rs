@@ -48,7 +48,7 @@ pub use survey::Frame;
 #[cfg(test)]
 pub use survey::WIDE;
 #[cfg(test)]
-pub use wander::{Bed, Knot};
+pub use wander::{Bed, Knot, all as wandering};
 
 use crate::{
     growth::Growth,

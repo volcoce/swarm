@@ -582,7 +582,9 @@ impl Draft<'_> {
             }));
         } else {
             let close: Vec<_> = close.collect();
-            let all = wander::all(&close, planet.seed, |x, y| planet.land.free(x, y));
+            let land = &planet.land;
+            let free = |x, y| land.free(x, y);
+            let all = wander::all(&close, planet.seed, free, |x, y| land.laid(x, y));
             beds.extend(all.into_iter().map(|bed| Bed {
                 points: bed.points.into_iter().map(placed).collect(),
                 ..bed
