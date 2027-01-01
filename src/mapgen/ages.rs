@@ -7,9 +7,10 @@ use super::{
     scene::{LEVEL, TILE, WATER},
     water::{self, Drain},
 };
+use crate::progress::{Progress, Step};
 
 /// Steps of the past, and millions of years in each.
-const STEPS: u8 = 6;
+pub const STEPS: u8 = 6;
 const YEARS: f32 = 0.8;
 /// How much a river wears hard rock down in a million years, for the water of one tile. The height
 /// left is divided by one and this, for each tile downstream.
@@ -42,8 +43,8 @@ pub fn wear(
     mut height: Grid<f32>,
     runoff: &Grid<f32>,
     sea: &Grid<bool>,
-    soft: &Grid<f32>,
-    green: &Grid<f32>,
+    (soft, green): (&Grid<f32>, &Grid<f32>),
+    progress: &Progress,
 ) -> Worn {
     let get = |grid: &Grid<f32>, at: (i16, i16)| grid.get(at.0, at.1).unwrap_or(0.0);
     let still = |at: (i16, i16)| sea.get(at.0, at.1) != Some(false);
@@ -96,6 +97,7 @@ pub fn wear(
             let rise = get(&lighter, (x, y)) * -FLOATS;
             own + get(&change, (x, y)) + rise
         });
+        progress.tell(Step::Ages);
     }
     Worn { height, silt }
 }

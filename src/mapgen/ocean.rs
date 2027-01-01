@@ -4,6 +4,7 @@
 //! the coast, bend and shed eddies, as they do on Earth. The water carries its heat along.
 
 use super::{air::Wind, coarse::Coarse, sheet::Sheet};
+use crate::progress::{Progress, Step};
 
 /// Steps of the water, and the time in each.
 const ROUNDS: u16 = 360;
@@ -224,14 +225,23 @@ impl Sea {
     }
 }
 
-pub fn currents(land: &dyn Fn(i16, i16) -> bool, wind: &Wind, open: &Coarse<f32>) -> Currents {
+pub fn currents(
+    land: &dyn Fn(i16, i16) -> bool,
+    wind: &Wind,
+    open: &Coarse<f32>,
+    progress: &Progress,
+) -> Currents {
     let mut sea = Sea::new(land, wind, open);
-    for _ in 0..ROUNDS {
-        sea.step();
+    for _ in 0..10_u8 {
+        for _ in 0..ROUNDS.div_euclid(10) {
+            sea.step();
+        }
+        progress.tell(Step::Currents);
     }
     for _ in 0..HEATING {
         sea.warm();
     }
+    progress.tell(Step::Heat);
     let hill = &sea.hill;
     let wet = |x, y| sea.wet.get(x, y) > 0.5;
     let near =
@@ -253,7 +263,7 @@ pub fn currents(land: &dyn Fn(i16, i16) -> bool, wind: &Wind, open: &Coarse<f32>
     let gain = |x: i16, y: i16| sea.warmth.get(x, y) - open.at(tile(x), tile(y));
     let known = Coarse::from_fn(|x, y| own(x, y, &gain)).soften(2);
     let weight = Coarse::from_fn(|x, y| own(x, y, &|_, _| 1.0)).soften(2);
-    Currents {
+    let currents = Currents {
         east: Sheet::from_fn(|x, y| (near(x, y, 0, -1) - near(x, y, 0, 1)) * 0.5),
         south: Sheet::from_fn(|x, y| (near(x, y, 1, 0) - near(x, y, -1, 0)) * 0.5),
         glow: Sheet::from_fn(|x, y| sea.warmth.get(x, y) - open.at(tile(x), tile(y))),
@@ -261,5 +271,7 @@ pub fn currents(land: &dyn Fn(i16, i16) -> bool, wind: &Wind, open: &Coarse<f32>
             let near = weight.get(x, y);
             known.get(x, y) / near.max(0.05) * (near * 2.0).min(1.0)
         }),
-    }
+    };
+    progress.tell(Step::Coasts);
+    currents
 }

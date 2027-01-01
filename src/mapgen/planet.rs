@@ -20,6 +20,7 @@ use super::{
     water::{self, Drain, SEA, SEA_BED, Waters, settle, unsettle},
 };
 use crate::{
+    progress::{Progress, Step},
     region::{Region, Salt, Water, Zone},
     world::Province,
 };
@@ -204,9 +205,13 @@ fn aged(
     (runoff, weather): (&Grid<f32>, &Weather),
     sea: &Grid<bool>,
     (plates, real): (&Plates, bool),
+    progress: &Progress,
 ) -> Worn {
     if real {
         // The Earth has already gone through its ages.
+        for _ in 0..ages::STEPS {
+            progress.tell(Step::Ages);
+        }
         return Worn {
             height: water::erode(height, runoff, sea),
             silt: Grid::new(0.0),
@@ -223,7 +228,15 @@ fn aged(
         let rain = (get(summer) + get(winter)) * 6.0;
         (rain / 900.0).min(1.0) * ((warmth + 8.0) / 14.0).clamp(0.0, 1.0)
     });
-    ages::wear(height, runoff, sea, &soft, &green)
+    ages::wear(height, runoff, sea, (&soft, &green), progress)
+}
+
+/// Meters from the top of the sea down to its bed.
+fn depths(ground: &Grid<f32>) -> Grid<f32> {
+    Grid::from_fn(|x, y| {
+        let bed = ground.get(x, y).unwrap_or(0.0);
+        ((bed + 1.8) * LEVEL).min(-150.0)
+    })
 }
 
 /// The rivers and the lakes of a planet.
@@ -375,16 +388,17 @@ impl Shape {
 }
 
 impl Planet {
-    pub fn new(seed: u16) -> Self {
-        Self::form(seed, Shape::draw(seed), false)
+    pub fn new(seed: u16, progress: &Progress) -> Self {
+        Self::form(seed, Shape::draw(seed), false, progress)
     }
 
     /// The real Earth, with the climate that our rules give it.
-    pub fn earth() -> Option<Self> {
-        Some(Self::form(0, earth::shape()?, true))
+    pub fn earth(progress: &Progress) -> Option<Self> {
+        Some(Self::form(0, earth::shape()?, true, progress))
     }
 
-    fn form(seed: u16, shape: Shape, real: bool) -> Self {
+    fn form(seed: u16, shape: Shape, real: bool, progress: &Progress) -> Self {
+        progress.tell(Step::Shape);
         let Shape {
             plates,
             bed,
@@ -394,20 +408,22 @@ impl Planet {
         } = shape;
         let is_sea = |x, y| sea.get(x, y) == Some(true);
         let inland = inland(&sea, &height);
-        let air = Air::over(&sea, &height, &inland, seed);
-        let first = air.weather(&height, seed);
+        let air = Air::over(&sea, &height, &inland, seed, progress);
+        let first = air.weather(&height, seed, progress);
         let before = left(&first);
         let height = bumped(&height, &sea, seed);
-        let Worn { height, silt } = aged(height, (&before, &first), &sea, (&plates, real));
+        let Worn { height, silt } =
+            aged(height, (&before, &first), &sea, (&plates, real), progress);
         let height = hills(&height, &sea, seed);
         let loss = drying(&first, &height);
         let waters = running(height, (&before, &loss), &sea, globe.as_ref());
         let salt = salinity(&sea, &waters);
+        progress.tell(Step::Rivers);
         let Waters {
             drain, river, lake, ..
         } = waters;
         // The wind meets the mountains as erosion left them.
-        let after = air.weather(&drain.filled, seed);
+        let after = air.weather(&drain.filled, seed, progress);
         let ground = Grid::from_fn(|x, y| {
             if is_sea(x, y) {
                 bed.get(x, y).unwrap_or(0.0).min(LEAST_DEPTH)
@@ -415,10 +431,7 @@ impl Planet {
                 unsettle(drain.filled.get(x, y).unwrap_or(0.0))
             }
         });
-        let depth = Grid::from_fn(|x, y| {
-            let bed = ground.get(x, y).unwrap_or(0.0);
-            ((bed + 1.8) * LEVEL).min(-150.0)
-        });
+        let depth = depths(&ground);
         let side = TILE / 1_000.0;
         let delta = deltas(&drain, &after, &plates.province, |_| side * side);
         let land = Land::of(Tiles {
@@ -482,6 +495,7 @@ impl Planet {
         planet.climate = Grid::from_fn(|x, y| planet.year(x, y).climate());
         planet.region = Grid::from_fn(|x, y| planet.judge(x, y));
         planet.realm = realms::draw(&planet);
+        progress.tell(Step::Biomes);
         planet
     }
 
