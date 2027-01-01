@@ -40,6 +40,12 @@ const APART: f32 = 40.0;
 /// Distance to fresh water beyond which a start counts as dry.
 const REACH: f32 = 60.0;
 
+/// Whether a cave opens close enough to the middle of a plot for the start.
+pub const fn central(opening: &Opening) -> bool {
+    let Cell(x, y, _) = opening.out;
+    x.abs() <= CENTRAL && y.abs() <= CENTRAL
+}
+
 /// The start always has an entrance to a cave. It is the most natural one that has a good meadow
 /// next to it, and it is the only one of the plot.
 pub fn open_start(
@@ -58,8 +64,7 @@ pub fn open_start(
     let (close, dry): (Vec<_>, Vec<_>) = openings.iter().partition(wet);
     for opening in close.into_iter().chain(dry) {
         let Opening { foot, out, .. } = *opening;
-        let near = |v: i16| v.abs() <= CENTRAL;
-        if !(near(out.0) && near(out.1)) || tried.iter().any(|t| distance(*t, out) < APART) {
+        if !central(opening) || tried.iter().any(|t| distance(*t, out) < APART) {
             continue;
         }
         tried.push(out);

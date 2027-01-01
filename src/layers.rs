@@ -22,6 +22,8 @@ pub enum Layer {
     July,
     January,
     Drainage,
+    /// What the rivers have laid down over the ages.
+    Deposits,
     Currents,
     Rock,
     Plates,
@@ -38,6 +40,9 @@ const RAIN: Scale = [0xdc_bf_82, 0xc6_cf_8e, 0x6f_b5_8c, 0x2f_82_a8, 0x22_46_8a]
 const HIGHEST: f32 = 6_000.0;
 const SOIL: Scale = [0x3a_6e_74, 0x6f_98_78, 0xb9_bd_86, 0xcf_a0_66, 0xa8_64_40];
 const STREAM: Scale = [0x4a_9c_ec, 0x2c_5a_8c, 0x14_28_3c, 0x78_3a_38, 0xe8_6c_4c];
+const MUD: Scale = [0xd9_d2_c0, 0xd8_b8_7c, 0xb8_88_4c, 0x80_5a_34, 0x4c_36_24];
+/// Most mud on the scale, in meters.
+const DEEPEST: f32 = 300.0;
 /// Pressure of the air, from storms to calm weather.
 const PRESSURE: Scale = [0x2a_2c_60, 0x26_54_70, 0x2e_60_52, 0x86_6a_30, 0x90_3e_28];
 const ROCK: [(Province, u32, &str); 4] = [
@@ -83,7 +88,7 @@ fn lit(color: Color, light: f32) -> Color {
 }
 
 impl Layer {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Regions,
         Self::Heights,
         Self::Climate,
@@ -93,6 +98,7 @@ impl Layer {
         Self::July,
         Self::January,
         Self::Drainage,
+        Self::Deposits,
         Self::Currents,
         Self::Rock,
         Self::Plates,
@@ -108,7 +114,8 @@ impl Layer {
             Self::WindJanuary => Self::July,
             Self::July => Self::January,
             Self::January => Self::Drainage,
-            Self::Drainage => Self::Currents,
+            Self::Drainage => Self::Deposits,
+            Self::Deposits => Self::Currents,
             Self::Currents => Self::Rock,
             Self::Rock => Self::Plates,
             Self::Plates => Self::Regions,
@@ -126,6 +133,7 @@ impl Layer {
             Self::July => "Rain in July",
             Self::January => "Rain in January",
             Self::Drainage => "Drainage",
+            Self::Deposits => "River deposits",
             Self::Currents => "Sea currents",
             Self::Rock => "Rock",
             Self::Plates => "Plates",
@@ -141,6 +149,7 @@ impl Layer {
             Self::WindJuly | Self::WindJanuary => Legend::Scale(PRESSURE, "Low", "High"),
             Self::July | Self::January => Legend::Scale(RAIN, "Dry", "Wet"),
             Self::Drainage => Legend::Scale(SOIL, "Soaked", "Drained"),
+            Self::Deposits => Legend::Scale(MUD, "None", "300 m"),
             Self::Currents => Legend::Scale(STREAM, "Cold", "Warm"),
             Self::Rock => Legend::Kinds(ROCK),
             Self::Plates => Legend::Note("Mountains mark their edges"),
@@ -177,7 +186,9 @@ impl Layer {
                 let (low, high) = HEAT_RANGE;
                 along(HEAT, (warmth - low) / (high - low))
             }
-            Self::Heights | Self::Climate | Self::Drainage | Self::Rock if salt => {
+            Self::Heights | Self::Climate | Self::Drainage | Self::Deposits | Self::Rock
+                if salt =>
+            {
                 Color::from_hex(0x24_3f_52)
             }
             // The square root tells the plains apart, where most of the land lies.
@@ -200,6 +211,10 @@ impl Layer {
                 along(RAIN, (number(rain.get(x, y)) / 320.0).max(0.0).sqrt())
             }
             Self::Drainage => along(SOIL, number(planet.drainage.get(x, y)) / 100.0),
+            Self::Deposits => along(
+                MUD,
+                (number(planet.silt.get(x, y)) * LEVEL / DEEPEST).sqrt(),
+            ),
             // No one sees the water move under the ice.
             Self::Currents if tile.ice => Color::from_hex(0x6c_84_94),
             Self::Currents if salt => {

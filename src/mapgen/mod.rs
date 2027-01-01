@@ -1,5 +1,6 @@
 //! Builds a planet from a seed, and then an area of it, one layer after the other.
 
+mod ages;
 mod air;
 mod atlas;
 mod caves;
@@ -25,6 +26,7 @@ mod sheet;
 mod soil;
 mod survey;
 mod tables;
+mod wander;
 mod water;
 
 pub use air::{Wind, gale};
@@ -81,12 +83,23 @@ pub fn fill(world: &mut World, planet: &Planet, scene: &Scene, start: Option<(i1
     world.sites = Arc::clone(&flora.sites);
     raise(world, &relief, &flora, &growth);
     let floors = caves::floors(world);
-    caves::hollow(world, &floors);
+    caves::hollow(world, &floors, false);
+    let openings = |world: &World, climb| caves::openings(world, &floors, &relief.shore, climb);
+    let wanting =
+        |found: &[caves::Opening]| start.is_none() && !found.iter().any(deposits::central);
+    if start.is_none() && wanting(&openings(world, caves::CLIMB)) {
+        // The start needs a cave, also on a plain that has none.
+        caves::hollow(world, &floors, true);
+    }
     // The plot has to be whole on its own, since the others are not there yet.
     let mut zones = Zones::of(world, |cell| kept(cell.0, cell.1, 0));
     caves::link(world, &mut zones, &floors);
     links::join_surface(world, &mut zones);
-    let openings = caves::openings(world, &floors, &relief.shore);
+    let mut found = openings(world, caves::CLIMB);
+    if wanting(&found) {
+        found = openings(world, caves::LONG);
+    }
+    let openings = found;
     if let Some((x, y)) = start {
         caves::open(world, &openings);
         world.start = Cell(x, y, 0);

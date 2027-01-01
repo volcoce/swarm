@@ -3,6 +3,7 @@
 //! detail from what the planet says about it.
 
 use super::{
+    ages::{self, Worn},
     climate::{
         Air, FLOES, Site, Weather, cooled, evaporation, frozen, inland, latitude, runoff, season,
     },
@@ -14,8 +15,9 @@ use super::{
     plates::{self, Plates},
     realms,
     scene::LEVEL,
+    scene::TILE,
     soil::Ground,
-    water::{self, SEA, Waters, settle, unsettle},
+    water::{self, Drain, SEA, SEA_BED, Waters, settle, unsettle},
 };
 use crate::{
     region::{Region, Salt, Water, Zone},
@@ -82,6 +84,8 @@ pub struct Planet {
     pub season: Grid<f32>,
     /// Rain that reaches the rivers.
     pub runoff: Grid<f32>,
+    /// What the rivers have laid down over the ages, in levels.
+    pub silt: Grid<f32>,
     /// How easily water sinks into the ground, from 0 to 100.
     pub drainage: Grid<f32>,
     salt: Grid<Salt>,
@@ -96,6 +100,15 @@ pub struct Planet {
     realm: Grid<u8>,
 }
 
+/// Rain that reaches the rivers in a year.
+fn left(weather: &Weather) -> Grid<f32> {
+    let [summer, winter] = &weather.rain;
+    Grid::from_fn(|x, y| {
+        let get = |grid: &Grid<f32>| grid.get(x, y).unwrap_or(0.0);
+        runoff((get(summer) + get(winter)) * 6.0, get(&weather.warmth))
+    })
+}
+
 /// How much water the air takes from a lake on each tile.
 fn drying(weather: &Weather, height: &Grid<f32>) -> Grid<f32> {
     let [summer, winter] = &weather.rain;
@@ -103,6 +116,163 @@ fn drying(weather: &Weather, height: &Grid<f32>) -> Grid<f32> {
         let get = |grid: &Grid<f32>| grid.get(x, y).unwrap_or(0.0);
         let warmth = cooled(get(&weather.warmth), get(height));
         evaporation((get(summer) + get(winter)) * 6.0, warmth)
+    })
+}
+
+/// The tiles of a planet before and after the deltas.
+struct Grown {
+    sea: Grid<bool>,
+    river: Grid<bool>,
+    surface: Grid<f32>,
+    flow: Grid<f32>,
+    outlet: Grid<(i16, i16)>,
+    ground: Grid<f32>,
+}
+
+impl Grown {
+    /// The tiles of the sea that the deltas cover are land from now on. The rivers go on through
+    /// them, each time to the deepest sea beside them.
+    fn with(mut self, land: &Land, depth: &Grid<f32>) -> Self {
+        let inside = |x: i16, y: i16| land.delta(f32::from(x), f32::from(y)) > 0.1;
+        let dry = Grid::from_fn(|x, y| self.sea.get(x, y) == Some(true) && inside(x, y));
+        let new: Vec<_> = columns()
+            .filter(|(x, y)| dry.get(*x, *y) == Some(true))
+            .collect();
+        for (x, y) in new.iter().copied() {
+            self.sea.set(x, y, false);
+            self.surface.set(x, y, SEA * 0.95);
+            self.ground.set(x, y, SEA_BED);
+        }
+        let mouths: Vec<_> = columns()
+            .filter(|(x, y)| self.river.get(*x, *y) == Some(true))
+            .filter_map(|(x, y)| Some((self.outlet.get(x, y)?, self.flow.get(x, y)?)))
+            .filter(|((x, y), _)| dry.get(*x, *y) == Some(true))
+            .collect();
+        let deep = |at: &(i16, i16)| depth.get(at.0, at.1).unwrap_or(0.0);
+        for (mut here, water) in mouths {
+            while dry.get(here.0, here.1) == Some(true) {
+                let known = self.river.get(here.0, here.1) == Some(true);
+                let more = if known { water } else { 0.0 };
+                let own = self.flow.get(here.0, here.1).unwrap_or(0.0);
+                self.flow.set(here.0, here.1, own.max(water + more));
+                if known {
+                    break;
+                }
+                self.river.set(here.0, here.1, true);
+                let beside = disk(here.0, here.1, 1).map(|(x, y, _)| (x, y));
+                let next = beside
+                    .filter(|at| *at != here)
+                    .filter(|(x, y)| {
+                        self.sea.get(*x, *y) == Some(true)
+                            || (dry.get(*x, *y) == Some(true)
+                                && self.river.get(*x, *y) != Some(true))
+                    })
+                    .min_by(|a, b| deep(a).total_cmp(&deep(b)).then(a.cmp(b)));
+                let Some(next) = next else {
+                    break;
+                };
+                self.outlet.set(here.0, here.1, next);
+                here = next;
+            }
+        }
+        self
+    }
+}
+
+/// How easily the rivers wear a rock down, 1 for the hardest.
+const fn softness(rock: Province) -> f32 {
+    match rock {
+        Province::Basin => 3.0,
+        Province::Belt => 1.6,
+        Province::Lava => 1.3,
+        Province::Shield => 1.0,
+    }
+}
+
+/// How much mud each rock gives, for the formula of the load of a river.
+const fn crumbling(rock: Province) -> f32 {
+    match rock {
+        Province::Basin => 2.0,
+        Province::Belt | Province::Lava => 1.0,
+        Province::Shield => 0.5,
+    }
+}
+
+/// The ground after the rivers have worked for a long time.
+fn aged(
+    height: Grid<f32>,
+    (runoff, weather): (&Grid<f32>, &Weather),
+    sea: &Grid<bool>,
+    (plates, real): (&Plates, bool),
+) -> Worn {
+    if real {
+        // The Earth has already gone through its ages.
+        return Worn {
+            height: water::erode(height, runoff, sea),
+            silt: Grid::new(0.0),
+        };
+    }
+    let soft = Grid::from_fn(|x, y| {
+        let rock = plates.province.get(x, y).unwrap_or(Province::Basin);
+        softness(rock) * plates.sharp.get(x, y).unwrap_or(0.0).mul_add(3.0, 1.0)
+    });
+    let [summer, winter] = &weather.rain;
+    let green = Grid::from_fn(|x, y| {
+        let get = |grid: &Grid<f32>| grid.get(x, y).unwrap_or(0.0);
+        let warmth = cooled(get(&weather.warmth), get(&height));
+        let rain = (get(summer) + get(winter)) * 6.0;
+        (rain / 900.0).min(1.0) * ((warmth + 8.0) / 14.0).clamp(0.0, 1.0)
+    });
+    ages::wear(height, runoff, sea, &soft, &green)
+}
+
+/// The rivers and the lakes of a planet.
+fn running(
+    height: Grid<f32>,
+    (runoff, loss): (&Grid<f32>, &Grid<f32>),
+    sea: &Grid<bool>,
+    globe: Option<&Globe>,
+) -> Waters {
+    water::gather(height, runoff, loss, sea, |height, drain| {
+        let river = water::great_rivers(drain, SPRING, HIGHLAND);
+        let lake = water::lakes(height, drain, &river, 0.55);
+        // On the Earth, only the lakes that are there.
+        let lake = match globe {
+            Some(globe) => Grid::from_fn(|x, y| {
+                lake.get(x, y) == Some(true) && Land::flooded(globe, x, y) > 0.15
+            }),
+            None => lake,
+        };
+        (river, lake)
+    })
+}
+
+/// Square kilometers of the delta that the river of each tile would build.
+fn deltas(
+    drain: &Drain,
+    weather: &Weather,
+    province: &Grid<Province>,
+    wide: impl Fn(i16) -> f32,
+) -> Grid<f32> {
+    let soft = Grid::from_fn(|x, y| crumbling(province.get(x, y).unwrap_or(Province::Basin)));
+    let warmth = Grid::from_fn(|x, y| {
+        let get = |grid: &Grid<f32>| grid.get(x, y).unwrap_or(0.0);
+        cooled(get(&weather.warmth), get(&drain.filled))
+    });
+    let loads = ages::loads(drain, &warmth, &soft, wide);
+    Grid::from_fn(|x, y| ages::delta(loads.get(x, y).unwrap_or(0.0)))
+}
+
+/// Small bumps make the rivers wind instead of running side by side down even slopes.
+fn bumped(height: &Grid<f32>, sea: &Grid<bool>, seed: u16) -> Grid<f32> {
+    let bump = |x, y| rough(f32::from(x), f32::from(y), 9.0, 2, 34, seed) * 0.9;
+    Grid::from_fn(|x, y| {
+        let own = height.get(x, y).unwrap_or(0.0);
+        if sea.get(x, y) == Some(true) {
+            own
+        } else {
+            own + bump(x, y)
+        }
     })
 }
 
@@ -225,36 +395,13 @@ impl Planet {
         let is_sea = |x, y| sea.get(x, y) == Some(true);
         let inland = inland(&sea, &height);
         let air = Air::over(&sea, &height, &inland, seed);
-        let left = |weather: &Weather| {
-            let [summer, winter] = &weather.rain;
-            Grid::from_fn(|x, y| {
-                let get = |grid: &Grid<f32>| grid.get(x, y).unwrap_or(0.0);
-                runoff((get(summer) + get(winter)) * 6.0, get(&weather.warmth))
-            })
-        };
         let first = air.weather(&height, seed);
         let before = left(&first);
-        // Small bumps make the rivers wind instead of running side by side down even slopes.
-        let bump = |x, y| rough(f32::from(x), f32::from(y), 9.0, 2, 34, seed) * 0.9;
-        let height = Grid::from_fn(|x, y| {
-            let own = height.get(x, y).unwrap_or(0.0);
-            if is_sea(x, y) { own } else { own + bump(x, y) }
-        });
-        let height = water::erode(height, &before, &sea);
+        let height = bumped(&height, &sea, seed);
+        let Worn { height, silt } = aged(height, (&before, &first), &sea, (&plates, real));
         let height = hills(&height, &sea, seed);
         let loss = drying(&first, &height);
-        let waters = water::gather(height, &before, &loss, &sea, |height, drain| {
-            let river = water::great_rivers(drain, SPRING, HIGHLAND);
-            let lake = water::lakes(height, drain, &river, 0.55);
-            // On the Earth, only the lakes that are there.
-            let lake = match &globe {
-                Some(globe) => Grid::from_fn(|x, y| {
-                    lake.get(x, y) == Some(true) && Land::flooded(globe, x, y) > 0.15
-                }),
-                None => lake,
-            };
-            (river, lake)
-        });
+        let waters = running(height, (&before, &loss), &sea, globe.as_ref());
         let salt = salinity(&sea, &waters);
         let Waters {
             drain, river, lake, ..
@@ -272,7 +419,11 @@ impl Planet {
             let bed = ground.get(x, y).unwrap_or(0.0);
             ((bed + 1.8) * LEVEL).min(-150.0)
         });
+        let side = TILE / 1_000.0;
+        let delta = deltas(&drain, &after, &plates.province, |_| side * side);
         let land = Land::of(Tiles {
+            silt: &silt,
+            delta: &delta,
             seed,
             sea: &sea,
             lake: &lake,
@@ -284,12 +435,29 @@ impl Planet {
             sharp: &plates.sharp,
             globe,
         });
+        let grown = Grown {
+            sea,
+            river,
+            surface: drain.filled,
+            flow: drain.flow,
+            outlet: drain.outlet,
+            ground,
+        };
+        let Grown {
+            sea,
+            river,
+            surface,
+            flow,
+            outlet,
+            ground,
+        } = grown.with(&land, &depth);
         let mut planet = Self {
             seed,
             land,
             real,
             season: Grid::from_fn(|x, y| season(y, inland.get(x, y).unwrap_or(0.0))),
             runoff: left(&after),
+            silt,
             drainage: Grid::new(0.0),
             salt,
             air,
@@ -297,13 +465,13 @@ impl Planet {
             plate: plates.plate,
             drift: plates.drift,
             ground,
-            surface: drain.filled,
+            surface,
             sharp: plates.sharp,
             sea,
             lake,
             river,
-            flow: drain.flow,
-            outlet: drain.outlet,
+            flow,
+            outlet,
             warmth: after.warmth,
             rains: after.rain,
             province: plates.province,

@@ -5,11 +5,12 @@
 use super::{
     climate::{FLOES, Site, frozen},
     koppen::Year,
-    land::soft,
+    land::{self, soft},
     noise::{Anchor, Grid, HIGH, LOW, blur, column, columns, disk, length},
     planet::{Planet, RUN},
     soil::hollow,
     survey::Frame,
+    wander,
     water::{self, AROUND},
 };
 use crate::{
@@ -88,6 +89,10 @@ pub struct Scene {
     /// Cubic meters in a second.
     pub flow: Grid<f32>,
     pub outlet: Grid<(i16, i16)>,
+    /// The great rivers and their old arms, whose bends are the same in all views.
+    beds: Vec<Bed>,
+    /// The cells in the middle of these rivers.
+    lined: Grid<bool>,
     /// The height of the land as a whole, without its hills.
     pub broad: Grid<f32>,
     /// How far the ground climbs for each meter, from 0 to about 1.
@@ -98,6 +103,16 @@ pub struct Scene {
     pub coast: Grid<Shore>,
     /// Distance to water that cannot be drunk, on land and in the sea.
     pub salted: Grid<Shore>,
+}
+
+/// A great river, or an old arm of one.
+#[derive(Clone, Debug)]
+pub struct Bed {
+    /// The cells it goes through, and the height of its water.
+    points: Vec<land::Point>,
+    /// Cubic meters in a second. This gives the width of an old arm too.
+    flow: f32,
+    old: bool,
 }
 
 /// Water that runs.
@@ -130,9 +145,22 @@ pub struct Part<'a> {
     pub steep: &'a Grid<f32>,
     pub province: &'a Grid<Province>,
     pub broad: &'a Grid<f32>,
+    pub beds: &'a [Bed],
+    pub lined: Option<&'a Grid<bool>>,
     pub shift: (i16, i16),
     /// Whether the player has seen it. It then counts more than the others, up to its edges.
     pub home: bool,
+}
+
+impl Bed {
+    /// The same river without its way.
+    const fn clone_empty(&self) -> Self {
+        Self {
+            points: Vec::new(),
+            flow: self.flow,
+            old: self.old,
+        }
+    }
 }
 
 impl Part<'_> {
@@ -239,6 +267,65 @@ impl<'a> Parent<'a> {
         kind(part).get(x, y)
     }
 
+    /// Whether a great river goes through a cell.
+    fn lined(&self, cell: (i16, i16)) -> bool {
+        let own = self.own(cell);
+        own.is_some_and(|(part, (x, y))| part.lined.and_then(|l| l.get(x, y)) == Some(true))
+    }
+
+    /// The great rivers, in cells of the finer view. Each view gives the parts that are its own.
+    fn beds(&self) -> Vec<Bed> {
+        let zoom = f32::from(self.zoom);
+        let mut beds = Vec::new();
+        for part in &self.parts {
+            let (east, south) = (
+                f32::from(part.shift.0.saturating_sub(self.spot.0)),
+                f32::from(part.shift.1.saturating_sub(self.spot.1)),
+            );
+            let wide =
+                |(x, y, level): &land::Point| ((x + east) * zoom, (y + south) * zoom, *level);
+            let own = |(x, y, _): &land::Point| {
+                let cell = column(*x).zip(column(*y)).map(|(x, y)| {
+                    (
+                        x.saturating_add(part.shift.0),
+                        y.saturating_add(part.shift.1),
+                    )
+                });
+                let owner = cell.and_then(|cell| self.own(cell));
+                owner.is_some_and(|(owner, _)| owner.shift == part.shift)
+            };
+            for bed in part.beds {
+                let mut run: Vec<land::Point> = Vec::new();
+                let mut before = None;
+                let end = |run: &mut Vec<land::Point>, beds: &mut Vec<Bed>| {
+                    let points = std::mem::take(run);
+                    if points.len() > 1 {
+                        beds.push(Bed {
+                            points,
+                            ..bed.clone_empty()
+                        });
+                    }
+                };
+                for point in &bed.points {
+                    let placed = wide(point);
+                    let close = placed.0.abs().max(placed.1.abs()) < 340.0;
+                    if close && (self.parts.len() == 1 || own(point)) {
+                        if let (true, Some(before)) = (run.is_empty(), before) {
+                            run.push(before);
+                        }
+                        run.push(placed);
+                    } else if !run.is_empty() {
+                        run.push(placed);
+                        end(&mut run, &mut beds);
+                    }
+                    before = Some(placed);
+                }
+                end(&mut run, &mut beds);
+            }
+        }
+        beds
+    }
+
     fn is(&self, kind: Kind<'a, bool>, cell: (i16, i16)) -> bool {
         self.get(kind, cell) == Some(true)
     }
@@ -306,6 +393,9 @@ struct Bare {
     lake: Grid<bool>,
     levels: Grid<Option<f32>>,
     courses: Vec<Course>,
+    beds: Vec<Bed>,
+    /// Ground that a river has laid down, from 0 to 1.
+    flat: Grid<f32>,
 }
 
 /// Half the width of a river, in cells.
@@ -400,6 +490,8 @@ struct Draft<'a> {
     anchor: Anchor,
     /// Where the cells lie on the planet.
     frame: Frame,
+    /// The great rivers of the wider view.
+    great: Vec<Bed>,
 }
 
 fn pick<T: Copy + Default>(list: [T; 3], depth: usize) -> T {
@@ -465,7 +557,7 @@ impl Draft<'_> {
             let Some(to) = part.outlet.get(at.0, at.1).filter(|to| *to != at) else {
                 continue;
             };
-            if !river(at) {
+            if !river(at) || parent.lined((x, y)) {
                 continue;
             }
             let wide = |at: (i16, i16)| {
@@ -545,7 +637,14 @@ impl Draft<'_> {
             flow: bend.flow,
             ..next
         };
-        let end = if still(to) { next } else { bend.to(next, 0.5) };
+        // It joins a great river wherever that one really is.
+        let joins = parent.lined(to);
+        let next = if joins { self.joint(next) } else { next };
+        let end = if joins || still(to) {
+            next
+        } else {
+            bend.to(next, 0.5)
+        };
         let start = Knot {
             level: start.level.max(bend.level),
             ..start
@@ -554,6 +653,11 @@ impl Draft<'_> {
             let share = f32::from(step) / 24.0;
             let knot = start.to(bend, share).to(bend.to(end, share), share);
             let (x, y) = self.wind(&knot);
+            if joins {
+                // Its bends end there.
+                let share = share * share * share;
+                return Knot { x, y, ..knot }.to(knot, share);
+            }
             Knot { x, y, ..knot }
         });
         Way {
@@ -561,6 +665,22 @@ impl Draft<'_> {
             own,
             fed,
         }
+    }
+
+    /// The place of a great river that is the closest to another one.
+    fn joint(&self, knot: Knot) -> Knot {
+        let far = |x: f32, y: f32| length(x - knot.x, y - knot.y);
+        let points = self.great.iter().filter(|bed| !bed.old);
+        points
+            .flat_map(|bed| bed.points.iter())
+            .min_by(|a, b| far(a.0, a.1).total_cmp(&far(b.0, b.1)))
+            .filter(|(x, y, _)| far(*x, *y) < f32::from(self.parent.zoom) * 4.0)
+            .map_or(knot, |(x, y, level)| Knot {
+                x: *x,
+                y: *y,
+                level: level.min(knot.level),
+                ..knot
+            })
     }
 
     /// Rivers wind around the straight line from one cell to the next.
@@ -623,24 +743,110 @@ impl Draft<'_> {
         } else {
             &found
         };
-        let courses = known.iter().filter_map(|course| {
+        let placed = |course: &land::Course| -> Vec<land::Point> {
             let points = course.points.iter();
-            let points: Vec<_> = points
+            points
                 .map(|(x, y, level)| {
                     let (x, y) = place.frame.cell((*x, *y));
                     (x, y, *level)
                 })
-                .collect();
-            let close = points.iter().any(|(x, y, _)| x.abs().max(y.abs()) < 300.0);
-            close.then(|| trace(&points, course.flow, course.spring, self.size))
+                .collect()
+        };
+        let close = known.iter().filter(|course| {
+            let mut points = course.points.iter();
+            points.any(|(x, y, _)| {
+                let (x, y) = place.frame.cell((*x, *y));
+                x.abs().max(y.abs()) < 300.0
+            })
         });
+        let bed = |course: &land::Course, old| Bed {
+            points: placed(course),
+            flow: course.flow,
+            old,
+        };
+        let (mut courses, mut beds) = (Vec::new(), Vec::new());
+        if planet.land.surveyed() {
+            courses.extend(close.map(|c| trace(&placed(c), c.flow, c.spring, self.size)));
+        } else {
+            let close: Vec<_> = close.collect();
+            let (rivers, arms) = wander::all(&close, planet.seed, |x, y| planet.land.free(x, y));
+            beds.extend(arms.iter().map(|arm| bed(arm, true)));
+            beds.extend(rivers.iter().map(|river| bed(river, false)));
+        }
+        courses.extend(self.traced(&beds));
+        let mut levels = Grid::from_fn(|x, y| Some(get(x, y)).filter(|s| s.lake).map(|s| s.height));
+        self.still_arms(&beds, &mut levels, |x, y| get(x, y).sea);
         Bare {
-            courses: courses.collect(),
+            courses,
+            beds,
             raw: Grid::from_fn(|x, y| get(x, y).height),
             sea: Grid::from_fn(|x, y| get(x, y).sea),
-            lake: Grid::from_fn(|x, y| get(x, y).lake),
-            levels: Grid::from_fn(|x, y| Some(get(x, y)).filter(|s| s.lake).map(|s| s.height)),
+            lake: Grid::from_fn(|x, y| levels.get(x, y).flatten().is_some()),
+            levels,
+            flat: Grid::from_fn(|x, y| get(x, y).flat),
         }
+    }
+
+    /// The courses of the great rivers.
+    fn traced(&self, beds: &[Bed]) -> Vec<Course> {
+        let rivers = beds.iter().filter(|bed| !bed.old);
+        rivers
+            .map(|bed| trace(&bed.points, bed.flow, false, self.size))
+            .collect()
+    }
+
+    /// Fills the old arms of the rivers with still water, except where the river has come back.
+    fn still_arms(
+        &self,
+        beds: &[Bed],
+        levels: &mut Grid<Option<f32>>,
+        sea: impl Fn(i16, i16) -> bool,
+    ) {
+        let arms = || beds.iter().filter(|bed| bed.old);
+        if arms().next().is_none() {
+            return;
+        }
+        let close = self.banks(beds.iter().filter(|bed| !bed.old), 2);
+        let old = self.banks(arms(), 0);
+        for (x, y) in columns() {
+            let Some((_, reach)) = old.get(x, y).flatten() else {
+                continue;
+            };
+            if reach.away <= 0.0 && close.get(x, y).flatten().is_none() && !sea(x, y) {
+                levels.set(x, y, Some(reach.level.max(0.5)));
+            }
+        }
+    }
+
+    /// The ground under some rivers, and up to some cells from their banks.
+    fn banks<'b>(
+        &self,
+        beds: impl Iterator<Item = &'b Bed>,
+        reach: i16,
+    ) -> Grid<Option<(f32, Reach)>> {
+        let mut banks = Grid::new(None);
+        for bed in beds {
+            // Too thin for this view.
+            if bed.old && half_width(bed.flow, self.size) < 0.7 {
+                continue;
+            }
+            let knot = |(x, y, level): land::Point| Knot {
+                x,
+                y,
+                level,
+                flow: bed.flow,
+                steep: 0.0,
+            };
+            let points = if self.depth == 2 {
+                wander::eased(&wander::eased(&bed.points))
+            } else {
+                bed.points.clone()
+            };
+            for (from, to) in points.iter().zip(points.iter().skip(1)) {
+                self.dig(&mut banks, (knot(*from), knot(*to)), reach);
+            }
+        }
+        banks
     }
 
     /// The ground of the wider view, with shapes that were too small for it.
@@ -650,7 +856,8 @@ impl Draft<'_> {
         // The new shapes go up and down around the height of each cell of the wider view, and
         // never move it.
         let raw = self.settle(&bare);
-        let courses = if self.depth == 1 {
+        let beds = self.great.clone();
+        let mut courses: Vec<Course> = if self.depth == 1 {
             let trace = |way: &Way| {
                 let points: Vec<_> = way.knots.iter().map(|k| (k.x, k.y, k.level)).collect();
                 trace(&points, way.own, way.fed, self.size)
@@ -659,6 +866,9 @@ impl Draft<'_> {
         } else {
             Vec::new()
         };
+        if self.depth == 1 {
+            courses.extend(self.traced(&beds));
+        }
         let near_sea = |x: i16, y: i16| {
             let (u, v) = parent.cell(x, y);
             disk(u, v, 1).any(|(u, v, _)| parent.is(|p| p.sea, (u, v)))
@@ -687,13 +897,16 @@ impl Draft<'_> {
                 );
             }
         }
-        let (lake, levels) = self.lakes(&sea);
+        let mut levels = self.lakes(&sea);
+        self.still_arms(&beds, &mut levels, |x, y| sea.get(x, y) == Some(true));
         Bare {
             raw,
             sea,
-            lake,
+            lake: Grid::from_fn(|x, y| levels.get(x, y).flatten().is_some()),
             levels,
             courses,
+            beds,
+            flat: Grid::new(0.0),
         }
     }
 
@@ -734,6 +947,8 @@ impl Draft<'_> {
             lake,
             levels,
             courses,
+            beds,
+            flat,
         } = if self.depth == 0 {
             self.survey(place)
         } else {
@@ -751,7 +966,7 @@ impl Draft<'_> {
         let still =
             Grid::from_fn(|x, y| sea.get(x, y) == Some(true) || lake.get(x, y) == Some(true));
         if self.depth == 2 {
-            return self.settled(place, [&raw, &height], [sea, lake], &still);
+            return self.settled(place, [&raw, &height], [sea, lake], &still, beds);
         }
         self.carve(&mut height, &courses, &still);
         let runoff = Grid::from_fn(|x, y| self.runoff(x, y));
@@ -800,7 +1015,7 @@ impl Draft<'_> {
             water::slide(&mut height, self.size * pick(SLIDES, self.depth));
         }
         let drain = water::drain(&height, &supply, &still).tilted(self.size * TILT);
-        let flow = Grid::from_fn(|x, y| drain.flow.get(x, y).unwrap_or(0.0) * each);
+        let (flow, outlet, lined) = self.led(&drain, &supply, &beds, &still);
         let spring = pick(SPRINGS, self.depth);
         let river = Grid::from_fn(|x, y| {
             still.get(x, y) == Some(false) && flow.get(x, y).is_some_and(|f| f >= spring)
@@ -813,8 +1028,11 @@ impl Draft<'_> {
                 || (!known && pools.get(x, y) == Some(true) && scoured(x, y))
         });
         let large = |x, y| self.depth > 0 || flow.get(x, y).is_some_and(|f| f >= THIN);
-        let shown = Grid::from_fn(|x, y| river.get(x, y) == Some(true) && large(x, y));
-        let stream = self.widen(&shown, &flow, &drain.outlet);
+        let shown = Grid::from_fn(|x, y| {
+            river.get(x, y) == Some(true) && large(x, y) && lined.get(x, y) == Some(false)
+        });
+        let stream = self.widen(&shown, &flow, &outlet);
+        let stream = self.flooded(&stream, &beds, &lined);
         let ground = Grid::from_fn(|x, y| {
             if sea.get(x, y) == Some(true) {
                 raw.get(x, y).unwrap_or(0.0).min(-0.5)
@@ -822,14 +1040,102 @@ impl Draft<'_> {
                 drain.filled.get(x, y).unwrap_or(0.0)
             }
         });
+        let ground = self.smoothed(ground, &beds, [&lined, &still], &outlet);
         self.finish(
             place,
             ground,
             [sea, lake, river],
             &stream,
-            flow,
-            drain.outlet,
+            (flow, outlet),
+            (beds, lined, flat),
         )
+    }
+
+    /// The great rivers, as wide as they are, on top of the others.
+    fn flooded(
+        &self,
+        stream: &Grid<Option<Stream>>,
+        beds: &[Bed],
+        lined: &Grid<bool>,
+    ) -> Grid<Option<Stream>> {
+        let great = self.banks(beds.iter().filter(|bed| !bed.old), 0);
+        Grid::from_fn(|x, y| {
+            let own = great.get(x, y).flatten().map(|(_, reach)| reach);
+            let wet = own.filter(|r| r.away <= 0.0 || lined.get(x, y) == Some(true));
+            let wet = wet.filter(|r| self.depth > 0 || r.stream.flow >= THIN);
+            wet.map(|r| r.stream).or_else(|| stream.get(x, y).flatten())
+        })
+    }
+
+    /// The great rivers never climb, not even where the ground beside them would take their water.
+    fn smoothed(
+        &self,
+        mut ground: Grid<f32>,
+        beds: &[Bed],
+        [lined, still]: [&Grid<bool>; 2],
+        outlet: &Grid<(i16, i16)>,
+    ) -> Grid<f32> {
+        let mut rivers: Vec<_> = beds.iter().filter(|bed| !bed.old).collect();
+        rivers.sort_by(|a, b| a.flow.total_cmp(&b.flow));
+        for bed in rivers {
+            for (x, y, _) in trace(&bed.points, bed.flow, false, self.size).cells {
+                let next = outlet
+                    .get(x, y)
+                    .filter(|_| lined.get(x, y) == Some(true))
+                    .filter(|(u, v)| still.get(*u, *v) == Some(false));
+                let Some((u, v)) = next else {
+                    continue;
+                };
+                if let (Some(own), Some(below)) = (ground.get(x, y), ground.get(u, v)) {
+                    ground.set(u, v, below.min(own));
+                }
+            }
+        }
+        ground
+    }
+
+    /// The water of each cell, where it goes, and the cells of the great rivers. These keep to their
+    /// bends, and all other water runs down until it meets one of them.
+    fn led(
+        &self,
+        drain: &water::Drain,
+        supply: &Grid<f32>,
+        beds: &[Bed],
+        still: &Grid<bool>,
+    ) -> (Grid<f32>, Grid<(i16, i16)>, Grid<bool>) {
+        let each = self.size * self.size * WATER;
+        let mut next: Grid<Option<((i16, i16), f32)>> = Grid::new(None);
+        let mut rivers: Vec<_> = beds.iter().filter(|bed| !bed.old).collect();
+        rivers.sort_by(|a, b| b.flow.total_cmp(&a.flow));
+        for bed in rivers {
+            let cells = trace(&bed.points, bed.flow, false, self.size).cells;
+            let mut to: Option<(i16, i16)> = None;
+            for (x, y, _) in cells.into_iter().rev() {
+                let here = (x, y);
+                let beside = to.filter(|(u, v)| u.abs_diff(x).max(v.abs_diff(y)) == 1);
+                to = Some(here);
+                if still.get(x, y) == Some(true) {
+                    continue;
+                }
+                // The larger river keeps its way where two of them meet.
+                let known = next.get(x, y).flatten();
+                if known.is_none_or(|(end, _)| end == here && beside.is_some()) {
+                    let flow = known.map_or(bed.flow, |(_, flow)| flow.max(bed.flow));
+                    next.set(x, y, Some((beside.unwrap_or(here), flow)));
+                }
+            }
+        }
+        let lined = Grid::from_fn(|x, y| next.get(x, y).flatten().is_some());
+        let gathered = drain.gathered(supply, &lined);
+        let flow = Grid::from_fn(|x, y| {
+            let great = next.get(x, y).flatten().map(|(_, flow)| flow);
+            great.unwrap_or_else(|| gathered.get(x, y).unwrap_or(0.0) * each)
+        });
+        let outlet = Grid::from_fn(|x, y| {
+            let great = next.get(x, y).flatten().map(|(to, _)| to);
+            great.or_else(|| drain.outlet.get(x, y)).unwrap_or((x, y))
+        });
+        (flow, outlet, lined)
     }
 
     /// Small humps on dry ground.
@@ -849,6 +1155,7 @@ impl Draft<'_> {
         [raw, height]: [&Grid<f32>; 2],
         [sea, lake]: [Grid<bool>; 2],
         still: &Grid<bool>,
+        beds: Vec<Bed>,
     ) -> Scene {
         let mut height = Grid::from_fn(|x, y| {
             let own = height.get(x, y).unwrap_or(0.0);
@@ -863,7 +1170,20 @@ impl Draft<'_> {
         let mut valley: Grid<Option<(f32, Reach)>> = Grid::new(None);
         for way in self.ways() {
             for (from, to) in way.knots.iter().zip(way.knots.iter().skip(1)) {
-                self.dig(&mut valley, (*from, *to));
+                self.dig(&mut valley, (*from, *to), pick(VALLEYS, self.depth));
+            }
+        }
+        let great = self.banks(
+            beds.iter().filter(|bed| !bed.old),
+            pick(VALLEYS, self.depth),
+        );
+        for (x, y) in columns() {
+            let Some(own) = great.get(x, y).flatten() else {
+                continue;
+            };
+            let known = valley.get(x, y).flatten();
+            if known.is_none_or(|known| own.0 < known.0) {
+                valley.set(x, y, Some(own));
             }
         }
         let wide = f32::from(pick(VALLEYS, self.depth)) + 1.0;
@@ -884,11 +1204,20 @@ impl Draft<'_> {
         let river = Grid::from_fn(|x, y| wet(x, y).is_some_and(|r| r.stream.middle > 0.5));
         let flow = Grid::from_fn(|x, y| wet(x, y).map_or(0.0, |r| r.stream.flow));
         let outlet = Grid::from_fn(|x, y| (x, y));
-        self.finish(place, height, [sea, lake, river], &stream, flow, outlet)
+        let lined = Grid::new(false);
+        let last = (beds, lined, Grid::new(0.0));
+        self.finish(
+            place,
+            height,
+            [sea, lake, river],
+            &stream,
+            (flow, outlet),
+            last,
+        )
     }
 
     /// Notes the valley of a short piece of a river: how far its bank is, and how its water runs.
-    fn dig(&self, valley: &mut Grid<Option<(f32, Reach)>>, (from, to): (Knot, Knot)) {
+    fn dig(&self, valley: &mut Grid<Option<(f32, Reach)>>, (from, to): (Knot, Knot), around: i16) {
         let (east, south) = (to.x - from.x, to.y - from.y);
         let long = length(east, south).max(0.001);
         let steps = column((long * 1.2).min(200.0)).unwrap_or(0).max(1);
@@ -896,9 +1225,7 @@ impl Draft<'_> {
             let knot = from.to(to, f32::from(step) / f32::from(steps));
             // A brook is never thinner than a cell.
             let half = half_width(knot.flow, self.size).clamp(0.72, 44.0);
-            let reach = column(half)
-                .unwrap_or(0)
-                .saturating_add(pick(VALLEYS, self.depth));
+            let reach = column(half).unwrap_or(0).saturating_add(around);
             let limit = f32::from(reach) + 257.0;
             if knot.x.abs() > limit || knot.y.abs() > limit {
                 continue;
@@ -912,7 +1239,7 @@ impl Draft<'_> {
             for (u, v, _) in disk(x, y, reach.saturating_add(more)) {
                 let far = length(f32::from(u) - knot.x, f32::from(v) - knot.y);
                 let away = far - half;
-                if away > f32::from(pick(VALLEYS, self.depth)) + 1.0 {
+                if away > f32::from(around) + 1.0 {
                     continue;
                 }
                 // The middle of the closest river decides, and the larger one where two meet.
@@ -946,9 +1273,9 @@ impl Draft<'_> {
     }
 
     /// The lakes of the wider view, and the height of their water.
-    fn lakes(&self, sea: &Grid<bool>) -> (Grid<bool>, Grid<Option<f32>>) {
+    fn lakes(&self, sea: &Grid<bool>) -> Grid<Option<f32>> {
         let parent = &self.parent;
-        let levels = Grid::from_fn(|x, y| {
+        Grid::from_fn(|x, y| {
             let share = parent.mix(x, y, |part, u, v| part.lake.part(u, v, parent.zoom));
             if share <= 0.0 || sea.get(x, y) == Some(true) {
                 return None;
@@ -964,9 +1291,7 @@ impl Draft<'_> {
                 .filter_map(|(u, v, _)| parent.get(|p| p.ground, (u, v)))
                 .max_by(f32::total_cmp)?;
             Some(full.max(0.5))
-        });
-        let lake = Grid::from_fn(|x, y| levels.get(x, y).flatten().is_some());
-        (lake, levels)
+        })
     }
 
     /// Lowers the ground along the rivers of the wider view, and slopes the land toward them.
@@ -1067,8 +1392,8 @@ impl Draft<'_> {
         ground: Grid<f32>,
         [sea, lake, river]: [Grid<bool>; 3],
         stream: &Grid<Option<Stream>>,
-        flow: Grid<f32>,
-        outlet: Grid<(i16, i16)>,
+        (flow, outlet): (Grid<f32>, Grid<(i16, i16)>),
+        (beds, lined, flat): (Vec<Bed>, Grid<bool>, Grid<f32>),
     ) -> Scene {
         let parent = &self.parent;
         let is = |grid: &Grid<bool>, x, y| grid.get(x, y) == Some(true);
@@ -1091,7 +1416,9 @@ impl Draft<'_> {
             } else {
                 parent.read(|p| p.steep, x, y)
             };
-            slope.min(1.0).mul_add(0.3, own * 0.7)
+            // Mud has no hills.
+            let mud = flat.get(x, y).unwrap_or(0.0).mul_add(-0.95, 1.0);
+            slope.min(1.0).mul_add(0.3, own * 0.7 * mud)
         });
         let wide = f32::from(parent.zoom);
         let province = Grid::from_fn(|x, y| {
@@ -1152,6 +1479,8 @@ impl Draft<'_> {
             wet,
             flow,
             outlet,
+            beds,
+            lined,
             stream,
             brine,
             salted,
@@ -1227,6 +1556,8 @@ impl Scene {
             steep: &slopes,
             province: &planet.province,
             broad: &ground,
+            beds: &[],
+            lined: None,
             shift: (0, 0),
             home: false,
         };
@@ -1256,12 +1587,13 @@ impl Scene {
                 seed: planet.seed,
             },
             frame: place.frame,
+            great: Vec::new(),
         };
         draft.draw(place)
     }
 
     /// This view, as a part of what a finer one is drawn from.
-    pub const fn part(&self, shift: (i16, i16)) -> Part<'_> {
+    pub fn part(&self, shift: (i16, i16)) -> Part<'_> {
         Part {
             ground: &self.ground,
             sea: &self.sea,
@@ -1272,6 +1604,8 @@ impl Scene {
             steep: &self.steep,
             province: &self.province,
             broad: &self.broad,
+            beds: &self.beds,
+            lined: Some(&self.lined),
             shift,
             home: false,
         }
@@ -1309,9 +1643,11 @@ impl Scene {
                 .saturating_mul(i32::from(zoom))
         };
         let step = |step: f32| step / f32::from(zoom);
+        let parent = Parent { parts, spot, zoom };
         let draft = Draft {
             planet,
-            parent: Parent { parts, spot, zoom },
+            great: parent.beds(),
+            parent,
             depth,
             size: self.size / f32::from(zoom),
             anchor: Anchor {

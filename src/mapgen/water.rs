@@ -126,6 +126,26 @@ pub fn drain(height: &Grid<f32>, rain: &Grid<f32>, still: &Grid<bool>) -> Drain 
 }
 
 impl Drain {
+    /// Every column, each one after the one it flows into.
+    pub fn order(&self) -> impl DoubleEndedIterator<Item = (i16, i16)> + '_ {
+        self.order.iter().copied()
+    }
+
+    /// Rain gathered from upstream, where some cells keep all the water that comes to them.
+    pub fn gathered(&self, rain: &Grid<f32>, keeps: &Grid<bool>) -> Grid<f32> {
+        let mut flow = Grid::new(0.0_f32);
+        for (x, y) in self.order.iter().rev().copied() {
+            let fallen = rain.get(x, y).unwrap_or(0.0) / 50.0;
+            let total = flow.get(x, y).unwrap_or(0.0) + fallen;
+            flow.set(x, y, total);
+            let to = self.outlet.get(x, y).filter(|to| *to != (x, y));
+            if let Some((u, v)) = to.filter(|_| keeps.get(x, y) != Some(true)) {
+                flow.set(u, v, flow.get(u, v).unwrap_or(0.0) + total);
+            }
+        }
+        flow
+    }
+
     /// The bed of every river, which cuts through what closes its valley instead of filling it.
     pub fn breach(&self, height: &Grid<f32>) -> Grid<f32> {
         let mut bed = height.clone();

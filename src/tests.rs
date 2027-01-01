@@ -195,7 +195,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 976_201_911_193_946_354);
+    assert_eq!(print_of(&again), 6_050_805_701_441_004_114);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -1079,6 +1079,56 @@ fn rivers_run_down_and_never_stop() {
             }
         }
     }
+}
+
+/// The great rivers have built land out into the sea. It is low, and a river goes through it.
+#[test]
+fn great_rivers_build_low_land_at_their_mouths() {
+    let (mut built, mut crossed) = (0_usize, 0_usize);
+    for planet in planets() {
+        for (x, y) in columns() {
+            let inside = planet.land.delta(f32::from(x), f32::from(y)) > 0.5;
+            if !inside || planet.sea.get(x, y) == Some(true) {
+                continue;
+            }
+            let spot = planet.land.at(f32::from(x), f32::from(y), 0.01);
+            if spot.sea || spot.lake {
+                continue;
+            }
+            built = built.saturating_add(1);
+            crossed = crossed.saturating_add(usize::from(planet.river.get(x, y) == Some(true)));
+            assert!(spot.height < 60.0, "{}: {x}, {y}", planet.seed);
+        }
+    }
+    assert!(built > 20 && crossed > 5, "{built} {crossed}");
+}
+
+/// The bends of a great river are the same in two regions that share some ground.
+#[test]
+fn bends_go_on_from_one_region_to_the_next() {
+    const PIECE: i16 = 384;
+    let (mut same, mut all) = (0_usize, 0_usize);
+    for planet in planets().take(3) {
+        let tile = planet.suggest();
+        let (here, next) = (
+            Scene::piece(planet, tile, (0, 0)),
+            Scene::piece(planet, tile, (1, 0)),
+        );
+        let great = |scene: &Scene, x, y| {
+            scene.river.get(x, y) == Some(true) && scene.flow.get(x, y).is_some_and(|f| f > 900.0)
+        };
+        for (x, y) in columns().filter(|(x, y)| (160..224).contains(x) && y.abs() < 240) {
+            if great(&here, x, y) {
+                all = all.saturating_add(1);
+                let u = x.saturating_sub(PIECE);
+                let found = (-1..=1).any(|dy| {
+                    (-1..=1).any(|dx| great(&next, u.saturating_add(dx), y.saturating_add(dy)))
+                });
+                same = same.saturating_add(usize::from(found));
+            }
+        }
+    }
+    assert!(all > 50 && share(same, all) > 0.95, "{same} of {all}");
 }
 
 /// Salt stays where the sun takes all the water, and a river that leaves a lake takes it along.

@@ -8,6 +8,7 @@ use super::{
     globe::Globe,
     noise::{Grid, chance, column, columns, disk, length, rough, smooth},
     scene::{TILE, WATER, meters},
+    wander::{BELT, width},
     water::AROUND,
 };
 
@@ -15,6 +16,8 @@ use super::{
 const COAST: f32 = 0.5;
 /// Width of a valley, in tiles.
 const VALLEY: f32 = 0.11;
+/// The largest delta goes this far into the sea, in tiles. Waves and currents take the rest.
+const WIDEST: f32 = 2.2;
 /// Layers of the finest relief, half as wide each time.
 const LAYERS: u8 = 7;
 
@@ -31,6 +34,10 @@ pub struct Tiles<'a> {
     /// Depth of the sea, in meters below zero.
     pub bed: &'a Grid<f32>,
     pub sharp: &'a Grid<f32>,
+    /// What the rivers have laid down over the ages, in levels.
+    pub silt: &'a Grid<f32>,
+    /// Square kilometers of the delta that the river of each tile would build.
+    pub delta: &'a Grid<f32>,
     /// The true relief, on the Earth.
     pub globe: Option<Globe>,
 }
@@ -45,6 +52,8 @@ pub struct Spot {
     pub height: f32,
     pub sea: bool,
     pub lake: bool,
+    /// Ground that a river has laid down, from 0 to 1. It is flat.
+    pub flat: f32,
 }
 
 /// A part of a river, from one point to the next.
@@ -52,6 +61,46 @@ pub struct Spot {
 pub struct Reach {
     pub from: Point,
     pub to: Point,
+    /// Half the width of the plain that it wanders through, in tiles.
+    floor: f32,
+}
+
+/// The closest river to a place.
+#[derive(Clone, Copy, Debug)]
+pub struct Valley {
+    /// Distance to its middle, and half the width of its plain, in tiles.
+    pub far: f32,
+    pub floor: f32,
+    /// Height of its water.
+    pub level: f32,
+}
+
+/// The land that a river has built out into the sea.
+struct Delta {
+    middle: (f32, f32),
+    /// Tiles from its middle to the sea.
+    reach: f32,
+    /// The way of each arm.
+    arms: Vec<(f32, f32)>,
+}
+
+impl Delta {
+    /// 1 in the middle of a delta, 0 on its coast, and less in the sea.
+    fn at(&self, x: f32, y: f32) -> f32 {
+        let (east, south) = (x - self.middle.0, y - self.middle.1);
+        let far = length(east, south);
+        if far > self.reach * 1.8 {
+            return -1.0;
+        }
+        // The mud reaches the furthest in front of each arm.
+        let lobe = self
+            .arms
+            .iter()
+            .map(|arm| east.mul_add(arm.0, south * arm.1) / far.max(0.001))
+            .map(|close| ((close - 0.94) / 0.06).clamp(0.0, 1.0))
+            .fold(0.0, f32::max);
+        1.0 - far / (self.reach * lobe.mul_add(0.24, 0.86))
+    }
 }
 
 /// The way of a river through a tile.
@@ -78,6 +127,8 @@ pub struct Land {
     pub courses: Vec<Course>,
     /// The parts of rivers close to each tile.
     near: Vec<Vec<Reach>>,
+    silt: Grid<f32>,
+    deltas: Vec<Delta>,
     /// The true relief, on the Earth.
     globe: Option<Globe>,
 }
@@ -101,6 +152,17 @@ pub fn soft(grid: &Grid<f32>, x: f32, y: f32) -> f32 {
         }
     }
     total
+}
+
+/// A place on the curve that starts toward its second point and comes to its third one from there.
+fn bent((from, bend, to): (Point, Point, Point), share: f32) -> Point {
+    let along = |a: f32, b: f32| (b - a).mul_add(share, a);
+    let curve = |a: f32, b: f32, c: f32| along(along(a, b), along(b, c));
+    (
+        curve(from.0, bend.0, to.0),
+        curve(from.1, bend.1, to.1),
+        curve(from.2, bend.2, to.2),
+    )
 }
 
 /// Goes from 0 to 1 without a corner.
@@ -174,6 +236,8 @@ impl Land {
             relief,
             courses: Vec::new(),
             near: Vec::new(),
+            silt: tiles.silt.clone(),
+            deltas: Vec::new(),
             globe,
         };
         land.dig(&tiles);
@@ -232,43 +296,183 @@ impl Land {
                 .filter(|at| tiles.outlet.get(at.0, at.1) == Some(from))
                 .collect();
             let total: f32 = above.iter().map(|at| water(*at)).sum();
-            let starts = if above.is_empty() {
-                vec![(None, 1.0)]
-            } else {
-                above
-                    .into_iter()
-                    .map(|at| (Some(at), water(at) / total.max(0.001)))
-                    .collect()
+            let own = water(from) * ground;
+            let (here, next) = (middle(from), middle(to));
+            let spring = is(tiles.lake, from);
+            let main = above
+                .iter()
+                .copied()
+                .max_by(|a, b| water(*a).total_cmp(&water(*b)).then(a.cmp(b)));
+            let half =
+                |a: Point, b: Point| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5, (a.2 + b.2) * 0.5);
+            let start = |at| {
+                let start = half(middle(at), here);
+                (start.0, start.1, start.2.max(here.2))
             };
-            for (before, share) in starts {
-                let ends = (before.map(middle), middle(from), middle(to));
+            let next = (next.0, next.1, next.2.min(here.2));
+            // It goes on to the middle of a lake or of the sea.
+            let end = if still(to) { next } else { half(here, next) };
+            let first = main.map_or(here, start);
+            let mouth = is(tiles.sea, to);
+            if above.len() < 2 {
                 self.courses.push(Course {
-                    points: self.bend(ends, still(to)),
-                    flow: water(from) * share * ground,
-                    spring: is(tiles.lake, from),
+                    points: self.bend((first, here, end), (0.0, 1.0)),
+                    flow: own,
+                    spring,
                 });
+            } else {
+                // The smaller rivers join the largest one in the middle of the tile.
+                let joint = bent((first, here, end), 0.5);
+                for at in &above {
+                    let flow = own * water(*at) / total.max(0.001);
+                    let (ends, span) = if Some(*at) == main {
+                        ((first, here, end), (0.0, 0.5))
+                    } else {
+                        let start = start(*at);
+                        let level = start.2.min(here.2).max(joint.2);
+                        ((start, (here.0, here.1, level), joint), (0.0, 1.0))
+                    };
+                    self.courses.push(Course {
+                        points: self.bend(ends, span),
+                        flow,
+                        spring,
+                    });
+                }
+                self.courses.push(Course {
+                    points: self.bend((first, here, end), (0.5, 1.0)),
+                    flow: own,
+                    spring: false,
+                });
+            }
+            let size = tiles.delta.get(from.0, from.1).unwrap_or(0.0);
+            if mouth && self.globe.is_none() {
+                self.build(size);
             }
         }
         self.sort();
     }
 
-    /// The curve of a river through a tile, from the side where it comes in to the one where it
-    /// leaves. It goes on to the middle of a lake or of the sea.
-    fn bend(&self, (before, bend, next): (Option<Point>, Point, Point), ends: bool) -> Vec<Point> {
-        let half = |a: Point, b: Point| ((a.0 + b.0) * 0.5, (a.1 + b.1) * 0.5, (a.2 + b.2) * 0.5);
-        let start = before.map_or(bend, |at| half(at, bend));
-        let next = (next.0, next.1, next.2.min(bend.2));
-        let end = if ends { next } else { half(bend, next) };
+    /// A part of the curve of a river through a tile.
+    fn bend(&self, ends: (Point, Point, Point), span: (f32, f32)) -> Vec<Point> {
         (0..=24_u8)
             .map(|step| {
-                let share = f32::from(step) / 24.0;
-                let along = |a: f32, b: f32| (b - a).mul_add(share, a);
-                let curve = |a: f32, b: f32, c: f32| along(along(a, b), along(b, c));
-                let (x, y) =
-                    self.wind(curve(start.0, bend.0, end.0), curve(start.1, bend.1, end.1));
-                (x, y, curve(start.2.max(bend.2), bend.2, end.2))
+                let share = (span.1 - span.0).mul_add(f32::from(step) / 24.0, span.0);
+                let (x, y, level) = bent(ends, share);
+                let (x, y) = self.wind(x, y);
+                (x, y, level)
             })
             .collect()
+    }
+
+    /// The land that the last of the courses has built at its mouth, and its arms through it.
+    fn build(&mut self, size: f32) {
+        // Square kilometers to tiles, for half a disk.
+        let wide = TILE / 1_000.0;
+        let reach = (size / (wide * wide) * 0.637).sqrt().min(WIDEST);
+        let sea = |point: &Point| self.at(point.0, point.1, 0.01).sea;
+        let Some(course) = self.courses.last().filter(|_| reach > 0.12) else {
+            return;
+        };
+        let Some(mouth) = course.points.iter().position(sea) else {
+            return;
+        };
+        let Some((x, y, _)) = course.points.get(mouth).copied() else {
+            return;
+        };
+        // The river splits before it gets there.
+        let apex = course
+            .points
+            .iter()
+            .take(mouth)
+            .rposition(|point| length(point.0 - x, point.1 - y) > reach * 0.4)
+            .unwrap_or(0)
+            .max(1);
+        let Some(top) = course.points.get(apex).copied() else {
+            return;
+        };
+        let flow = course.flow;
+        // It goes out between the way of the river and the deepest water.
+        let land = |dx: f32, dy: f32| soft(&self.side, x + dx, y + dy);
+        let (east, south) = (
+            land(-0.6, 0.0) - land(0.6, 0.0),
+            land(0.0, -0.6) - land(0.0, 0.6),
+        );
+        let unit = |(x, y): (f32, f32)| {
+            let far = length(x, y).max(0.001);
+            (x / far, y / far)
+        };
+        let out = unit((east, south));
+        let before = course.points.get(apex.saturating_sub(1)).copied();
+        let before = before.unwrap_or(top);
+        let along = unit((top.0 - before.0, top.1 - before.1));
+        let out = unit((along.0.mul_add(0.5, out.0), along.1.mul_add(0.5, out.1)));
+        let (key, row) = (column(x).unwrap_or(0), column(y).unwrap_or(0));
+        let luck = |arm: u8, purpose: u8| chance(key, row, purpose.wrapping_add(arm), self.seed);
+        let count = column(reach * 3.0).unwrap_or(0).clamp(0, 5);
+        let count = u8::try_from(count).unwrap_or(0).saturating_add(2);
+        let arms: Vec<_> = (0..count)
+            .map(|arm| {
+                // From one side to the other, as a share of the whole fan.
+                let place = (f32::from(arm) + luck(arm, 90).mul_add(0.5, 0.25)) / f32::from(count);
+                let aside = place.mul_add(2.0, -1.0) * 1.5;
+                unit(((-out.1).mul_add(aside, out.0), out.0.mul_add(aside, out.1)))
+            })
+            .collect();
+        let shares: Vec<_> = (0..count)
+            .map(|arm| luck(arm, 100).mul_add(luck(arm, 100), 0.12))
+            .collect();
+        let whole: f32 = shares.iter().sum();
+        let ways: Vec<_> = arms
+            .iter()
+            .zip(shares)
+            .zip(0_u8..)
+            .map(|((arm, share), number)| {
+                let far = reach * 1.2;
+                let end = (arm.0.mul_add(far, x), arm.1.mul_add(far, y), 0.0);
+                // Each arm soon takes its own way.
+                let bend = reach * 0.25;
+                let bend = (
+                    (along.0 + arm.0).mul_add(bend, top.0),
+                    (along.1 + arm.1).mul_add(bend, top.1),
+                    top.2 * 0.5,
+                );
+                let points = (0..=24_u8).map(|step| {
+                    let share = f32::from(step) / 24.0;
+                    let point = bent((top, bend, end), share);
+                    let aside = share * share * (1.0 - share) * reach * 0.9;
+                    let wind = |purpose: u8| {
+                        smooth(
+                            point.0,
+                            point.1,
+                            reach * 0.5,
+                            purpose.wrapping_add(number),
+                            self.seed,
+                        ) * aside
+                    };
+                    (point.0 + wind(110), point.1 + wind(120), point.2)
+                });
+                Course {
+                    points: points.collect(),
+                    flow: flow * share / whole,
+                    spring: true,
+                }
+            })
+            .collect();
+        if let Some(course) = self.courses.last_mut() {
+            course.points.truncate(apex.saturating_add(1));
+        }
+        self.courses.extend(ways);
+        self.deltas.push(Delta {
+            middle: (x, y),
+            reach,
+            arms,
+        });
+    }
+
+    /// How much a place belongs to a delta: 1 in its middle, 0 on its coast, and less in the sea.
+    pub fn delta(&self, x: f32, y: f32) -> f32 {
+        let all = self.deltas.iter().map(|delta| delta.at(x, y));
+        all.fold(-1.0, f32::max)
     }
 
     /// Rivers wind around the straight way.
@@ -285,17 +489,24 @@ impl Land {
     fn sort(&mut self) {
         self.near = columns().map(|_| Vec::new()).collect();
         for course in &self.courses {
+            let belt = width(course.flow) * BELT / TILE;
             for (from, to) in course.points.iter().zip(course.points.iter().skip(1)) {
                 let (Some(x), Some(y)) = (column(from.0), column(from.1)) else {
                     continue;
                 };
+                // Mountains hold their rivers. Where the ages have laid down a lot, they are free.
+                let high = soft(&self.relief, from.0, from.1);
+                let silt = soft(&self.silt, from.0, from.1).min(1.0);
+                let floor = belt * (1.0 + silt) / (high / 250.0 + 0.8);
+                let floor = floor.min(VALLEY * 2.0);
                 for (u, v, _) in disk(x, y, 1) {
                     let gap = |tile: i16, place: f32| (f32::from(tile) - place).abs() - 0.5;
-                    if gap(u, from.0).max(gap(v, from.1)) < VALLEY * 2.5 {
+                    if gap(u, from.0).max(gap(v, from.1)) < VALLEY.mul_add(2.3, floor) {
                         if let Some(list) = slot(u, v).and_then(|i| self.near.get_mut(i)) {
                             list.push(Reach {
                                 from: *from,
                                 to: *to,
+                                floor,
                             });
                         }
                     }
@@ -304,18 +515,29 @@ impl Land {
         }
     }
 
-    /// Distance to the closest river, and the height of its water.
-    pub fn river(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+    /// The closest river, if there is one.
+    pub fn river(&self, x: f32, y: f32) -> Option<Valley> {
         let list = self.near.get(slot(column(x)?, column(y)?)?)?;
         list.iter()
-            .map(|Reach { from, to }| {
+            .map(|Reach { from, to, floor }| {
                 let (dx, dy) = (to.0 - from.0, to.1 - from.1);
                 let along = (x - from.0).mul_add(dx, (y - from.1) * dy);
                 let share = (along / dx.mul_add(dx, dy * dy).max(1.0e-9)).clamp(0.0, 1.0);
-                let far = length(dx.mul_add(share, from.0) - x, dy.mul_add(share, from.1) - y);
-                (far, (to.2 - from.2).mul_add(share, from.2))
+                Valley {
+                    far: length(dx.mul_add(share, from.0) - x, dy.mul_add(share, from.1) - y),
+                    floor: *floor,
+                    level: (to.2 - from.2).mul_add(share, from.2),
+                }
             })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .min_by(|a, b| (a.far - a.floor).total_cmp(&(b.far - b.floor)))
+    }
+
+    /// How freely a river wanders at a place, from 0 to 1.
+    pub fn free(&self, x: f32, y: f32) -> f32 {
+        let high = soft(&self.relief, x, y) / 220.0;
+        // The water hardly runs through a delta.
+        let slow = if self.delta(x, y) > 0.0 { 0.6 } else { 1.0 };
+        slow / high.mul_add(high, 1.0)
     }
 
     /// The ground at a place. `finest` is the width of the smallest shape that is still visible.
@@ -338,6 +560,14 @@ impl Land {
         } else {
             side
         };
+        let delta = self.delta(x, y);
+        let side = if delta > -0.9 {
+            // Mud makes a smoother coast than rock.
+            let edge = rough(x, y, 0.3, layers, 72, self.seed).mul_add(0.16, delta);
+            side.max(edge * 2.0)
+        } else {
+            side
+        };
         if side < 0.0 {
             let deep = soft(&self.bed, x, y);
             let calm = rough(x, y, 1.7, layers.min(4), 71, self.seed).mul_add(0.25, 1.0);
@@ -347,6 +577,7 @@ impl Land {
                     .min(-0.5),
                 sea: true,
                 lake: false,
+                flat: 0.0,
             };
         }
         if let Some(water) = self.pool(x, y, layers) {
@@ -354,6 +585,7 @@ impl Land {
                 height: water,
                 sea: false,
                 lake: true,
+                flat: 0.0,
             };
         }
         let shape = self.shape(x, y, relief, layers);
@@ -366,15 +598,26 @@ impl Land {
             // The ground climbs away from a lake, except where its river leaves.
             height = height.max((pool - 0.5).mul_add(300.0, level).min(level));
         }
-        if let Some((far, level)) = self.river(x, y) {
-            // Valleys are narrow in the mountains, and wide in the plains.
+        let mut flat = 0.0;
+        if delta > 0.0 {
+            // Hardly above the sea.
+            flat = ease(delta / 0.25);
+            height = (delta.mul_add(6.0, 1.0) - height).mul_add(flat, height);
+        }
+        if let Some(Valley { far, floor, level }) = self.river(x, y) {
+            // Valleys are narrow in the mountains, and wide in the plains. The river has filled the
+            // bottom of its own with mud, and made it flat.
             let wide = VALLEY / (relief / 900.0 + 0.45);
-            height = (height - level).mul_add(ease(far / wide), level);
+            let beyond = far - floor;
+            let bank = (far / floor.max(0.001)).min(1.0).mul_add(1.5, level);
+            height = (height - bank).mul_add(ease(beyond / wide), bank);
+            flat = ease(beyond / wide).mul_add(-4.0, 1.0).max(flat);
         }
         Spot {
             height: height.max(0.6),
             sea: false,
             lake: false,
+            flat,
         }
     }
 
@@ -396,6 +639,7 @@ impl Land {
                 height: (deep - known.height).mul_add(share, known.height).min(-0.5),
                 sea: true,
                 lake,
+                flat: 0.0,
             };
         }
         let height = if lake {
@@ -409,6 +653,7 @@ impl Land {
             height: height.max(0.6),
             sea: false,
             lake,
+            flat: 0.0,
         }
     }
 
