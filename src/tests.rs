@@ -209,7 +209,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 18_143_183_053_943_546_616);
+    assert_eq!(print_of(&again), 1_239_398_700_591_928_085);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -3926,7 +3926,9 @@ fn burnt(wind: (f32, f32), water: impl Fn(i16, i16) -> bool) -> Vec<(i16, i16)> 
         reach: 7.0,
         wind,
     };
-    fire.burn(|x, y| (!water(x, y)).then_some(0.9))
+    let burnt = fire.burn(|x, y| (!water(x, y)).then_some(0.9));
+    assert!(burnt.iter().all(|(_, part)| (0.0..=1.0).contains(part)));
+    burnt.into_iter().map(|(place, _)| place).collect()
 }
 
 #[test]
@@ -4494,7 +4496,7 @@ fn rock_slope_and_shade_decide_how_long_the_ground_stays_moist() {
     let mut soils = Soils::default();
     for day in 0..77_u8 {
         let rain = if day < 21 { 12.0 } else { 0.0 };
-        soils.pass(20.0, rain, [0.6, 1.0, 1.3], 1.0);
+        soils.pass(20.0, rain, ([0.6, 1.0, 1.3], 1.0), 1.0);
     }
     let full = |facing, drains, leaves| soils.full().at(Lie::new(facing, drains, leaves));
     let flat = full(0, Drains::Fair, 0.0);
@@ -4508,7 +4510,12 @@ fn rock_slope_and_shade_decide_how_long_the_ground_stays_moist() {
     let before = soils.full().at(Lie::default());
     for warmth in [-5.0, 6.0] {
         for _ in 0..10 {
-            soils.pass(warmth, if warmth < 0.0 { 8.0 } else { 0.0 }, [1.0; 3], 1.0);
+            soils.pass(
+                warmth,
+                if warmth < 0.0 { 8.0 } else { 0.0 },
+                ([1.0; 3], 1.0),
+                1.0,
+            );
         }
         let after = soils.full().at(Lie::default());
         assert!((after > before + 0.2) == (warmth > 0.0), "{before} {after}");
@@ -4613,6 +4620,149 @@ fn the_water_table_helps_plants_through_a_drought() {
     // Its own water is never taken away.
     let wet = Ledger::flood(0.0, 1.2);
     assert!((wet.drink(lie, 0.9) - 1.2).abs() < 1e-3);
+}
+
+/// Mean share of water in the air over three years, in spring, summer, autumn and winter, then the
+/// hours of fog in a year over open ground and over water.
+fn airs(mut sky: Sky) -> ([f32; 4], [f32; 2]) {
+    let (mut humid, mut fog) = ([0.0_f32; 4], [0.0_f32; 2]);
+    for _ in 0..3 {
+        for part in &mut humid {
+            for _ in 0..576 {
+                sky.tick(50.0);
+                *part += sky.humidity(0) / 1728.0;
+                for (hours, water) in fog.iter_mut().zip([0.0, 1.0]) {
+                    *hours += f32::from(u8::from(sky.fog(water, 0.0) > 0.25)) / 3.0;
+                }
+            }
+        }
+    }
+    (humid, fog)
+}
+
+#[test]
+fn the_air_is_as_humid_as_on_earth() {
+    // Mean temperature, half of its swing, rain of a month in summer and in winter, and how humid
+    // the air is there over a year.
+    let places = [
+        ("Paris", (12.0, 7.6), (55.0, 52.0), 0.76),
+        ("Seville", (19.0, 9.0), (10.0, 75.0), 0.62),
+        ("Singapore", (27.5, 0.5), (190.0, 200.0), 0.83),
+        ("Niamey", (29.0, 4.0), (100.0, 0.0), 0.42),
+        ("Sahara", (27.0, 9.0), (1.0, 1.0), 0.27),
+        ("Moscow", (5.5, 14.0), (80.0, 42.0), 0.77),
+    ];
+    for (name, (warmth, season), rain, humid) in places {
+        let (seasons, fog) = airs(sky(warmth, season, rain, false));
+        let mean = seasons.iter().sum::<f32>() / 4.0;
+        println!("{name}: {mean:.2} for {humid}, {seasons:.2?}, fog {fog:.0?}");
+        // Our year has no dry season as long as that of the Sahel.
+        assert!((mean - humid).abs() < 0.14, "{name}: {mean}");
+        assert!(fog[0] <= fog[1], "{name}: {fog:?}");
+    }
+}
+
+/// A plot under a sky of its own after some days: the trees with a mark, how many trunks have come to
+/// lie there, and the columns with fresh ash.
+fn struck(sky: Sky, days: u16) -> (Vec<(i16, i16)>, usize, usize) {
+    let planet = planets().next().map(Arc::clone);
+    let planet = planet.unwrap_or_else(|| Arc::new(Planet::new(0, &Progress::default())));
+    let wooded = |tile: &Tile| tile.region == Region::Broadleaf;
+    let mut world = plot(&planet, common_place(&planet, wooded));
+    world.sky = sky;
+    let logs = |world: &World| {
+        World::columns()
+            .filter_map(|(x, y)| world.column(x, y)?.log)
+            .filter(|log| log.foot == (0, 0))
+            .count()
+    };
+    let before = logs(&world);
+    for _ in 0..days {
+        for _ in 0..24 {
+            world.tick(50.0);
+        }
+    }
+    let marked = World::columns().filter(|(x, y)| {
+        let column = world.column(*x, *y);
+        column.is_some_and(|column| world.scarred(Cell(*x, *y, column.ground)))
+    });
+    let ash = World::columns()
+        .filter_map(|(x, y)| world.column(x, y))
+        .filter(|column| column.humus.ash > 0.99);
+    (marked.collect(), logs(&world).abs_diff(before), ash.count())
+}
+
+#[test]
+fn lightning_marks_trees_and_lights_dry_ground() {
+    let wet = || sky(27.0, 2.0, (260.0, 200.0), false);
+    let found = struck(wet(), 60);
+    assert!(!found.0.is_empty(), "no tree carries a mark");
+    assert!((1..200).contains(&found.1), "{} trees fell", found.1);
+    assert_eq!(
+        found,
+        struck(wet(), 60),
+        "the same storms do something else"
+    );
+    // Thunder after a long drought.
+    let burnt = struck(sky(30.0, 4.0, (30.0, 25.0), false), 96).2;
+    assert!(burnt > found.2, "{burnt} columns burnt");
+}
+
+#[test]
+fn ground_that_is_made_again_remembers_the_lightning() {
+    let Some(planet) = planets().nth(1) else {
+        return;
+    };
+    let atlas = Atlas::found(
+        Arc::clone(planet),
+        planet.suggest(),
+        None,
+        None,
+        Arc::default(),
+    );
+    let mut world = World::new(&atlas);
+    // The trunks and the soil of the plot where the player starts.
+    let look = |world: &World| -> Vec<_> {
+        (-150..150)
+            .flat_map(|y| (-150..150).map(move |x| (x, y)))
+            .filter_map(|(x, y)| world.column(x, y))
+            .map(|column| (column.log, column.humus))
+            .collect()
+    };
+    let old = look(&world);
+    world.sky = sky(28.0, 3.0, (120.0, 60.0), false);
+    for _ in 0..90 * 24 {
+        world.tick(50.0);
+    }
+    let struck = look(&world);
+    let logs =
+        |all: &[(Option<Log>, crate::growth::Humus)]| all.iter().map(|c| c.0).collect::<Vec<_>>();
+    assert_ne!(logs(&old), logs(&struck), "no tree has fallen");
+    let mut go = |middle| {
+        let plots = atlas.plots(world.missing(middle).into_iter(), &[]);
+        world.gather(&atlas, middle, &plots);
+        (middle == (0, 0)).then(|| look(&world))
+    };
+    // One plot aside, the ground stays at hand and must not burn twice.
+    go((1, 0));
+    assert!(go((0, 0)) == Some(struck.clone()), "the ground has changed");
+    go((9, 9));
+    let again = go((0, 0)).unwrap_or_default();
+    let same = again.iter().zip(&struck).filter(|(a, b)| a == b).count();
+    let changed = struck.len().saturating_sub(same);
+    let touched = struck.iter().zip(&old).filter(|(a, b)| a != b).count();
+    println!("{changed} of {touched} columns differ");
+    assert!(changed <= touched.div_euclid(20), "{changed} of {touched}");
+}
+
+#[test]
+fn dry_air_draws_more_water_than_humid_air() {
+    use crate::vapor::{draws, fog};
+    assert!(draws(0.2, 1.0) > draws(0.7, 1.0) * 1.3);
+    assert!(draws(0.7, 2.5) > draws(0.7, 0.5));
+    // Fog comes over water first, and no fog stays in the wind.
+    assert!(fog(2.5, 0.5, 1.0, 0.0) > fog(2.5, 0.5, 0.0, 0.0));
+    assert!(fog(9.0, 3.0, 1.0, 1.0) <= 0.0);
 }
 
 /// Nothing changes its size when the camera turns: a circle on the ground keeps its width and its

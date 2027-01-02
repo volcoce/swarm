@@ -11,6 +11,7 @@ use crate::{
     moist::{Kinds, Lie, Soils},
     sun,
     tide::{Ledger, Tally, Tide},
+    vapor::{self, Vapor},
     world::{Province, Turn},
 };
 use std::f32::consts::TAU;
@@ -37,7 +38,7 @@ const YEAR: u32 = 2_304;
 /// Real days that pass in a day of the game.
 const STRETCH: f32 = 3.8;
 /// Seconds of play in an hour of the game: a day takes 20 minutes.
-const HOUR: f32 = 50.0;
+pub const HOUR: f32 = 50.0;
 /// How many times faster the time runs at each press of a key. The last one shows a year in two
 /// minutes.
 const SPEEDS: [u16; 4] = [1, 60, 240, 960];
@@ -214,6 +215,8 @@ pub struct Site {
     pub sea: Option<f32>,
     /// How much of the water of the ground its rock lets sink to the water table, from 0 to 1.
     pub rock: f32,
+    /// How close the sea is, from 0 to 1.
+    pub coast: f32,
     /// The year over all the ground that the great river of the place comes from.
     pub upstream: Year,
     pub seed: u16,
@@ -246,6 +249,7 @@ impl Site {
                 let wind = planet.air.winds.get(half);
                 wind.map_or((0.0, 0.0), |w| (w.east.at(u, v), w.south.at(u, v)))
             }),
+            coast: planet.coast(at),
             rock: cracks(planet.province_at(u, v)),
             south: column(v).is_some_and(|y| y > 0),
             north: (v * -TAU / 1024.0).sin(),
@@ -266,6 +270,7 @@ impl Default for Site {
             year,
             upstream: year,
             rock: 0.5,
+            coast: 0.0,
             gales: [0.0; 2],
             sea: None,
             winds: [(0.0, 0.0); 2],
@@ -291,6 +296,8 @@ pub struct Sky {
     /// The water of all kinds of ground, at the heights of the planet and at that of the place.
     soils: Vec<Soils>,
     home: Soils,
+    /// The water in the air.
+    vapor: Vapor,
     /// Millimeters that have fallen since somebody last looked at them.
     fallen: f32,
     /// Centimeters of ice on the sea.
@@ -408,6 +415,7 @@ impl Sky {
             bands: Vec::new(),
             soils: Vec::new(),
             home: Soils::default(),
+            vapor: Vapor::default(),
             fallen: 0.0,
             pack: 0.0,
             basins: [Basin::default(); 2],
@@ -451,6 +459,21 @@ impl Sky {
             self.part = left;
             self.pass();
         }
+    }
+
+    /// Seconds of play until the next hour.
+    pub fn rest(&self) -> f32 {
+        (1.0 - self.part) * HOUR / f32::from(self.speed())
+    }
+
+    /// Hours since the first day, with the part of the present one.
+    pub fn now(&self) -> f64 {
+        f64::from(self.hours) + f64::from(self.part)
+    }
+
+    /// How parched open ground is by now, from 0 to 1.
+    pub const fn parched(&self) -> f32 {
+        self.tally.parched()
     }
 
     /// Hours since the first day.
@@ -553,6 +576,50 @@ impl Sky {
         let dose = |facing| sun::dose(self.site.north, self.date(), facing);
         let flat = dose(0).max(0.02);
         [-1, 1].map(|facing| (dose(facing) / flat).min(2.5))
+    }
+
+    /// One hour of the air.
+    fn breathe(&mut self, water: f32) {
+        let month = self.month();
+        let usual = vapor::usual(month, self.normal(), self.site.coast);
+        let cool = if self.clear() { CLEAR } else { 0.0 };
+        let often = month / (month + WET);
+        let air = (self.mean(self.base), self.air(self.base));
+        self.vapor.pass(usual, (water > 0.0, often), air, cool);
+    }
+
+    /// How full of water the air is at a level, from 0 to 1.
+    pub fn humidity(&self, level: i16) -> f32 {
+        let level = level.saturating_add(self.base);
+        self.vapor.full(self.mean(level), self.air(level))
+    }
+
+    /// The temperature at which the air of a level is full.
+    pub fn dew_point(&self, level: i16) -> f32 {
+        self.vapor.point(self.mean(level.saturating_add(self.base)))
+    }
+
+    /// How many degrees too cold the ground is for the water in the air. Above 0, it is covered with
+    /// dew, or with white frost.
+    pub fn dew(&self) -> f32 {
+        if self.shower() > 0.0 {
+            0.0
+        } else {
+            self.vapor.dew
+        }
+    }
+
+    /// How thick the fog is, from 0 to 1, where water is close and trees stand over the ground.
+    pub fn fog(&self, water: f32, shade: f32) -> f32 {
+        let (east, south) = self.wind();
+        vapor::fog(self.dew(), length(east, south), water, shade)
+    }
+
+    /// How much faster than usual the air dries the ground, at a level above the sea.
+    fn draws(&self, level: i16) -> f32 {
+        let (east, south) = self.wind();
+        let full = self.vapor.full(self.mean(level), self.air(level));
+        vapor::draws(full, length(east, south))
     }
 
     /// Temperature at a height, in degrees.
@@ -694,13 +761,19 @@ impl Sky {
         // Water that the plants would drink in a month at this temperature.
         let month = self.month();
         let top = self.site.year.warmest();
-        let slopes = self.slopes();
+        let (slopes, draws) = (self.slopes(), self.draws(self.base));
         let mut bands = std::mem::take(&mut self.bands);
         for (index, band) in bands.iter_mut().enumerate() {
             let level = i16::try_from(index).unwrap_or(0).saturating_mul(BAND);
             let warmth = self.air(level);
             let summer = f32::from(level).mul_add(-LAPSE * AREA / LEVEL, top);
-            band.pass(warmth, (water, month), (cooling, summer), slopes, days);
+            band.pass(
+                warmth,
+                (water, month),
+                (cooling, summer),
+                (slopes, draws),
+                days,
+            );
         }
         self.bands = bands;
         self.water(slopes, days);
@@ -716,11 +789,12 @@ impl Sky {
             return;
         }
         let (fallen, days) = (self.fallen, days * real(LOOK));
+        let draws = self.draws(self.base);
         let mut soils = std::mem::take(&mut self.soils);
         for (index, soil) in soils.iter_mut().enumerate() {
             let tier = i16::try_from(index).unwrap_or(0).saturating_mul(TIER);
             let level = tier.saturating_add(TIER / 2).saturating_mul(BAND);
-            soil.pass(self.air(level), fallen, [shaded, 1.0, sunny], days);
+            soil.pass(self.air(level), fallen, ([shaded, 1.0, sunny], draws), days);
         }
         self.soils = soils;
     }
@@ -728,6 +802,8 @@ impl Sky {
     /// One hour of the rivers.
     fn run(&mut self, water: f32) {
         let days = STRETCH / real(HOURS);
+        self.breathe(water);
+        let draws = self.draws(self.base);
         // The streams answer to the weather of the place, and a great river to that of a whole
         // country, where rain falls somewhere every day.
         let own = self.mean(self.base.saturating_add(BAND));
@@ -762,14 +838,17 @@ impl Sky {
         // No storm is over sooner.
         if self.hours.rem_euclid(LOOK) == 0 {
             let (full, deep) = (near.full(), near.deep());
-            self.tally.air(self.wind(), own, full, days * real(LOOK));
+            let air = self.humidity(0);
+            self.tally
+                .air(self.wind(), own, (full, draws, air), days * real(LOOK));
             let dose = |facing| sun::dose(self.site.north, self.date(), facing);
             self.tally.sun(own, [-1, 0, 1].map(dose));
             let days = days * real(LOOK);
             let [shaded, sunny] = self.slopes();
             let fallen = std::mem::take(&mut self.fallen);
-            self.home.pass(own, fallen, [shaded, 1.0, sunny], days);
-            self.tally.soils(own, self.home.full(), deep, days);
+            let suns = [shaded, 1.0, sunny];
+            self.home.pass(own, fallen, (suns, draws), days);
+            self.tally.soils((own, draws), self.home.full(), deep, days);
         }
         self.fallen += water;
         let sea = self.air(0);
@@ -1009,7 +1088,7 @@ impl Band {
         warmth: f32,
         (water, month): (f32, f32),
         (cooling, summer): (bool, f32),
-        slopes: [f32; 2],
+        (slopes, draws): ([f32; 2], f32),
         days: f32,
     ) {
         let ground = |(snow, damp): (f32, f32), sun: f32| {
@@ -1025,7 +1104,11 @@ impl Band {
             // Deeper down the ground is still frozen when the snow melts, and nothing sinks through.
             let way = (self.mild / 6.0).clamp(0.15, 1.0);
             let sinks = (damp - HOLD).max(0.0) * (days * 0.7 * way).min(1.0);
-            let thirst = warmth.max(0.0).mul_add(0.16, 0.1) * (damp / HOLD).min(1.0) * days;
+            // Most of it sinks, so that humid air keeps the mud for a little longer only.
+            let thirst = warmth.max(0.0).mul_add(0.16, 0.1)
+                * (damp / HOLD).min(1.0)
+                * draws.max(0.95)
+                * days;
             (snow - melt, (damp - sinks - thirst).clamp(0.0, FULL))
         };
         let [shaded, sunny] = self.sides;

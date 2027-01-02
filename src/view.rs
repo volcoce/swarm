@@ -8,7 +8,7 @@ use crate::{
     hud::{Hud, Sight},
     keys::Keys,
     lay::{DEEP, LIFT, Lay},
-    mapgen::{Stream, hash, length},
+    mapgen::{Anchor, Stream, hash, length},
     moist,
     overview::Overview,
     plants::{Look, Plant},
@@ -23,8 +23,9 @@ use crate::{
     },
 };
 use macroquad::prelude::{
-    Color, Vec2, clear_background, draw_circle, draw_ellipse_lines, draw_hexagon, draw_line,
-    draw_rectangle, draw_text, draw_triangle, screen_height, screen_width, vec2,
+    Color, Mesh, Vec2, Vertex, clear_background, draw_circle, draw_ellipse_lines, draw_hexagon,
+    draw_line, draw_mesh, draw_rectangle, draw_text, draw_triangle, screen_height, screen_width,
+    vec2,
 };
 use std::cell::RefCell;
 
@@ -755,11 +756,16 @@ impl View {
                 &|x, y, height| canvas.point(x, y, height),
                 &|hex, z| canvas.tone(hex, z),
             );
+            for (canvas, cell, _) in &row {
+                self.marked(world, canvas, *cell);
+            }
             if y == line && sees(player.cell) {
                 walker(world, player, (&canvas, self.time), position);
             }
         }
         if landscape {
+            bolts(world, &canvas);
+            self.fog(world, &canvas);
             air(world, player.cell.2, self.time);
         }
         let words = self.words(world, (&canopy, &frame), mouse);
@@ -866,6 +872,57 @@ impl View {
         }
     }
 
+    /// The fog, which thins out from one place to the next and drifts with the wind.
+    fn fog(&self, world: &Scape, canvas: &Canvas) {
+        const STEP: i16 = 2;
+        // Levels above and below the viewed one whose ground reaches the screen from further away.
+        const STEEP: f32 = 24.0;
+        let sky = world.sky;
+        // When the days pass too fast, it would only flicker. Nowhere is it thicker than over water.
+        if sky.speed() > 60 || sky.fog(1.0, 1.0) <= 0.0 {
+            return;
+        }
+        let (width, height) = (screen_width(), screen_height());
+        let (east, south) = world.facing.stream(sky.wind());
+        let drift = (east * self.time * 0.4, south * self.time * 0.4);
+        let edge = canvas.scale * 6.0;
+        let corner = |x: i16, y: i16| {
+            let (u, v) = (f32::from(x), f32::from(y));
+            let top = world.top(x, y, canvas.ceiling).map(|(cell, _)| cell);
+            let at = top.map_or(Vec2::ZERO, |c| canvas.point(u, v, f32::from(c.2) + 0.5));
+            let inside = |v: f32, size: f32| v > -edge && v < size + edge;
+            let seen = top.filter(|_| inside(at.x, width) && inside(at.y, height));
+            let thick = seen.map_or(0.0, |cell| {
+                let uneven = Anchor::default().smooth(u - drift.0, v - drift.1, 9.0, 181);
+                world.fog(cell) * uneven.mul_add(0.35, 0.75)
+            });
+            let color = Color::new(0.87, 0.9, 0.92, thick.clamp(0.0, 1.0) * 0.62);
+            Vertex::new(at.x, at.y, 0.0, 0.0, 0.0, color)
+        };
+        // The ground that may lie under the four corners of the screen.
+        let level = f32::from(canvas.level);
+        let ground = [
+            ((0.0, 0.0), -STEEP),
+            ((width, 0.0), -STEEP),
+            ((0.0, height), STEEP),
+            ((width, height), STEEP),
+        ]
+        .map(|(spot, steep)| self.lay.back(self.point(spot), level + steep));
+        let reach = |places: [f32; 4]| {
+            let from = whole(places.into_iter().fold(f32::MAX, f32::min)).max(LOW);
+            let to = whole(places.into_iter().fold(f32::MIN, f32::max)).min(HIGH);
+            let even = from.saturating_sub(from.rem_euclid(STEP));
+            (even..=to.saturating_add(STEP)).step_by(usize::from(STEP.unsigned_abs()))
+        };
+        let across = reach(ground.map(|place| place.0));
+        let mut above = Vec::new();
+        for y in reach(ground.map(|place| place.1)) {
+            let below: Vec<_> = across.clone().map(|x| corner(x, y)).collect();
+            blend(&above, &below);
+            above = below;
+        }
+    }
+
     /// Draws what stands on a cell.
     fn stand(
         &self,
@@ -903,6 +960,19 @@ impl View {
             decoration(kind, dress, at, (scale, self.lay), |hex| {
                 canvas.tone(hex, cell.2)
             });
+        }
+    }
+
+    /// What lightning leaves on a cell: the strip of bark that it tears off a trunk, or a fire.
+    fn marked(&self, world: &Scape, canvas: &Canvas, cell: Cell) {
+        if world.scarred(cell) {
+            scar(canvas, cell);
+        }
+        let strong = world.flame(cell);
+        if strong > 0.0 {
+            let at = canvas.middle(world, cell);
+            let luck = world.luck(cell.0, cell.1).map(f32::from);
+            fire((at, canvas.scale), luck, strong, self.time);
         }
     }
 
@@ -1099,6 +1169,9 @@ pub fn moisture_of(world: &World, cell: Cell) -> String {
 
 /// What slows the player down on a cell.
 fn underfoot(world: &Scape, cell: Cell) -> &'static str {
+    if world.flame(cell) > 0.0 {
+        return ", on fire";
+    }
     let snow = world.band(cell).snow;
     if snow > 10.0 && world.outdoors(cell) {
         return if snow > 50.0 { ", deep snow" } else { ", snow" };
@@ -1106,9 +1179,12 @@ fn underfoot(world: &Scape, cell: Cell) -> &'static str {
     if world.damp(cell) > 0.1 {
         return ", wet from the flood";
     }
+    let dew = world.sky.dew() > 1.0 && world.outdoors(cell);
     match world.mud(cell) {
         mud if mud > 0.6 => ", deep mud",
         mud if mud > 0.25 => ", muddy",
+        _ if dew && world.sky.warmth(cell.2) < 2.0 => ", white frost",
+        _ if dew => ", dew",
         _ => "",
     }
 }
@@ -1125,7 +1201,12 @@ fn describe(world: &Scape, cell: Cell, block: Block, light: f32) -> String {
         let [shade, ..] = world.luck(cell.0, cell.1);
         let age = age_of(world, cell);
         let words = look_of(world, cell, plant, shade).words();
-        format!("{}{words}", size_of(plant, age, light))
+        let struck = if world.scarred(cell) {
+            ", struck by lightning"
+        } else {
+            ""
+        };
+        format!("{}{words}{struck}", size_of(plant, age, light))
     } else {
         String::new()
     };
@@ -1277,6 +1358,33 @@ fn ripples(dress: Dress, block: impl Fn(f32, f32, f32, f32, u32), line: impl Fn(
     }
 }
 
+/// Fills the space between two lines of points, whose colors run into each other.
+fn blend(above: &[Vertex], below: &[Vertex]) {
+    if above.len() != below.len() {
+        return;
+    }
+    let quads = above.windows(2).zip(below.windows(2));
+    let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+    for (above, below) in quads {
+        let corners = above.iter().chain(below);
+        if corners.clone().all(|corner| corner.color[3] == 0) {
+            continue;
+        }
+        let Ok(first) = u16::try_from(vertices.len()) else {
+            break;
+        };
+        vertices.extend(corners.copied());
+        indices.extend([0, 1, 2, 1, 3, 2].map(|n: u16| first.saturating_add(n)));
+    }
+    if !vertices.is_empty() {
+        draw_mesh(&Mesh {
+            vertices,
+            indices,
+            texture: None,
+        });
+    }
+}
+
 /// The light of the hour, and the rain or the snow that falls.
 fn air(world: &Scape, level: i16, time: f32) {
     let sky = world.sky;
@@ -1341,6 +1449,101 @@ fn flash(time: f32) -> f32 {
         return 0.0;
     }
     (since / 0.5).mul_add(-1.0, 1.0).max(0.0) * 0.28
+}
+
+/// The strip of bark that lightning has torn off a trunk.
+fn scar(canvas: &Canvas, cell: Cell) {
+    let spot = |(up, side): (f32, f32)| {
+        let (x, y) = (f32::from(cell.0), f32::from(cell.1));
+        let at = canvas.point(x, y, up + f32::from(cell.2));
+        vec2((side * 0.05).mul_add(canvas.scale, at.x), at.y)
+    };
+    let turns = [(0.0, 1.0), (0.5, -1.0), (1.0, 1.0), (1.5, -1.0), (2.1, 0.5)].map(spot);
+    for (from, to) in turns.iter().zip(turns.iter().skip(1)) {
+        for (wide, hex) in [(0.09, 0x2c_20_1c), (0.045, 0xe6_cf_a0)] {
+            let color = canvas.tone(hex, cell.2);
+            draw_line(from.x, from.y, to.x, to.y, canvas.scale * wide, color);
+        }
+    }
+}
+
+/// The flames of a tile and their smoke. They sway slowly, and do not flash.
+fn fire((at, scale): (Vec2, f32), lucks: [f32; 4], strong: f32, time: f32) {
+    let sides = [-0.25, 0.22, 0.0];
+    let glow = Color::new(0.95, 0.5, 0.15, 0.16 * strong);
+    draw_circle(at.x, at.y, scale * 0.95, glow);
+    for (luck, side) in lucks.into_iter().zip(sides) {
+        let sway = time.mul_add(2.2, luck).sin();
+        let high = strong * sway.mul_add(0.12, luck.mul_add(0.0015, 0.7)) * scale;
+        let foot = vec2(scale.mul_add(side, at.x), scale.mul_add(0.25, at.y));
+        for (part, hex) in [(1.0, 0xd8_5a_22), (0.55, 0xf4_b8_42)] {
+            let wide = scale * 0.23 * part * strong;
+            draw_triangle(
+                vec2(foot.x - wide, foot.y),
+                vec2(foot.x + wide, foot.y),
+                vec2(
+                    sway.mul_add(scale * 0.05, foot.x),
+                    high.mul_add(-part, foot.y),
+                ),
+                Color {
+                    a: 0.9,
+                    ..Color::from_hex(hex)
+                },
+            );
+        }
+    }
+    // The smoke rises and thins out.
+    let [luck, ..] = lucks;
+    let part = time.mul_add(0.25, luck / 256.0).fract();
+    draw_circle(
+        scale.mul_add(part * 0.4, at.x),
+        scale.mul_add(part.mul_add(-1.8, -0.3), at.y),
+        part.mul_add(0.35, 0.15) * scale,
+        Color::new(0.35, 0.34, 0.34, (1.0 - part) * 0.3 * strong),
+    );
+}
+
+/// The lightning of the last second. When the time runs fast, it would only flicker.
+fn bolts(world: &Scape, canvas: &Canvas) {
+    if world.sky.speed() == 1 {
+        for (cell, high, since) in world.bolts() {
+            bolt(canvas, cell, high, since);
+        }
+    }
+}
+
+/// Lightning that comes down on what stands on a cell, and fades away softly.
+fn bolt(canvas: &Canvas, cell: Cell, high: f32, since: f32) {
+    let (x, y) = (f32::from(cell.0), f32::from(cell.1));
+    let end = canvas.point(x, y, high.mul_add(0.5, f32::from(cell.2)));
+    let inside = |v: f32, size: f32| v > 0.0 && v < size;
+    if !inside(end.x, screen_width()) || !inside(end.y, screen_height() * 1.3) {
+        return;
+    }
+    let alpha = (since / 0.9).mul_add(-1.0, 1.0).clamp(0.0, 1.0);
+    let light = |strength: f32| Color::new(0.88, 0.92, 1.0, alpha * strength);
+    let size = canvas.scale.max(12.0);
+    let mut at = end;
+    for step in 0..60 {
+        if at.y < -size {
+            break;
+        }
+        let [aside, up, fork, lean] = hash(cell.0, cell.1, step).map(f32::from);
+        let next = vec2(
+            (aside / 255.0 - 0.5).mul_add(size * 1.5, at.x),
+            (up / 255.0).mul_add(-size, size.mul_add(-0.6, at.y)),
+        );
+        draw_line(at.x, at.y, next.x, next.y, size * 0.34, light(0.16));
+        draw_line(at.x, at.y, next.x, next.y, size * 0.1, light(0.95));
+        if fork < 70.0 {
+            let way = if lean < 128.0 { -1.0 } else { 1.0 };
+            let tip = vec2((way * size).mul_add(1.1, next.x), size.mul_add(1.2, next.y));
+            draw_line(next.x, next.y, tip.x, tip.y, size * 0.05, light(0.6));
+        }
+        at = next;
+    }
+    draw_circle(end.x, end.y, size * 0.9, light(0.14));
+    draw_circle(end.x, end.y, size * 0.35, light(0.4));
 }
 
 /// What falls over the screen.
@@ -1571,7 +1774,16 @@ pub fn surface_color(world: &Scape, cell: Cell, block: Block, shade: u8) -> u32 
         _ => {
             let color = bare_color(world, cell, block, shade);
             let color = mix(color, 0x3c_4a_52, world.damp(cell) * 0.55);
-            mix(color, 0x5c_49_30, world.mud(cell) * 0.5)
+            let color = mix(color, 0x5c_49_30, world.mud(cell) * 0.5);
+            let dew = (world.sky.dew() * 0.3).min(1.0);
+            if dew <= 0.0 || !world.outdoors(cell) {
+                color
+            } else if world.sky.warmth(cell.2) < 2.0 {
+                // White frost.
+                mix(color, 0xe2_ea_ee, dew * 0.45)
+            } else {
+                mix(color, 0xb4_cc_c6, dew * 0.18)
+            }
         }
     }
 }

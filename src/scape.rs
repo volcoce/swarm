@@ -249,6 +249,24 @@ impl<'a> Scape<'a> {
         self.facing.stream(current)
     }
 
+    pub fn fog(&self, cell: Cell) -> f32 {
+        self.world.fog(self.facing.cell_back(cell))
+    }
+
+    pub fn scarred(&self, foot: Cell) -> bool {
+        self.world.scarred(self.facing.cell_back(foot))
+    }
+
+    pub fn flame(&self, cell: Cell) -> f32 {
+        self.world.flame(self.facing.cell_back(cell))
+    }
+
+    /// The lightning of the last second, where it is seen.
+    pub fn bolts(&self) -> impl Iterator<Item = (Cell, f32, f32)> + '_ {
+        let bolts = self.world.bolts();
+        bolts.map(|(cell, high, since)| (self.facing.cell(cell), high, since))
+    }
+
     pub fn spring(&self, cell: Cell) -> bool {
         self.world.spring(self.facing.cell_back(cell))
     }

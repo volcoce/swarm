@@ -7,7 +7,7 @@ use crate::{
     mapgen::{AREA, length},
     player::Player,
     scape::Facing,
-    sky::{Fall, wind_name},
+    sky::{Fall, Sky, wind_name},
     view::{GOLD, INK, WHITE, dpi, label, moisture_of, soil_of},
     world::{BOTTOM, Cell, Region, TOP, World},
 };
@@ -212,6 +212,7 @@ impl Hud {
                 "Wind",
                 wind_name(sky.wind()).trim_start_matches("Wind ").to_owned(),
             ),
+            ("Air", air_of(sky, level)),
             ("Rain", format!("{:.1} mm an hour", sky.shower())),
             (
                 "Snow",
@@ -315,6 +316,15 @@ fn frames(zoom: f32) -> String {
     format!("{count} FPS, {time:.0} ms, zoom {:.0} %", zoom * 100.0)
 }
 
+/// How humid the air of a level is, and where its water would fall out as dew.
+fn air_of(sky: &Sky, level: i16) -> String {
+    let (humid, dew) = (
+        sky.humidity(level) * 100.0,
+        sky.dew_point(level).round() + 0.0,
+    );
+    format!("{humid:.0} % humid, dew point {dew} °C")
+}
+
 /// How high the closest river stands, and the water below the ground.
 fn river_of(world: &World, cell: Cell) -> String {
     let stage = world.river(cell);
@@ -335,6 +345,7 @@ fn weather(world: &World, player: &Player) -> String {
     let mut text = format!("{}   {warmth} °C", sky.season());
     let fall = match (sky.storm(level), sky.fall(level)) {
         (Some(storm), _) => storm.name(),
+        (None, Fall::None) if world.fog(player.cell) > 0.25 => "Fog",
         (None, Fall::None) => "",
         (None, Fall::Rain) => "Rain",
         (None, Fall::Snow) => "Snow",

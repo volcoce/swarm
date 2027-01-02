@@ -1,4 +1,5 @@
 mod basin;
+mod bolt;
 mod camera;
 mod canopy;
 mod chart;
@@ -33,6 +34,7 @@ mod sun;
 mod swim;
 mod tide;
 mod timber;
+mod vapor;
 mod view;
 mod world;
 
@@ -343,7 +345,7 @@ impl Game {
             if held.is_some() || pressed.is_some() {
                 view.follow = true;
             }
-            world.sky.tick(dt);
+            world.tick(dt);
             player.tick(world, dt, held, pressed);
             if let Some(why) = player.halt.take() {
                 view.hud.notice = Some((why, TOLD));
@@ -355,7 +357,7 @@ impl Game {
         let plan = view.overview.as_ref().map(Overview::plan);
         if let Some(plan) = plan.filter(|_| world.sky.speed() > 1) {
             let day = world.sky.day();
-            world.sky.tick(dt);
+            world.tick(dt);
             if world.sky.day() != day {
                 view.overview = Some(Overview::of(world, plan));
             }

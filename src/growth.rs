@@ -118,7 +118,7 @@ impl Humus {
     }
 
     /// The soil after a fire. The ash holds some of the food of the leaves, and a little lime.
-    fn burn(&mut self) {
+    pub fn burn(&mut self) {
         self.feed(self.leaves * 0.1);
         self.acidity = (self.acidity + 0.3).min(8.0);
         self.leaves *= 0.15;
@@ -175,7 +175,7 @@ pub struct Site {
     /// Its acidity without plants, and how hard it is to change.
     earth: (f32, f32),
     /// Whether it burns in the dry season.
-    burns: bool,
+    pub burns: bool,
     /// How its ground lets the water go, and how close the water table is to the roots, from 0 to 1.
     pub drains: Drains,
     pub near: f32,
@@ -323,6 +323,19 @@ enum Fate {
     Falls((f32, f32)),
 }
 
+/// How well dry ground burns with what lies and grows on it, 1 for dry grass, where the plants burn in
+/// the dry season or only their old leaves do.
+pub fn fuel(burns: bool, leaves: f32, life: Option<Life>, log: bool) -> f32 {
+    let grass = match life {
+        _ if !burns => 0.0,
+        Some(life) if life.plant.tree() => 0.6,
+        Some(_) => 0.9,
+        None => 0.45,
+    };
+    let wood = if log { 0.3 } else { 0.0 };
+    leaves.mul_add(0.9, wood).max(grass)
+}
+
 /// A way turned by an angle.
 fn turned((x, y): (f32, f32), angle: f32) -> (f32, f32) {
     let (sin, cos) = angle.sin_cos();
@@ -363,7 +376,11 @@ impl Needs {
         let water = room.mul_add(room.mul_add(0.8, 1.3), 0.15) * ground.water;
         let water = match species.layer() {
             Layer::Tree => water - drunk,
-            _ => drunk.mul_add(-0.5, water + 0.2),
+            // Humid air under the trees keeps mosses and ferns fresh.
+            _ => drunk.mul_add(
+                -0.5,
+                (1.0 - light).max(0.0).mul_add(ground.mist, water + 0.2),
+            ),
         };
         Self {
             light: share(light, species.light),
@@ -397,6 +414,8 @@ struct Ground<'a> {
     humus: Humus,
     /// The water that the soil held, 1 for a usual year.
     water: f32,
+    /// What the air under the trees adds to that.
+    mist: f32,
     /// Days under water.
     under: f32,
 }
@@ -999,16 +1018,10 @@ impl Growth {
             return None;
         };
         let site = self.site(*site)?;
-        let burns = site.burns;
         let leaves = self.humus.get(slot).map_or(0.0, |humus| humus.leaves);
-        let grass = match self.lives.get(slot).copied().flatten() {
-            _ if !burns => 0.0,
-            Some(life) if life.plant.tree() => 0.6,
-            Some(_) => 0.9,
-            None => 0.45,
-        };
-        let wood = self.logs.get(slot).copied().flatten().map_or(0.0, |_| 0.3);
-        let fuel = leaves.mul_add(0.9, wood).max(grass);
+        let life = self.lives.get(slot).copied().flatten();
+        let log = self.logs.get(slot).copied().flatten().is_some();
+        let fuel = fuel(site.burns, leaves, life, log);
         // Ground that the river has covered stays damp.
         let bank = self.banks.get(slot).copied().flatten();
         let wet = bank.is_some_and(|turn| self.year.under(turn) > 5.0);
@@ -1057,7 +1070,7 @@ impl Growth {
             if burnt.is_empty() {
                 burnt = vec![false; self.lives.len()];
             }
-            for (x, y) in fire.burn(|x, y| self.fuel(x, y)) {
+            for ((x, y), _) in fire.burn(|x, y| self.fuel(x, y)) {
                 let slot = self.slot(x, y);
                 if let Some(own) = slot.and_then(|slot| burnt.get_mut(slot)) {
                     *own = true;
@@ -1152,6 +1165,7 @@ impl Growth {
                         .year
                         .drink(self.lie(slot, site), site.near)
                         .clamp(0.4, 1.3),
+                    mist: (self.year.air.humid - 0.55).max(0.0),
                     under: bank.map_or(0.0, |turn| self.year.under(turn)),
                 },
                 light: sun * light(shade.dim.get(slot).copied().unwrap_or(0.0)),

@@ -143,6 +143,8 @@ pub struct Air {
     pub blaze: (f32, f32),
     /// How fast dead leaves and wood rot, 1 in a mild and damp climate.
     pub rot: f32,
+    /// How full of water the air was while the plants grew, from 0 to 1.
+    pub humid: f32,
 }
 
 impl Default for Air {
@@ -155,6 +157,7 @@ impl Default for Air {
             dry: 0.5,
             blaze: (0.0, 0.0),
             rot: 1.0,
+            humid: 0.7,
         }
     }
 }
@@ -198,13 +201,17 @@ pub struct Tally {
     dry: f32,
     blaze: (f32, f32, f32),
     rot: f32,
+    humid: f32,
     /// The sunlight on the three kinds of slopes while the plants grow, and the days.
     sun: ([f32; 3], f32),
 }
 
-/// How parched ground gets in some days of warm weather, from how full of water it is.
-fn parch(parched: f32, warmth: f32, full: f32, days: f32) -> f32 {
+/// How parched ground gets in some days of warm weather, from how full of water it is and how much
+/// the air draws out of it.
+fn parch(parched: f32, (warmth, draws): (f32, f32), full: f32, days: f32) -> f32 {
     let now = ((warmth - AWAKE) / 15.0).clamp(0.0, 1.0) * full.mul_add(-1.6, 1.0).max(0.0);
+    // Dry air and wind dry the leaves and the grass too.
+    let now = (now * draws).min(1.0);
     (now - parched).mul_add((days / PARCH).min(1.0), parched)
 }
 
@@ -224,20 +231,27 @@ impl Default for Tally {
             dry: 0.0,
             blaze: (0.0, 0.0, 0.0),
             rot: 0.0,
+            humid: 0.0,
             sun: ([0.0; 3], 0.0),
         }
     }
 }
 
 impl Tally {
+    pub const fn parched(&self) -> f32 {
+        self.parched
+    }
+
     /// How full of water each kind of ground is, and how much lies below the table, for some days.
-    pub fn soils(&mut self, warmth: f32, full: &Kinds, deep: f32, days: f32) {
+    pub fn soils(&mut self, (warmth, draws): (f32, f32), full: &Kinds, deep: f32, days: f32) {
         if warmth > AWAKE {
             self.roots.0.with(full, |sum, full| sum + full);
             self.roots.1 += 1.0;
         }
         let (now, most) = &mut self.dries;
-        now.with(full, |parched, full| parch(parched, warmth, full, days));
+        now.with(full, |parched, full| {
+            parch(parched, (warmth, draws), full, days)
+        });
         most.with(now, f32::max);
         self.table.0 += deep;
         self.table.1 += 1.0;
@@ -263,8 +277,15 @@ impl Tally {
         }
     }
 
-    /// The wind, the temperature and how full of water the ground is, for some days.
-    pub fn air(&mut self, wind: (f32, f32), warmth: f32, full: f32, days: f32) {
+    /// The wind, the temperature, how full of water the ground is, how much the air draws out of it
+    /// and how humid it is, for some days.
+    pub fn air(
+        &mut self,
+        wind: (f32, f32),
+        warmth: f32,
+        (full, draws, humid): (f32, f32, f32),
+        days: f32,
+    ) {
         if danger(wind, full) > danger(self.gale, self.soaked) {
             (self.gale, self.soaked) = (wind, full);
         }
@@ -272,8 +293,9 @@ impl Tally {
         if warmth > AWAKE {
             self.breeze = (self.breeze.0 + wind.0, self.breeze.1 + wind.1);
             self.hours.1 += 1.0;
+            self.humid += humid;
         }
-        self.parched = parch(self.parched, warmth, full, days);
+        self.parched = parch(self.parched, (warmth, draws), full, days);
         self.dry = self.dry.max(self.parched);
         // Most fires start in the driest days.
         let part = self.parched * self.parched * self.parched;
@@ -325,6 +347,7 @@ impl Tally {
             rot,
             parched,
             dries,
+            humid,
             ..
         } = *self;
         *self = Self {
@@ -341,6 +364,7 @@ impl Tally {
             dry,
             blaze: (blaze.0 / fires, blaze.1 / fires),
             rot: rot / hours.0.max(1.0),
+            humid: humid / all,
         }
     }
 }

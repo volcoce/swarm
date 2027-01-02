@@ -180,7 +180,7 @@ pub struct Anchor {
 }
 
 /// A positive number in half the room, rounded toward zero.
-fn narrow(value: f64) -> f32 {
+pub fn narrow(value: f64) -> f32 {
     // Both kinds count the exponent from another origin.
     let bits = (value.to_bits() >> 29).saturating_sub(0x1_c000_0000);
     f32::from_bits(u32::try_from(bits).unwrap_or(0))
