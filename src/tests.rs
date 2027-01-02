@@ -8,7 +8,7 @@ use crate::{
     ground::{ground_color, region_color},
     growth::{BESIDE, Growth, Life, PACE, Site as Kind, Spot, TRUNK, stunted},
     keys::{Action, Keys, Layout},
-    lay::Lay,
+    lay::{DEEP, LIFT, Lay},
     mapgen::{
         AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Stream, Summer,
         TILE, Tile, WIDE, Year, column, columns, length, soak,
@@ -1328,28 +1328,26 @@ fn cannot_walk_into_trees_or_cliffs() {
 #[test]
 fn the_mouse_finds_tiles_on_the_viewed_level() {
     let world = sample();
-    let pick = |level, x, y| {
-        cell_at(&Scape::north(&world), Lay::Square, level, (x, y), |_, _| {
-            true
-        })
-        .map(|(cell, _)| cell)
+    let pick = |level, x, y, height: f32| {
+        let at = Lay::Square.at(x, y, height);
+        cell_at(&Scape::north(&world), Lay::Square, level, at, |_, _| true).map(|(cell, _)| cell)
     };
-    assert_eq!(pick(0, 3.2, 0.3), Some(Cell(3, 0, 0)));
+    assert_eq!(pick(0, 3.2, 0.3, 0.0), Some(Cell(3, 0, 0)));
     // The same column shows the surface or the cave below it.
-    assert_eq!(pick(0, 0.0, 13.0), Some(Cell(0, 13, 0)));
-    assert_eq!(pick(-1, 0.0, 13.5), Some(Cell(0, 13, -1)));
+    assert_eq!(pick(0, 0.0, 13.0, 0.0), Some(Cell(0, 13, 0)));
+    assert_eq!(pick(-1, 0.0, 13.0, -1.0), Some(Cell(0, 13, -1)));
     // The hill is a wall at ground level and a floor from its summit.
     assert_eq!(
         cell_at(
             &Scape::north(&world),
             Lay::Square,
             0,
-            (-15.0, -9.5),
+            Lay::Square.at(-15.0, -9.0, 1.0),
             |_, _| true
         ),
         Some((Cell(-15, -9, 0), Block::Solid(Rock::Limestone)))
     );
-    assert_eq!(pick(TOP, -15.0, -10.0), Some(Cell(-15, -9, 2)));
+    assert_eq!(pick(TOP, -15.0, -9.0, 2.0), Some(Cell(-15, -9, 2)));
 }
 
 #[test]
@@ -1542,7 +1540,7 @@ fn high_ground_turns_transparent_only_where_it_hides_the_player() {
         (Cell(0, 1, 0), "same height"),
         (Cell(0, -1, 4), "behind the player"),
         (Cell(3, 1, 4), "aside"),
-        (Cell(0, 5, 4), "too far to hide them"),
+        (Cell(0, 7, 4), "too far to hide them"),
     ] {
         assert!(veil(Lay::Square, cell, grass, position) >= 1.0, "{reason}");
     }
@@ -4617,6 +4615,24 @@ fn the_water_table_helps_plants_through_a_drought() {
     assert!((wet.drink(lie, 0.9) - 1.2).abs() < 1e-3);
 }
 
+/// Nothing changes its size when the camera turns: a circle on the ground keeps its width and its
+/// depth, and a height stays the same.
+#[test]
+fn a_turn_keeps_the_proportions() {
+    for lay in [Lay::Square, Lay::Diamond] {
+        let (mut wide, mut deep) = (0.0_f32, 0.0_f32);
+        for part in 0..360_u16 {
+            let (south, east) = f32::from(part).to_radians().sin_cos();
+            let (u, v) = lay.flat((east, south));
+            (wide, deep) = (wide.max(u), deep.max(v));
+        }
+        let (_, high) = lay.at(0.0, 0.0, -1.0);
+        assert!((wide - 1.0).abs() < 1e-3, "{lay:?}");
+        assert!((deep - DEEP).abs() < 1e-3, "{lay:?}");
+        assert!((high - LIFT).abs() < 1e-6, "{lay:?}");
+    }
+}
+
 /// A tile seen from a corner goes back to its place on the ground, and the keys follow the screen.
 #[test]
 fn a_diamond_is_a_square_seen_from_a_corner() {
@@ -4648,10 +4664,15 @@ fn a_diamond_is_a_square_seen_from_a_corner() {
 fn the_mouse_finds_the_diamonds() {
     for (_, world) in pairs() {
         let world = Scape::north(world);
-        for (x, y) in (-40..40)
-            .step_by(3)
-            .flat_map(|x| (-40..40).step_by(3).map(move |y| (x, y)))
-        {
+        // The corners of the map lie further across the screen than it has columns.
+        let places = [(0, 0), (300, -300), (-300, 300)];
+        let spots = places.into_iter().flat_map(|(east, south)| {
+            let near = || (-36..36_i16).step_by(4);
+            near().flat_map(move |x| {
+                near().map(move |y| (x.saturating_add(east), y.saturating_add(south)))
+            })
+        });
+        for (x, y) in spots {
             let Some((cell, block)) = world.top(x, y, TOP) else {
                 continue;
             };
@@ -4681,6 +4702,39 @@ fn the_mouse_finds_the_diamonds() {
     }
 }
 
+/// The whole side of a ramp belongs to it, down to the lower ground next to it.
+#[test]
+fn the_mouse_finds_the_side_of_a_ramp_seen_from_a_corner() {
+    let mut found = 0_u16;
+    for (_, world) in pairs() {
+        let world = Scape::north(world);
+        for (x, y, _) in crate::mapgen::disk(0, 0, 250) {
+            let ramp = world.top(x, y, TOP);
+            let Some((cell, Block::Ramp((1, 0)))) = ramp else {
+                continue;
+            };
+            let Some((next, _)) = world.top(x, y.saturating_add(1), TOP) else {
+                continue;
+            };
+            if next.2 >= cell.2 {
+                continue;
+            }
+            // Just above the lower ground, under the high end of the slope.
+            let (x, y) = (f32::from(x) + 0.3, f32::from(y) + 0.5);
+            let at = Lay::Diamond.at(x, y, f32::from(next.2) + 0.1);
+            let seen = cell_at(&world, Lay::Diamond, TOP, at, |_, _| true);
+            let nearer =
+                |other: Cell| other.0.saturating_add(other.1) > cell.0.saturating_add(cell.1);
+            assert!(
+                seen.is_some_and(|(c, _)| c == cell || nearer(c)),
+                "{cell:?}"
+            );
+            found = found.saturating_add(u16::from(seen.is_some_and(|(c, _)| c == cell)));
+        }
+    }
+    assert!(found > 0);
+}
+
 /// Eight turns show the four sides and the four corners, always further to the same hand, and come
 /// back to the start.
 #[test]
@@ -4693,9 +4747,7 @@ fn the_camera_turns_by_eighths() {
     let north = |view: &View| {
         let (u, v) = view.facing.stream((0.0, -1.0));
         let (u, v) = view.lay.flat((u, v));
-        // A diamond is twice as wide as high.
-        let high = if view.lay == Lay::Square { 1.0 } else { 2.0 };
-        (v * high).atan2(u)
+        (v / DEEP).atan2(u)
     };
     let start = (view.facing, view.lay);
     for _ in 0..8 {

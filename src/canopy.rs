@@ -4,7 +4,7 @@ use crate::{
     foliage::leaf_color,
     ground::{SNOW, mix},
     growth::{CROWN, light, taken},
-    lay::Lay,
+    lay::{DEEP, LIFT, Lay},
     plants::{Form, Look, Plant},
     scape::{Facing, Scape},
     timber::{self, Bit, DEPTH, LOFTY, SPREAD, Tree, Wood},
@@ -33,7 +33,7 @@ fn square((u, v): (i16, i16)) -> impl Iterator<Item = (i16, i16)> {
 
 /// What of the world is on the screen.
 pub struct Frame {
-    /// First and last column, and first and last row of the tilted plane.
+    /// First and last column, counted as the screen does, and first and last row of the tilted plane.
     pub columns: (i16, i16),
     pub rows: (f32, f32),
     /// Nothing above this level is drawn.
@@ -316,7 +316,7 @@ impl Grove {
     /// Whether its trees may reach the screen.
     fn near(&self, frame: &Frame) -> bool {
         let edge = f32::from(SPREAD) + 1.0;
-        let tall = f32::from(LOFTY) * frame.lay.lift();
+        let tall = f32::from(LOFTY) * LIFT;
         self.span.1 >= frame.rows.0 - edge && self.span.0 <= frame.rows.1 + edge + tall
     }
 
@@ -429,7 +429,7 @@ impl Canopy {
         pieces
             .filter(|piece| {
                 let (own, row) = frame.lay.cell(piece.cell);
-                let middle = frame.lay.lift().mul_add(-0.5, row);
+                let middle = LIFT.mul_add(-0.5, row);
                 let near = (own - x).abs() <= 0.5 && (middle - y).abs() < 0.5;
                 near && piece.leaves && frame.open((own, row)) > 0.5
             })
@@ -536,7 +536,7 @@ impl Canopy {
                 .into_iter()
                 .flatten()
             {
-                draw_rectangle(at.x, at.y, scale, scale, color);
+                draw_rectangle(at.x, at.y, scale, scale * DEEP, color);
             }
         }
         if let Some(hex) = under.litter {
@@ -574,8 +574,9 @@ impl Canopy {
         for piece in pieces {
             let Cell(_, _, z) = piece.cell;
             let (x, row) = frame.lay.cell(piece.cell);
-            let inside = x > f32::from(frame.columns.0) - 1.5
-                && x < f32::from(frame.columns.1) + 1.5
+            let across = x / frame.lay.stride();
+            let inside = across > f32::from(frame.columns.0) - 2.0
+                && across < f32::from(frame.columns.1) + 2.0
                 && row > frame.rows.0 - 1.5
                 && row < frame.rows.1 + 1.5;
             if !inside {
@@ -614,7 +615,7 @@ impl Piece {
         place: &dyn Fn(f32, f32, f32) -> Vec2,
         color: &dyn Fn(u32) -> Color,
     ) {
-        let (s, paint) = (frame.scale * frame.lay.girth(), self.paint);
+        let (s, paint) = (frame.scale, self.paint);
         let Cell(x, y, z) = self.cell;
         let (x, y, z) = (f32::from(x), f32::from(y), f32::from(z));
         let near = frame.lay.near();
@@ -636,7 +637,7 @@ impl Piece {
                 // A broad one stands in the middle of its four columns.
                 let (x, y, back) = match (paint.broad, frame.lay) {
                     (None, _) => (x, y, 0.0),
-                    (Some(_), Lay::Square) => (x + 0.5, y, s * 0.5),
+                    (Some(_), Lay::Square) => (x + 0.5, y, s * 0.5 * DEEP),
                     (Some(_), Lay::Diamond) => (x + 0.5, y - 0.5, 0.0),
                 };
                 // The foot of the tree stands a little in front of the middle of its tile.
@@ -772,7 +773,7 @@ impl Piece {
             draw_rectangle(corner, s.mul_add(-0.6, at.y), s * 1.2, s * 1.2, color(hex));
             return;
         }
-        let round = luck.mul_add(0.12, 0.62) * s * frame.lay.girth().sqrt();
+        let round = luck.mul_add(0.12, 0.62) * s;
         draw_poly(at.x, at.y, 11, round, f32::from(turn), color(hex));
         if self.roof && turn > 90 {
             // A few leaves catch the light.
@@ -822,8 +823,8 @@ impl Piece {
             f32::from(z),
         );
         // Each skirt covers the foot of the one above it.
-        let half = (more.mul_add(0.8, wide) + 0.28) * s * frame.lay.girth();
-        let rise = s * 2.3 * frame.lay.lift();
+        let half = (more.mul_add(0.8, wide) + 0.28) * s;
+        let rise = s * 2.3 * LIFT;
         let odd = z.rem_euclid(2) == 0;
         let (half, dim) = if odd {
             (half, 0.0)
@@ -839,10 +840,8 @@ impl Piece {
         };
         let (top, low) = (
             vec2(middle.x, middle.y - rise),
-            match frame.lay {
-                Lay::Square => vec2(middle.x, s.mul_add(0.16, middle.y)),
-                Lay::Diamond => vec2(middle.x, half.mul_add(0.3, middle.y)),
-            },
+            // The near side of its round edge.
+            vec2(middle.x, half.mul_add(0.3, middle.y)),
         );
         draw_triangle(vec2(middle.x - half, middle.y), low, top, color(light));
         draw_triangle(low, vec2(middle.x + half, middle.y), top, color(dark));

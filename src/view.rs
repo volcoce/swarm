@@ -7,8 +7,8 @@ use crate::{
     growth::Humus,
     hud::{Hud, Sight},
     keys::Keys,
-    lay::Lay,
-    mapgen::{Stream, column, hash, length},
+    lay::{DEEP, LIFT, Lay},
+    mapgen::{Stream, hash, length},
     moist,
     overview::Overview,
     plants::{Look, Plant},
@@ -115,7 +115,9 @@ pub fn veil(lay: Lay, cell: Cell, block: Block, (x, y, height): (f32, f32, f32))
     let (own, edge) = lay.at(f32::from(cell.0), f32::from(cell.1), top);
     let (x, feet) = lay.at(x, y, height);
     let aside = (own - x).abs() - 1.0;
-    let below = (edge - 0.5 - feet - 0.35) * 2.0;
+    let (_, half) = lay.flat((0.5, 0.5));
+    let half = if lay == Lay::Square { DEEP * 0.5 } else { half };
+    let below = (edge - half - feet - 0.35) * 2.0;
     (1.0 - VEIL).mul_add(aside.max(below).clamp(0.0, 1.0), VEIL)
 }
 
@@ -156,37 +158,23 @@ fn corners(cell: Cell, block: Block) -> [f32; 4] {
     rise.map(|h| base + h)
 }
 
-/// The cell seen at a point of the tilted plane. The southernmost column hides the others,
-/// unless it is left out by the filter.
-pub fn cell_at(
-    world: &Scape,
-    lay: Lay,
-    level: i16,
-    (x, y): (f32, f32),
-    shown: impl Fn(Cell, Block) -> bool,
-) -> Option<(Cell, Block)> {
-    if lay == Lay::Diamond {
-        return corner_at(world, level, (x, y), shown);
+/// The whole number below a place. Seen from a corner, the ground is twice as wide as it has columns.
+fn whole(place: f32) -> i16 {
+    let (mut from, mut to) = (LOW.saturating_mul(2), HIGH.saturating_mul(2));
+    while from < to {
+        let middle = from.saturating_add(to).saturating_add(1).div_euclid(2);
+        if f32::from(middle) <= place {
+            from = middle;
+        } else {
+            to = middle.saturating_sub(1);
+        }
     }
-    let lift = lay.lift();
-    let column = (LOW..=HIGH).find(|c| (x - f32::from(*c)).abs() <= 0.5)?;
-    let rows = (LOW..=HIGH).rev();
-    rows.into_iter().find_map(|row| {
-        let (cell, block) = world.top(column, row, level)?;
-        let [nw, ne, _, _] = corners(cell, block);
-        let north = (nw + ne).mul_add(-0.5 * lift, f32::from(row) - 0.5);
-        let south =
-            f32::from(foot(world, cell, level, (0, 1))).mul_add(-lift, f32::from(row) + 0.5);
-        (north <= y && y <= south && shown(cell, block)).then_some((cell, block))
-    })
+    from
 }
 
 /// The whole places across the screen between two others.
 fn across((left, right): (f32, f32)) -> (i16, i16) {
-    (
-        column(left.ceil()).unwrap_or(LOW),
-        column(right.floor()).unwrap_or(HIGH),
-    )
+    (whole(left.ceil()), whole(right))
 }
 
 /// The columns of a slanted row that are seen from a corner between two places of the screen.
@@ -208,28 +196,49 @@ fn holds(shape: [(f32, f32); 4], (x, y): (f32, f32)) -> bool {
     })
 }
 
-/// The same as `cell_at` for tiles seen from a corner.
-fn corner_at(
+/// The columns of a row that are on the screen, from the left to the right.
+fn strip(lay: Lay, row: i16, (left, right): (i16, i16)) -> Vec<(i16, i16)> {
+    match lay {
+        Lay::Square => (left.max(LOW)..=right.min(HIGH))
+            .map(|x| (x, row))
+            .collect(),
+        Lay::Diamond => slant(row, (left, right)).collect(),
+    }
+}
+
+/// All the rows, from the back to the front.
+const fn rows(lay: Lay) -> std::ops::RangeInclusive<i16> {
+    match lay {
+        Lay::Square => LOW..=HIGH,
+        Lay::Diamond => LOW.saturating_mul(2)..=HIGH.saturating_mul(2),
+    }
+}
+
+/// The cell seen at a point of the tilted plane. The nearest column hides the others, unless it is
+/// left out by the filter.
+pub fn cell_at(
     world: &Scape,
+    lay: Lay,
     level: i16,
     at: (f32, f32),
     shown: impl Fn(Cell, Block) -> bool,
 ) -> Option<(Cell, Block)> {
-    let rows = (LOW.saturating_mul(2)..=HIGH.saturating_mul(2)).rev();
-    let near = across((at.0 - 1.0, at.0 + 1.0));
-    let columns = rows.flat_map(|depth| slant(depth, near));
+    let middle = at.0 / lay.stride();
+    let near = across((middle - 1.0, middle + 1.0));
+    let columns = rows(lay).rev().flat_map(|row| strip(lay, row, near));
     columns.into_iter().find_map(|(x, y)| {
         let (cell, block) = world.top(x, y, level)?;
-        let [nw, ne, se, sw] = edges(cell, block).map(|(x, y, high)| Lay::Diamond.at(x, y, high));
-        let drop = |way: Direction, (u, v): (f32, f32)| {
+        let point = |(x, y, high)| lay.at(x, y, high);
+        let shape = edges(cell, block);
+        let [_, ne, se, sw] = shape;
+        // The sides go down to the same height all along, even below the slope of a ramp.
+        let side = |way: Direction, a: (f32, f32, f32), b: (f32, f32, f32)| {
             let low = f32::from(foot(world, cell, level, way));
-            let own = f32::from(roof(cell, block));
-            (u, (own - low).mul_add(Lay::Diamond.lift(), v))
+            holds([a, b, (b.0, b.1, low), (a.0, a.1, low)].map(point), at)
         };
-        let (south, east) = ((0, 1), (1, 0));
-        let seen = holds([nw, ne, se, sw], at)
-            || holds([sw, se, drop(south, se), drop(south, sw)], at)
-            || holds([se, ne, drop(east, ne), drop(east, se)], at);
+        let seen = holds(shape.map(point), at)
+            || side((0, 1), sw, se)
+            || lay == Lay::Diamond && side((1, 0), se, ne);
         (seen && shown(cell, block)).then_some((cell, block))
     })
 }
@@ -354,8 +363,8 @@ impl Canvas {
             // The ground on which this column stands, seen through it.
             let (x, y) = (f32::from(cell.0) - 0.5, f32::from(cell.1) - 0.5);
             let at = self.point(x, y, f32::from(self.level));
-            let size = self.scale + 0.35;
-            draw_rectangle(at.x, at.y, size, size, Color::from_hex(0x62_57_4a));
+            let (wide, high) = (self.scale + 0.35, self.scale.mul_add(DEEP, 0.35));
+            draw_rectangle(at.x, at.y, wide, high, Color::from_hex(0x62_57_4a));
         }
         let [nw, ne, se, sw] = self.outline(cell, block);
         if matches!(block, Block::Ramp(_)) {
@@ -497,7 +506,7 @@ impl Canvas {
                     .is_some_and(|(_, b)| b == Block::Floor(Terrain::Water));
             let (solid, color) = face_of(world, Cell(cell.0, cell.1, z), fall);
             let at = self.point(x - 0.5, y, f32::from(z) + 1.0);
-            let high = self.lay.lift() * self.scale;
+            let high = LIFT * self.scale;
             draw_rectangle(
                 at.x,
                 at.y,
@@ -621,11 +630,11 @@ impl View {
     pub fn pan(&mut self, x: f32, y: f32) {
         self.follow = false;
         let (low, high) = (f32::from(LOW), f32::from(HIGH));
-        self.center.0 = (self.center.0 + x / self.scale()).clamp(low, high);
-        self.center.1 = (self.center.1 + y / self.scale()).clamp(
-            f32::from(TOP).mul_add(-self.lay.lift(), low),
-            f32::from(BOTTOM).mul_add(-self.lay.lift(), high),
-        );
+        let level = f32::from(self.level);
+        let (u, v) = (x / self.scale(), y / self.scale());
+        let moved = (self.center.0 + u, self.center.1 + v);
+        let (x, y) = self.lay.back(moved, level);
+        self.center = self.lay.at(x.clamp(low, high), y.clamp(low, high), level);
     }
 
     /// Whether the whole landscape shows. Under a roof, or while looking at a chosen level,
@@ -647,7 +656,7 @@ impl View {
     pub fn change_level(&mut self, by: i16) {
         let level = self.level.saturating_add(by).clamp(BOTTOM, TOP);
         let moved = f32::from(level.saturating_sub(self.level));
-        self.center.1 = moved.mul_add(-self.lay.lift(), self.center.1);
+        self.center.1 = moved.mul_add(-LIFT, self.center.1);
         self.level = level;
         self.cut = Some(level);
         self.follow = false;
@@ -730,11 +739,7 @@ impl View {
                 .top(cell.0, cell.1, ceiling)
                 .is_some_and(|(top, _)| top == cell)
         };
-        let rows = match self.lay {
-            Lay::Square => LOW..=HIGH,
-            Lay::Diamond => LOW.saturating_mul(2)..=HIGH.saturating_mul(2),
-        };
-        for y in rows {
+        for y in rows(self.lay) {
             let row = self.tiles(world, canvas, y, position);
             for (canvas, cell, block) in &row {
                 canvas.covered(world, &canopy, *cell, *block);
@@ -811,13 +816,8 @@ impl View {
             };
             Some((own, cell, block))
         };
-        match lay {
-            Lay::Square => {
-                let (from, to) = (left.max(LOW), right.min(HIGH));
-                (from..=to).filter_map(|x| seen((x, row))).collect()
-            }
-            Lay::Diamond => slant(row, (left, right)).filter_map(seen).collect(),
-        }
+        let spots = strip(lay, row, (left, right)).into_iter();
+        spots.filter_map(seen).collect()
     }
 
     fn write(
@@ -846,7 +846,8 @@ impl View {
     fn canvas(&self, ceiling: i16, landscape: bool) -> Canvas {
         let scale = self.scale();
         let (half_width, half_height) = (screen_width() * 0.5, screen_height() * 0.5);
-        let wide = half_width / scale + 1.0;
+        let stride = self.lay.stride();
+        let (middle, wide) = (self.center.0 / stride, half_width / scale / stride + 1.0);
         Canvas {
             lay: self.lay,
             scale,
@@ -861,7 +862,7 @@ impl View {
             // The open landscape stays bright from a summit. A cut needs stronger depth.
             clarity: if landscape { 0.988 } else { 0.93 },
             grid: self.grid,
-            sides: across((self.center.0 - wide, self.center.0 + wide)),
+            sides: across((middle - wide, middle + wide)),
         }
     }
 
@@ -923,7 +924,7 @@ impl View {
     /// The part of a tree under the mouse, on the level where the ground is cut.
     fn part(&self, world: &Scape, at: (f32, f32)) -> Option<String> {
         let (x, row) = self.lay.back(at, f32::from(self.level) + 0.5);
-        let cell = Cell(column(x)?, column(row)?, self.level);
+        let cell = Cell(whole(x + 0.5), whole(row + 0.5), self.level);
         let (plant, height, wood) = part_at(world, cell)?;
         Some(format!(
             "{}, {}, {height:.0} m tree",

@@ -1,45 +1,42 @@
-//! How the square tiles lie on the screen. The ground itself never changes: seen from the south its
-//! tiles are squares, and seen from a corner they are diamonds, twice as wide as high.
+//! How the square tiles lie on the screen. The camera always looks down at the ground halfway between
+//! straight down and straight ahead, and only turns around. Whatever way it looks, the ground is as
+//! wide as it is, and its depth and its heights are shortened by the same share, so that things keep
+//! their size when the camera turns. Seen from a side the tiles are rectangles, and from a corner they
+//! are diamonds.
 
 use crate::world::{Cell, Direction};
+use std::f32::consts::FRAC_1_SQRT_2;
+
+/// How much of a depth or of a height is seen, at half a right angle.
+const SEEN: f32 = FRAC_1_SQRT_2;
+/// Height of one level on the screen, in widths of a tile. A level is as high as a tile is wide.
+pub const LIFT: f32 = SEEN;
+/// A tile toward the eye, seen on the screen.
+pub const DEEP: f32 = SEEN;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Lay {
+    /// From a side of the tiles.
     #[default]
     Square,
+    /// From a corner.
     Diamond,
 }
 
 impl Lay {
-    /// Height of one level on the screen. Like all that follows, it is in widths of a square tile. A
-    /// diamond covers as much of the screen as a square does.
-    pub const fn lift(self) -> f32 {
-        match self {
-            Self::Square => 0.5,
-            Self::Diamond => 0.7,
-        }
-    }
-
-    /// How much wider round things look from a corner.
-    pub const fn girth(self) -> f32 {
-        match self {
-            Self::Square => 1.0,
-            Self::Diamond => 1.3,
-        }
-    }
-
-    /// Where a way along the ground goes on the screen.
+    /// Where a way along the ground goes on the screen, in widths of a tile.
     pub fn flat(self, (x, y): (f32, f32)) -> (f32, f32) {
         match self {
-            Self::Square => (x, y),
-            Self::Diamond => (x - y, (x + y) * 0.5),
+            Self::Square => (x, y * SEEN),
+            // Along the ground, the corner lies at the same share of both sides.
+            Self::Diamond => ((x - y) * FRAC_1_SQRT_2, (x + y) * FRAC_1_SQRT_2 * SEEN),
         }
     }
 
     /// Where a place is seen: to the right, and down.
     pub fn at(self, x: f32, y: f32, height: f32) -> (f32, f32) {
         let (u, v) = self.flat((x, y));
-        (u, height.mul_add(-self.lift(), v))
+        (u, height.mul_add(-LIFT, v))
     }
 
     pub fn cell(self, Cell(x, y, z): Cell) -> (f32, f32) {
@@ -48,10 +45,19 @@ impl Lay {
 
     /// The column and the row that are seen at a place, on ground of some height.
     pub fn back(self, (u, v): (f32, f32), height: f32) -> (f32, f32) {
-        let v = height.mul_add(self.lift(), v);
+        let south = height.mul_add(LIFT, v) / SEEN;
         match self {
-            Self::Square => (u, v),
-            Self::Diamond => (u.mul_add(0.5, v), u.mul_add(-0.5, v)),
+            Self::Square => (u, south),
+            Self::Diamond => ((south + u) * FRAC_1_SQRT_2, (south - u) * FRAC_1_SQRT_2),
+        }
+    }
+
+    /// How far across the screen the next column lies. From a corner, columns are counted eastward less
+    /// the rows southward.
+    pub const fn stride(self) -> f32 {
+        match self {
+            Self::Square => 1.0,
+            Self::Diamond => FRAC_1_SQRT_2,
         }
     }
 
@@ -75,7 +81,7 @@ impl Lay {
     pub const fn near(self) -> (f32, f32) {
         match self {
             Self::Square => (0.0, 0.2),
-            Self::Diamond => (0.2, 0.2),
+            Self::Diamond => (0.14, 0.14),
         }
     }
 
