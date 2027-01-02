@@ -126,6 +126,34 @@ pub fn drain(height: &Grid<f32>, rain: &Grid<f32>, still: &Grid<bool>) -> Drain 
 }
 
 impl Drain {
+    /// The way of water that is known already. `filled` is its height everywhere.
+    pub fn known(filled: Grid<f32>, outlet: Grid<(i16, i16)>) -> Self {
+        let mut above = Grid::new(0_u8);
+        let next = |at: (i16, i16)| Some(outlet.of(at)).filter(|to| *to != at);
+        for to in columns().filter_map(next) {
+            above.put(to, above.of(to).saturating_add(1));
+        }
+        let mut order: Vec<_> = columns().filter(|at| above.of(*at) == 0).collect();
+        let mut done = 0_usize;
+        while let Some(at) = order.get(done).copied() {
+            done = done.saturating_add(1);
+            if let Some(to) = next(at) {
+                let left = above.of(to).saturating_sub(1);
+                above.put(to, left);
+                if left == 0 {
+                    order.push(to);
+                }
+            }
+        }
+        order.reverse();
+        Self {
+            filled,
+            flow: Grid::new(0.0),
+            outlet,
+            order,
+        }
+    }
+
     /// Every column, each one after the one it flows into.
     pub fn order(&self) -> impl DoubleEndedIterator<Item = (i16, i16)> + '_ {
         self.order.iter().copied()

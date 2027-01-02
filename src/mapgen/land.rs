@@ -5,6 +5,7 @@
 
 use super::noise::{HIGH, LOW};
 use super::{
+    basin::{Basins, Sources},
     globe::Globe,
     noise::{Grid, chance, column, columns, disk, length, rough, smooth},
     scene::{TILE, WATER, meters},
@@ -17,7 +18,7 @@ const COAST: f32 = 0.5;
 /// Width of a valley, in tiles.
 const VALLEY: f32 = 0.11;
 /// The largest delta goes this far into the sea, in tiles. Waves and currents take the rest.
-const WIDEST: f32 = 2.2;
+const WIDEST: f32 = 1.3;
 /// Layers of the finest relief, half as wide each time.
 const LAYERS: u8 = 7;
 
@@ -84,12 +85,6 @@ struct Delta {
     arms: Vec<(f32, f32)>,
 }
 
-/// An arm of a delta: its water, and where it goes out to sea.
-struct Arm {
-    flow: f32,
-    end: (f32, f32),
-}
-
 impl Delta {
     /// 1 in the middle of a delta, 0 on its coast, and less in the sea.
     fn at(&self, x: f32, y: f32) -> f32 {
@@ -139,7 +134,7 @@ impl Course {
 }
 
 pub struct Land {
-    seed: u16,
+    pub seed: u16,
     /// Above zero on land, and below in the sea.
     side: Grid<f32>,
     height: Grid<f32>,
@@ -156,6 +151,7 @@ pub struct Land {
     /// How much of its force a river loses at each tile, from 0 to 1.
     slows: Grid<f32>,
     deltas: Vec<Delta>,
+    pub basins: Basins,
     /// The true relief, on the Earth.
     globe: Option<Globe>,
 }
@@ -290,6 +286,13 @@ impl Land {
             silt: tiles.silt.clone(),
             slows: Grid::new(0.0),
             deltas: Vec::new(),
+            basins: Basins::of(&Sources {
+                outlet: tiles.outlet,
+                flow: tiles.flow,
+                river: tiles.river,
+                sea: tiles.sea,
+                delta: tiles.delta,
+            }),
             globe,
         };
         land.dig(&tiles);
@@ -523,7 +526,6 @@ impl Land {
         let Some(top) = course.points.get(apex).copied() else {
             return;
         };
-        let flow = course.flow;
         // It goes out between the way of the river and the deepest water.
         let land = |dx: f32, dy: f32| soft(&self.side, x + dx, y + dy);
         let (east, south) = (
@@ -560,116 +562,11 @@ impl Land {
         if arms.is_empty() {
             return;
         }
-        let shares: Vec<_> = (0_u8..)
-            .take(arms.len())
-            .map(|arm| luck(arm, 100).mul_add(luck(arm, 100), 0.12))
-            .collect();
-        let whole: f32 = shares.iter().sum();
-        let list: Vec<_> = arms
-            .iter()
-            .zip(shares)
-            .map(|(arm, share)| Arm {
-                flow: flow * share / whole,
-                end: (arm.0.mul_add(reach * 1.2, x), arm.1.mul_add(reach * 1.2, y)),
-            })
-            .collect();
-        if let Some(course) = self.courses.last_mut() {
-            course.points.truncate(apex.saturating_add(1));
-        }
-        self.part((&list, flow, false), (top, along), reach, 0);
         self.deltas.push(Delta {
             middle: (x, y),
             reach,
             arms,
         });
-    }
-
-    /// The arms of a delta part one after the other. This lays those that are still together at a
-    /// place, and then each of their two halves.
-    fn part(
-        &mut self,
-        (arms, from, leaves): (&[Arm], f32, bool),
-        (top, along): (Point, (f32, f32)),
-        reach: f32,
-        depth: u8,
-    ) {
-        let flow: f32 = arms.iter().map(|arm| arm.flow).sum();
-        let count = u8::try_from(arms.len()).unwrap_or(u8::MAX);
-        let (Some(first), true) = (arms.first(), depth < 8) else {
-            return;
-        };
-        let key = |v: f32| column(v * 64.0).unwrap_or(0);
-        let luck = |purpose: u8| {
-            let (x, y) = (key(top.0), key(top.1));
-            chance(x, y, purpose.wrapping_add(count), self.seed)
-        };
-        let single = arms.len() == 1;
-        // They go on together toward the middle of their ends, and then part.
-        let mean = |get: fn(&Arm) -> f32| {
-            let sum: f32 = arms.iter().map(|arm| get(arm) * arm.flow).sum();
-            sum / flow.max(0.001)
-        };
-        let (x, y) = (mean(|arm| arm.end.0), mean(|arm| arm.end.1));
-        let left = length(x - top.0, y - top.1).max(0.001);
-        let far = if single {
-            1.0
-        } else {
-            luck(130).mul_add(0.25, 0.16)
-        };
-        let end = if single {
-            (first.end.0, first.end.1, 0.0)
-        } else {
-            let (x, y) = (x - top.0, y - top.1);
-            (
-                x.mul_add(far, top.0),
-                y.mul_add(far, top.1),
-                top.2 * (1.0 - far),
-            )
-        };
-        // The arm that leaves turns away at once.
-        let keeps = if leaves { 0.35 } else { 1.0 };
-        let way = ((x - top.0) / left, (y - top.1) / left);
-        let hand = left * far * 0.35;
-        let bend = (
-            along.0.mul_add(keeps, way.0).mul_add(hand, top.0),
-            along.1.mul_add(keeps, way.1).mul_add(hand, top.1),
-            (top.2 + end.2) * 0.5,
-        );
-        let wide = (left * far).min(reach * 0.5);
-        let points: Vec<_> = (0..=24_u8)
-            .map(|step| {
-                let share = f32::from(step) / 24.0;
-                let point = bent((top, bend, end), share);
-                let aside = share * (1.0 - share) * wide * 1.1;
-                let wind =
-                    |purpose: u8| smooth(point.0, point.1, wide * 0.6, purpose, self.seed) * aside;
-                (point.0 + wind(110), point.1 + wind(120), point.2)
-            })
-            .collect();
-        let turned = (end.0 - bend.0, end.1 - bend.1);
-        let size = length(turned.0, turned.1).max(0.001);
-        let next = (end, (turned.0 / size, turned.1 / size));
-        self.courses.push(Course {
-            from: if leaves { flow } else { from },
-            leaves,
-            ..Course::new(points, flow)
-        });
-        if single {
-            return;
-        }
-        // Most often a single arm leaves, on one side or the other.
-        let at = match arms.len() {
-            2 => 1,
-            long if luck(140) < 0.4 => long.saturating_sub(1),
-            _ if luck(150) < 0.6 => 1,
-            _ => 2,
-        };
-        let (some, others) = arms.split_at(at);
-        let water = |arms: &[Arm]| arms.iter().map(|arm| arm.flow).sum::<f32>();
-        let less = water(some) < water(others);
-        let depth = depth.saturating_add(1);
-        self.part((some, flow, less), next, reach, depth);
-        self.part((others, flow, !less), next, reach, depth);
     }
 
     /// How much a place belongs to a delta: 1 in its middle, 0 on its coast, and less in the sea.
@@ -752,6 +649,15 @@ impl Land {
 
     /// The ground at a place. `finest` is the width of the smallest shape that is still visible.
     pub fn at(&self, x: f32, y: f32, finest: f32) -> Spot {
+        self.ground((x, y), finest, true)
+    }
+
+    /// The same before the rivers dig their valleys and build their deltas.
+    pub fn bare(&self, x: f32, y: f32, finest: f32) -> Spot {
+        self.ground((x, y), finest, false)
+    }
+
+    fn ground(&self, (x, y): (f32, f32), finest: f32, rivers: bool) -> Spot {
         let layers = (1..LAYERS)
             .take_while(|n| 0.5_f32.powi(i32::from(*n)) > finest)
             .last()
@@ -770,7 +676,7 @@ impl Land {
         } else {
             side
         };
-        let delta = self.delta(x, y);
+        let delta = if rivers { self.delta(x, y) } else { -1.0 };
         let side = if delta > -0.9 {
             // Mud makes a smoother coast than rock.
             let edge = rough(x, y, 0.3, layers, 72, self.seed).mul_add(0.16, delta);
@@ -814,7 +720,7 @@ impl Land {
             flat = ease(delta / 0.25);
             height = (delta.mul_add(6.0, 1.0) - height).mul_add(flat, height);
         }
-        if let Some(Valley { far, floor, level }) = self.river(x, y) {
+        if let Some(Valley { far, floor, level }) = self.river(x, y).filter(|_| rivers) {
             // Valleys are narrow in the mountains, and wide in the plains. The river has filled the
             // bottom of its own with mud, and made it flat.
             let wide = VALLEY / (relief / 900.0 + 0.45);

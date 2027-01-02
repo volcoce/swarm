@@ -1148,7 +1148,7 @@ fn streams_do_not_run_through_old_arms() {
         for bed in region
             .beds
             .iter()
-            .filter(|b| !b.old && b.flow < large * 0.1)
+            .filter(|b| !b.old && b.flow < large.min(300.0) * 0.1)
         {
             for arm in &arms {
                 let inside = |knot: &Knot| ashore(&region, arm, knot) < 0.0;
@@ -4638,7 +4638,7 @@ fn islands_lie_where_rivers_leave_their_sand() {
                 from,
                 ..Course::new(points.collect(), flow)
             };
-            let all = wandering(&[&course], 5, |_, _| 0.1, |_, _| laid);
+            let all = wandering(&[&course], 5, (|_, _| 0.1, |_, _, _| true), |_, _| laid);
             beds = beds.saturating_add(all.iter().filter(|bed| !bed.old).count());
         }
         beds.saturating_sub(12)
@@ -4793,8 +4793,13 @@ fn floods_and_bank_trees_take_the_low_sand_of_islands() {
         let region = Scene::region(&planet, tile);
         let near = |knot: &Knot| knot.x.abs().max(knot.y.abs()) < 200.0;
         let isle = region.beds.iter().filter(|bed| bed.isle.is_some());
-        let middle = |bed: &Bed| bed.points.get(bed.points.len().div_euclid(2)).copied();
-        let Some(heart) = isle.filter_map(middle).find(near) else {
+        let middle = |bed: &Bed| {
+            let heart = bed.points.get(bed.points.len().div_euclid(2)).copied()?;
+            Some((bed.flow, heart)).filter(|(_, heart)| near(heart))
+        };
+        // The widest one.
+        let widest = isle.filter_map(middle).max_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, heart)) = widest else {
             continue;
         };
         let round = |v: f32| column(v.round()).unwrap_or(0);

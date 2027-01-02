@@ -7,6 +7,7 @@ use super::{
     climate::{
         Air, FLOES, Site, Weather, cooled, evaporation, frozen, inland, latitude, runoff, season,
     },
+    country::Countries,
     earth,
     globe::Globe,
     koppen::{Climate, Year},
@@ -99,6 +100,7 @@ pub struct Planet {
     region: Grid<Region>,
     /// The part of the world that the plants come from.
     realm: Grid<u8>,
+    pub countries: Countries,
 }
 
 /// Rain that reaches the rivers in a year.
@@ -490,6 +492,7 @@ impl Planet {
             province: plates.province,
             region: Grid::new(Region::Ocean(Water::Temperate)),
             realm: Grid::new(0),
+            countries: Countries::default(),
         };
         planet.drainage = Grid::from_fn(|x, y| planet.soil(x, y));
         planet.climate = Grid::from_fn(|x, y| planet.year(x, y).climate());

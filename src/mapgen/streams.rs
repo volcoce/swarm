@@ -5,7 +5,7 @@
 use super::{
     noise::{Anchor, Grid, columns},
     scene::REGION,
-    wander::{Bed, Knot, Near, onward, tied},
+    wander::{Bed, Knot, Near, Web, onward, tied},
     water::AROUND,
 };
 
@@ -227,7 +227,8 @@ impl Streams<'_> {
             .filter(|at| self.is(*at) && self.above(*at).0.is_none())
             .map(|spring| {
                 let (points, joins) = self.follow(spring);
-                let points: Vec<_> = points.into_iter().map(|k| self.wound(k)).collect();
+                let mut points: Vec<_> = points.into_iter().map(|k| self.wound(k)).collect();
+                fed(&mut points, great);
                 (points, joins)
             })
             .collect();
@@ -255,8 +256,10 @@ impl Streams<'_> {
                 *points = enter(std::mem::take(points), great, &near, reach);
             }
         }
-        ways.into_iter()
-            .map(|(mut points, _)| {
+        let ways = ways.into_iter().map(|(points, _)| points).collect();
+        met(ways, great)
+            .into_iter()
+            .map(|mut points| {
                 calm(&mut points);
                 let flow = points.iter().map(|k| k.flow).fold(0.0, f32::max);
                 Bed {
@@ -267,6 +270,56 @@ impl Streams<'_> {
                 }
             })
             .collect()
+    }
+}
+
+/// A stream that touches a larger one just before its own end stops there.
+fn met(mut ways: Vec<Vec<Knot>>, great: &[Bed]) -> Vec<Vec<Knot>> {
+    /// Cells that may be missing from its end.
+    const MOST: f32 = 8.0;
+    let large = |way: &[Knot]| way.iter().map(|knot| knot.flow).fold(0.0, f32::max);
+    ways.sort_by(|a, b| large(b).total_cmp(&large(a)));
+    let mut web = Web::new(1.0);
+    for bed in great.iter().filter(|bed| !bed.old) {
+        web.add(0, &bed.points);
+    }
+    for (way, number) in ways.iter_mut().zip(1_usize..) {
+        if let Some((place, end)) = web.touch(number, way) {
+            let rest = way.iter().skip(place);
+            let long: f32 = rest.clone().zip(rest.skip(1)).map(|(a, b)| a.far(*b)).sum();
+            if long < MOST {
+                way.truncate(place.saturating_add(1));
+                way.push(end);
+            }
+        }
+        web.add(number, way);
+    }
+    ways
+}
+
+/// Some rivers go on as a stream in the next country. That one starts where the river ends.
+fn fed(points: &mut Vec<Knot>, great: &[Bed]) {
+    /// Water of a stream that does not come from a spring.
+    const LARGE: f32 = 5.0;
+    let Some(first) = points.first().copied() else {
+        return;
+    };
+    if points.get(8).is_none_or(|knot| knot.flow < LARGE) {
+        return;
+    }
+    let ends = great.iter().filter(|bed| !bed.old);
+    let ends = ends.filter_map(|bed| bed.points.last());
+    let close = ends.map(|end| (end.far(first), *end));
+    let close = close.min_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some((_, end)) = close.filter(|(far, _)| *far < 4.0) {
+        let rest = points.split_off(2.min(points.len()));
+        let level = rest.first().map_or(0.0, |next| next.level);
+        *points = vec![Knot {
+            flow: first.flow,
+            level: end.level.max(level),
+            ..end
+        }];
+        points.extend(rest);
     }
 }
 
