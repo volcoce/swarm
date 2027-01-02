@@ -292,7 +292,7 @@ pub struct Growth {
     /// The pieces of the fallen trunks.
     logs: Vec<Option<Log>>,
     /// Where the rivers run, east and south.
-    flows: HashMap<(i16, i16), (f32, f32)>,
+    flows: Vec<Option<(f32, f32)>>,
     /// The columns that a broad trunk fills besides its foot, and the way to that foot.
     trunks: BTreeMap<(i16, i16), (Plant, Direction)>,
     sites: Vec<Arc<Vec<Site>>>,
@@ -508,7 +508,7 @@ impl Growth {
             frosts: HashMap::new(),
             year: Ledger::default(),
             logs: vec![None; area],
-            flows: HashMap::new(),
+            flows: vec![None; area],
             trunks: BTreeMap::new(),
             sites: Vec::new(),
             firsts: Vec::new(),
@@ -619,7 +619,15 @@ impl Growth {
 
     /// Tells where the water of a column runs.
     pub fn flow(&mut self, place: (i16, i16), way: (f32, f32)) {
-        self.flows.insert(place, way);
+        let slot = self.slot(place.0, place.1);
+        if let Some(own) = slot.and_then(|slot| self.flows.get_mut(slot)) {
+            *own = Some(way);
+        }
+    }
+
+    /// Where the water of a column runs, if it is in a river.
+    fn stream(&self, (x, y): (i16, i16)) -> Option<(f32, f32)> {
+        *self.flows.get(self.slot(x, y)?)?
     }
 
     /// Sets the weather of the next steps. Its floods strike once in each of them, however many years
@@ -1465,20 +1473,34 @@ impl Growth {
     /// The closest running water to a column.
     fn water_by(&self, (x, y): (i16, i16), reach: i16) -> Option<(i16, i16)> {
         crate::mapgen::disk(x, y, reach)
-            .filter(|(u, v, _)| self.flows.contains_key(&(*u, *v)))
+            .filter(|(u, v, _)| self.stream((*u, *v)).is_some())
             .min_by(|a, b| a.2.total_cmp(&b.2))
             .map(|(u, v, _)| (u, v))
     }
 
     /// The water of the same river around a part of its bed.
-    fn bed(&self, from: (i16, i16)) -> BTreeSet<(i16, i16)> {
-        let most = SHORE.unsigned_abs().saturating_mul(2);
-        let mut bed = BTreeSet::from([from]);
-        let mut open = vec![from];
+    fn bed(&self, from: (i16, i16)) -> Vec<(i16, i16)> {
+        // Each column of the square around it, row by row. Plants ask for this very often.
+        const MOST: i16 = SHORE.saturating_mul(2);
+        const WIDE: usize = 17;
+        const { assert!(MOST == 8, "the square reaches this far on both sides") };
+        let mut seen = [[false; WIDE]; WIDE];
+        let mut mark = |(x, y): (i16, i16)| {
+            let along = |v: i16, from: i16| {
+                let v = v.saturating_sub(from).saturating_add(MOST);
+                usize::try_from(v).ok()
+            };
+            let row = along(y, from.1).and_then(|row| seen.get_mut(row));
+            let own = row.and_then(|row| row.get_mut(along(x, from.0)?));
+            own.is_some_and(|own| !std::mem::replace(own, true))
+        };
+        mark(from);
+        let mut bed = vec![from];
+        let mut open = bed.clone();
         while let Some((x, y)) = open.pop() {
             for (u, v, _) in crate::mapgen::disk(x, y, 1) {
-                let close = u.abs_diff(from.0).max(v.abs_diff(from.1)) <= most;
-                if close && self.flows.contains_key(&(u, v)) && bed.insert((u, v)) {
+                if self.stream((u, v)).is_some() && mark((u, v)) {
+                    bed.push((u, v));
                     open.push((u, v));
                 }
             }
@@ -1492,7 +1514,7 @@ impl Growth {
         let mut at = self.water_by((x, y), SHORE)?;
         let mut exact = (f32::from(at.0), f32::from(at.1));
         for _ in 0..long {
-            let (east, south) = *self.flows.get(&at)?;
+            let (east, south) = self.stream(at)?;
             let force = length(east, south).max(1e-3);
             exact = (exact.0 - east / force, exact.1 - south / force);
             let near = (column(exact.0.round())?, column(exact.1.round())?);
