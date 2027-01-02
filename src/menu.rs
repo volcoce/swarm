@@ -3,33 +3,62 @@
 use crate::{
     hud::{letters, panel},
     keys::{Action, Keys},
+    save::Entry,
+    shelf::words,
     view::{GOLD, INK, WHITE, dpi, label},
 };
 use macroquad::prelude::{
     Color, KeyCode, MouseButton, draw_rectangle, is_key_pressed, is_mouse_button_pressed,
     mouse_position, screen_height, screen_width,
 };
+use std::time::SystemTime;
 
-const WIDE: f32 = 300.0;
+const WIDE: f32 = 460.0;
 const ROW: f32 = 40.0;
 const HEAD: f32 = 52.0;
-const NOTE: &str = "Games are not saved yet";
+const KEPT: &str = "The game is saved on its own";
+const LOST: &str = "The game could not be saved";
+
+/// What the menu lies over.
+pub enum Over {
+    /// The start, with the last game.
+    Nothing {
+        last: Option<Entry>,
+    },
+    /// The map of the planet, without a game.
+    Map {
+        saved: bool,
+    },
+    Game,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Choice {
+    Continue,
     Resume,
+    Saved,
+    New,
     Controls,
     Place,
     Quit,
+    /// Leaves a game, which is saved first.
+    Leave,
+    /// Leaves it although it could not be saved.
+    Lose,
 }
 
 impl Choice {
     const fn name(self) -> &'static str {
         match self {
+            Self::Continue => "Continue",
             Self::Resume => "Resume",
+            Self::Saved => "Saved games",
+            Self::New => "New game",
             Self::Controls => "Controls",
             Self::Place => "Choose another place",
             Self::Quit => "Quit",
+            Self::Leave => "Save and quit",
+            Self::Lose => "Quit without saving",
         }
     }
 }
@@ -40,17 +69,36 @@ pub struct Menu {
     rows: Vec<Choice>,
     picked: usize,
     mouse: (f32, f32),
+    /// A line below the choices.
+    note: String,
 }
 
 impl Menu {
-    /// Opens over a game, or over the map of the planet.
-    pub fn open(&mut self, playing: bool) {
-        self.rows = vec![Choice::Resume];
-        self.rows.push(Choice::Controls);
-        if playing {
-            self.rows.push(Choice::Place);
-        }
-        self.rows.push(Choice::Quit);
+    pub fn open(&mut self, over: Over) {
+        use Choice::{Continue, Controls, Leave, New, Place, Quit, Resume, Saved};
+        self.note.clear();
+        let rows: &[Choice] = match over {
+            Over::Nothing { last: Some(last) } => {
+                self.note = words(&last, SystemTime::now()).0;
+                &[Continue, Saved, New, Controls, Quit]
+            }
+            Over::Nothing { last: None } => &[New, Saved, Controls, Quit],
+            Over::Map { saved: true } => &[Resume, Saved, Controls, Quit],
+            Over::Map { saved: false } => &[Resume, Controls, Quit],
+            Over::Game => {
+                KEPT.clone_into(&mut self.note);
+                &[Resume, Controls, Saved, Place, Leave]
+            }
+        };
+        self.rows = rows.to_vec();
+        self.picked = 0;
+        self.mouse = mouse_position();
+    }
+
+    /// Tells that the game could not be saved, and lets the player choose.
+    pub fn refuse(&mut self) {
+        self.rows = vec![Choice::Resume, Choice::Leave, Choice::Lose];
+        LOST.clone_into(&mut self.note);
         self.picked = 0;
         self.mouse = mouse_position();
     }
@@ -71,12 +119,8 @@ impl Menu {
 
     fn height(&self) -> f32 {
         let rows = f32::from(u8::try_from(self.rows.len()).unwrap_or(0));
-        let note = if self.playing() { 34.0 } else { 12.0 };
+        let note = if self.note.is_empty() { 12.0 } else { 34.0 };
         rows.mul_add(ROW, HEAD + note)
-    }
-
-    fn playing(&self) -> bool {
-        self.rows.contains(&Choice::Place)
     }
 
     /// The row under a point of the screen.
@@ -131,9 +175,14 @@ impl Menu {
             label(choice.name(), x + 20.0, top + 24.0, color);
             top += ROW;
         }
-        if self.playing() {
-            let inset = (WIDE - letters(NOTE)).mul_add(0.5, 11.0);
-            label(NOTE, x + inset, top + 18.0, Color::from_hex(0x9d_b4_b2));
+        if !self.note.is_empty() {
+            let inset = (WIDE - letters(&self.note)).mul_add(0.5, 11.0);
+            label(
+                &self.note,
+                x + inset,
+                top + 18.0,
+                Color::from_hex(0x9d_b4_b2),
+            );
         }
     }
 }

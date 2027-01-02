@@ -125,6 +125,22 @@ impl Atlas {
         self.planet.seed
     }
 
+    /// The seed of the planet, or none for the Earth.
+    pub fn planet_seed(&self) -> Option<u16> {
+        (!self.planet.real).then_some(self.planet.seed)
+    }
+
+    /// The plot that holds a column, which is counted from the middle of the planet.
+    pub fn plot_at(&self, (east, south): (i32, i32)) -> Direction {
+        let first = self.anchor((0, 0));
+        let size = i32::from(PLOT);
+        let along = |v: i32, from: i32| {
+            let inside = v.saturating_sub(from).saturating_add(size.div_euclid(2));
+            i16::try_from(inside.div_euclid(size)).unwrap_or(0)
+        };
+        (along(east, first.east), along(south, first.south))
+    }
+
     /// The place chosen on the planet.
     pub fn place(&self) -> Place {
         Place {

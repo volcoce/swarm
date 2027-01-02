@@ -614,6 +614,18 @@ impl View {
         }
     }
 
+    /// How many times the camera has turned to the right since the north was at the top.
+    pub fn turns(&self) -> u8 {
+        let mut other = Self::default();
+        (0..8)
+            .find(|_| {
+                let same = (other.facing, other.lay) == (self.facing, self.lay);
+                other.turn_right();
+                same
+            })
+            .unwrap_or(0)
+    }
+
     /// Looks another way at the place in the middle of the screen.
     fn look(&mut self, facing: Facing, lay: Lay) {
         let level = f32::from(self.level);

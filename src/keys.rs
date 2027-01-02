@@ -424,15 +424,19 @@ impl Keys {
     }
 }
 
-/// Where the keys are kept: the usual folder of each system for such files.
-fn file() -> Option<PathBuf> {
-    let folder = |name: &str| std::env::var_os(name).map(PathBuf::from);
+/// Where the keys and the games are kept: the usual folder of each system for such files.
+pub fn folder() -> Option<PathBuf> {
+    let known = |name: &str| std::env::var_os(name).map(PathBuf::from);
     let base = if cfg!(target_os = "macos") {
-        folder("HOME")?.join("Library").join("Application Support")
+        known("HOME")?.join("Library").join("Application Support")
     } else if cfg!(target_os = "windows") {
-        folder("APPDATA")?
+        known("APPDATA")?
     } else {
-        folder("XDG_CONFIG_HOME").or_else(|| Some(folder("HOME")?.join(".config")))?
+        known("XDG_CONFIG_HOME").or_else(|| Some(known("HOME")?.join(".config")))?
     };
-    Some(base.join("Swarm").join("keys.txt"))
+    Some(base.join("Swarm"))
+}
+
+fn file() -> Option<PathBuf> {
+    Some(folder()?.join("keys.txt"))
 }

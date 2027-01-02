@@ -110,13 +110,22 @@ impl Progress {
 
     /// The work for the ground around a start: the first plot, then those around it all at once.
     pub fn ground() -> Self {
+        Self::plots(AROUND)
+    }
+
+    /// The same for a saved game, which may be far from its start and needs all its plots then.
+    pub fn whole_ground() -> Self {
+        Self::plots(AROUND.saturating_add(1))
+    }
+
+    fn plots(around: u32) -> Self {
         let cores = thread::available_parallelism().map_or(1, usize::from);
         let alone = u32::try_from(cores).unwrap_or(AROUND).min(AROUND);
         let first = Step::Country.cost().saturating_add(sum(&PLOT));
         Self {
             total: first
                 .saturating_mul(alone)
-                .saturating_add(sum(&PLOT).saturating_mul(AROUND)),
+                .saturating_add(sum(&PLOT).saturating_mul(around)),
             alone,
             ..Self::default()
         }
