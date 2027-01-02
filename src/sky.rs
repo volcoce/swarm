@@ -458,6 +458,23 @@ impl Sky {
         self.hours
     }
 
+    /// Hours since the start of the game, and the part of the present one.
+    pub const fn elapsed(&self) -> u32 {
+        self.hours.saturating_sub(self.first)
+    }
+
+    pub const fn part(&self) -> f32 {
+        self.part
+    }
+
+    /// Lets the time pass until some hours and a part of one have gone by since the start of the game.
+    pub fn wait(&mut self, hours: u32, part: f32) {
+        while self.elapsed() < hours {
+            self.pass();
+        }
+        self.part = part.clamp(0.0, 1.0);
+    }
+
     /// Days since the first one.
     pub const fn day(&self) -> u32 {
         self.hours.div_euclid(HOURS)

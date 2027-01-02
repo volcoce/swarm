@@ -5,9 +5,12 @@ use crate::{
     progress::Progress,
     view::{GOLD, INK, WHITE, dpi, label},
 };
-use macroquad::prelude::{
-    Color, clear_background, draw_rectangle, get_frame_time, next_frame, screen_height,
-    screen_width,
+use macroquad::{
+    miniquad::window::order_quit,
+    prelude::{
+        Color, clear_background, draw_rectangle, get_frame_time, is_quit_requested, next_frame,
+        screen_height, screen_width,
+    },
 };
 use std::{panic::resume_unwind, sync::Arc, thread, time::Duration};
 
@@ -54,6 +57,10 @@ pub async fn load<T: Send + 'static>(
     let mut bar = Bar::new(Arc::clone(&progress));
     let job = thread::spawn(move || work(&progress));
     while !job.is_finished() {
+        // Whatever was played before is saved by now.
+        if is_quit_requested() {
+            order_quit();
+        }
         clear_background(INK);
         let (wide, high) = (screen_width() / dpi(), screen_height() / dpi());
         let (x, y) = ((wide - WIDE) * 0.5, high * 0.5);

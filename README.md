@@ -187,9 +187,9 @@ Only the season, the temperature, the weather and a compass stay on the screen. 
 | Scroll or + / − | Zoom |
 | 0 / Space | Restore initial zoom / follow the player |
 | H | Show the controls, and change them |
-| Esc | Close what is open, or open the menu: resume, controls, choose another place, quit. The time stands still, and games are not saved yet |
+| Esc | Close what is open, or open the menu: resume, controls, saved games, choose another place, save and quit. The time stands still |
 | Tab | Show or hide the map of the ground around the player. `V` goes from the ground to the biomes and to the heights |
-| P | Show the planet, to start somewhere else. This starts over there. Esc returns to the game. |
+| P | Show the planet, to start somewhere else. This starts a new game there. Esc returns to the game. |
 | T | Make the time pass faster, then at its normal pace again |
 | I | Show or hide the debug panel |
 | G | Show or hide the grid |
@@ -197,6 +197,14 @@ Only the season, the temperature, the weather and a compass stay on the screen. 
 ### Changing the keys
 
 `H`, or **Controls** in the menu, lists the keys. Click on one, then press the key that it should have. An action whose key is taken gets the old one in exchange, or none if something else needs that one. Esc, Enter, the mouse, `+`, `-` and `0` stay as they are. The choices are kept in `Swarm/keys.txt`, in `~/Library/Application Support` on a Mac and in `~/.config` on Linux.
+
+## Saved games
+
+The game is saved every minute of play, when it is left from the menu or by closing the window, and before another game or another place is opened. When there are saved games, Swarm starts with a menu: **Continue** takes up the last one, and **Saved games** lists them all. In the list, `Backspace` pressed twice deletes a game. `--seed`, `--area` and `--earth` skip this menu and start a new game.
+
+Each game is a small text file in `Swarm/games`, next to `keys.txt`, with the save from before in a second file. A new save only takes the place of the last one once it has been read back whole, and a damaged save falls back on the one before. The file holds the planet, the address of the start, the time that has passed, where the player is and where they have been (`src/save.rs`). The ground, the weather and the plants of all these years are made again from that (`src/resume.rs`). So a game can still be opened after the rules of the world have changed. It then says so, and puts the player on the closest free ground at the same place on the planet.
+
+What the player does to the world must be written in the save as well, by its place on the planet. A new line that an older version can leave aside needs nothing else. If an older version would misread the game without it, `FORMAT` goes up by one, and older versions then refuse to open it.
 
 On a Mac and on Windows, the keys go by their place, so that WASD is ZQSD on an AZERTY keyboard. The names on the screen follow the keyboard: the game guesses it from the language of the computer, then checks it with the first letters that are typed. On Linux the keys go by their letter, so an AZERTY keyboard needs its own choice.
 

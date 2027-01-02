@@ -26,14 +26,18 @@ mod plants;
 mod player;
 mod progress;
 mod region;
+mod resume;
+mod save;
 mod scape;
 mod sheets;
+mod shelf;
 mod sky;
 mod sun;
 mod swim;
 mod tide;
 mod timber;
 mod view;
+mod welcome;
 mod world;
 
 use chart::Chart;
@@ -44,24 +48,36 @@ use keys::{Action, Keys};
 use loading::load;
 use macroquad::prelude::{
     Conf, KeyCode, MouseButton, get_char_pressed, get_frame_time, is_key_down, is_key_pressed,
-    is_mouse_button_down, is_mouse_button_pressed, mouse_position, mouse_wheel, next_frame,
+    is_mouse_button_down, is_mouse_button_pressed, is_quit_requested, mouse_position, mouse_wheel,
+    next_frame, prevent_quit,
 };
 use mapgen::{Atlas, Planet};
-use menu::{Choice, Menu};
+use menu::{Choice, Menu, Over};
 use overview::Overview;
 use picker::{Picker, Ready, Wish};
 use plans::Plan;
 use player::Player;
 use progress::{Progress, Step as Part};
-use std::sync::{
-    Arc,
-    mpsc::{Receiver, channel},
+use resume::{Journey, Resumed, resume};
+use save::{Library, Save};
+use shelf::Shelf;
+use std::{
+    sync::{
+        Arc,
+        mpsc::{Receiver, channel},
+    },
+    thread::JoinHandle,
 };
 use view::View;
+use welcome::{Wanted, welcome};
 use world::{Cell, Direction, Plot, World};
 
 /// How far from the middle of the world the player goes before the ground ahead is made.
 const AWAY: i16 = 176;
+/// Seconds of play between two saves.
+const EVERY: f32 = 60.0;
+/// Seconds that a word about a save shows.
+const READ: f32 = 9.0;
 
 fn window() -> Conf {
     Conf {
@@ -140,7 +156,7 @@ async fn make(seed: Option<u16>) -> (Arc<Planet>, Chart) {
 }
 
 /// The game at the place asked for with `--area`, if one can live there.
-async fn begin(planet: &Arc<Planet>) -> Option<Game> {
+async fn begin(planet: &Arc<Planet>) -> Option<Ready> {
     let area = chosen_area();
     let tile = *area.first().filter(|spot| planet.habitable(**spot))?;
     let planet = Arc::clone(planet);
@@ -150,7 +166,23 @@ async fn begin(planet: &Arc<Planet>) -> Option<Game> {
         let world = World::new(&atlas);
         (atlas, world)
     });
-    Some(Game::on(ready.await))
+    Some(ready.await)
+}
+
+/// The ground of a saved game, on its planet.
+async fn reopen(planet: Arc<Planet>, save: Save) -> (Atlas, Resumed, Save) {
+    load(
+        "Opening the game...",
+        Progress::whole_ground(),
+        move |told| {
+            let [tile, region, district] = save.start;
+            let told = Arc::clone(told);
+            let atlas = Atlas::found(planet, tile, Some(&region), Some(&district), told);
+            let resumed = resume(&atlas, &save);
+            (atlas, resumed, save)
+        },
+    )
+    .await
 }
 
 /// New ground that is being made on the side: the plot that will be in the middle, and the others.
@@ -165,20 +197,103 @@ struct Game {
     world: World,
     player: Player,
     view: View,
+    journey: Journey,
+    /// The name of its save.
+    name: String,
+    /// Seconds of play in all, which a shorter number could no longer count after some days, and
+    /// since the last save.
+    played: f64,
+    since: f32,
+    /// The save that is being written on the side.
+    writing: Option<JoinHandle<bool>>,
 }
 
 impl Game {
     /// A game on ground that is already made.
-    fn on((atlas, world): Ready) -> Self {
+    fn on((atlas, world): Ready, name: String) -> Self {
         let player = Player::at(world.start);
         let view = View::of(&world, &player);
         Self {
+            journey: Journey::default(),
+            name,
+            played: 0.0,
+            since: 0.0,
+            writing: None,
             atlas: Arc::new(atlas),
             ahead: None,
             spring: None,
             world,
             player,
             view,
+        }
+    }
+
+    /// A saved game that goes on. It may be the copy from before the last save.
+    fn again((atlas, resumed, save): (Atlas, Resumed, Save), name: String, older: bool) -> Self {
+        let Resumed {
+            world,
+            player,
+            journey,
+            changed,
+        } = resumed;
+        let mut view = View::of(&world, &player);
+        for _ in 0..save.turns {
+            view.turn_right();
+        }
+        view.zoom = save.zoom.clamp(0.3, 3.6);
+        let word = if changed {
+            Some("The world has changed since this game was saved")
+        } else {
+            older.then_some("The last save was damaged, this is the one before it")
+        };
+        view.hud.notice = word.map(|word| (word, READ));
+        Self {
+            player,
+            view,
+            journey,
+            played: f64::from(save.played),
+            ..Self::on((atlas, world), name)
+        }
+    }
+
+    /// The game as it is saved.
+    fn snapshot(&self) -> Save {
+        Save {
+            turns: self.view.turns(),
+            zoom: self.view.zoom,
+            played: whole(self.played),
+            ..Save::of(&self.atlas, &self.world, &self.player, &self.journey)
+        }
+    }
+
+    /// Saves the game at once. Gives false if the computer refuses.
+    fn keep(&mut self, library: Option<&Library>) -> bool {
+        if let Some(job) = self.writing.take() {
+            // Two saves must not write at the same time. This one is newer whatever became of it.
+            job.join().unwrap_or(false);
+        }
+        self.since = 0.0;
+        library.is_some_and(|library| library.put(&self.name, &self.snapshot()).is_ok())
+    }
+
+    /// Saves the game from time to time, on the side.
+    fn autosave(&mut self, library: Option<&Library>, dt: f32) {
+        self.played += f64::from(dt);
+        self.since += dt;
+        if self.writing.as_ref().is_some_and(JoinHandle::is_finished) {
+            let kept = self.writing.take().and_then(|job| job.join().ok());
+            if kept != Some(true) {
+                self.view.hud.notice = Some(("The game could not be saved", READ));
+            }
+        }
+        if self.since < EVERY || self.writing.is_some() {
+            return;
+        }
+        self.since = 0.0;
+        if let Some(library) = library.cloned() {
+            let (name, save) = (self.name.clone(), self.snapshot());
+            let job = move || library.put(&name, &save).is_ok();
+            self.writing = Some(std::thread::spawn(job));
         }
     }
 
@@ -249,9 +364,8 @@ impl Game {
         let moved = self.world.gather(&self.atlas, middle, plots);
         self.player.shift(moved);
         self.view.shift(moved);
-        let Cell(x, y, _) = self.player.cell;
-        let place = self.world.anchor.at(x, y);
-        self.world.sky.travel(self.atlas.site(place));
+        self.journey
+            .arrive(&self.atlas, &mut self.world, self.player.cell);
         if let Some(plan) = self.view.overview.as_ref().map(Overview::plan) {
             self.view.overview = Some(Overview::of(&self.world, plan));
         }
@@ -364,10 +478,18 @@ impl Game {
     }
 }
 
+/// Whole seconds.
+fn whole(seconds: f64) -> u32 {
+    let time = std::time::Duration::try_from_secs_f64(seconds).unwrap_or_default();
+    u32::try_from(time.as_secs()).unwrap_or(u32::MAX)
+}
+
 /// What the next image needs.
 enum Step {
     Go,
     Quit,
+    /// A saved game, by its name.
+    Open(String),
     /// Another planet, from a seed, or the Earth.
     Planet(Option<u16>),
 }
@@ -381,6 +503,9 @@ struct App {
     picker: Option<Picker>,
     menu: Menu,
     controls: Controls,
+    shelf: Shelf,
+    /// Where the games are saved, if this computer has a place for them.
+    library: Option<Library>,
     keys: Keys,
     /// Debugging stays on from the map to the game and back.
     debug: bool,
@@ -389,23 +514,69 @@ struct App {
 }
 
 impl App {
-    fn new((planet, chart): (Arc<Planet>, Chart), game: Option<Game>, smoke: bool) -> Self {
+    fn new(
+        (planet, chart): (Arc<Planet>, Chart),
+        desk: (Option<Library>, Keys),
+        smoke: bool,
+    ) -> Self {
+        let (library, keys) = desk;
         Self {
-            picker: game.is_none().then(|| Picker::of(&planet, &chart, None)),
-            game,
+            picker: Some(Picker::of(&planet, &chart, None)),
+            game: None,
             planet,
             chart,
             menu: Menu::default(),
             controls: Controls::default(),
-            keys: Keys::load(),
+            shelf: Shelf::default(),
+            library,
+            keys,
             debug: false,
             smoke,
             mouse: mouse_position(),
         }
     }
 
+    /// Starts to play, instead of looking at the map.
+    fn enter(&mut self, game: Game) {
+        self.game = Some(game);
+        self.picker = None;
+    }
+
+    /// A name for a new game.
+    fn name(&self) -> String {
+        self.library.as_ref().map(Library::name).unwrap_or_default()
+    }
+
+    /// Saves the game if there is one. Gives false if that failed.
+    fn keep(&mut self) -> bool {
+        let library = self.library.as_ref();
+        self.game.as_mut().is_none_or(|game| game.keep(library))
+    }
+
+    /// Leaves for good, unless the game cannot be saved.
+    fn quit(&mut self) -> Step {
+        if self.keep() {
+            return Step::Quit;
+        }
+        self.controls = Controls::default();
+        self.shelf = Shelf::default();
+        self.menu.refuse();
+        Step::Go
+    }
+
+    /// Opens the list of the other games.
+    fn browse(&mut self) {
+        let playing = self.game.as_ref().map(|game| game.name.as_str());
+        if let Some(library) = &self.library {
+            self.shelf.open(library, playing);
+        }
+    }
+
     /// Shows one image.
     fn frame(&mut self) -> Step {
+        if is_quit_requested() {
+            return self.quit();
+        }
         let dt = get_frame_time().min(0.1);
         let typed: Vec<char> = std::iter::from_fn(get_char_pressed).collect();
         self.keys.learn(&typed);
@@ -414,6 +585,19 @@ impl App {
             self.behind();
             self.controls.steer(&mut self.keys);
             self.controls.draw(&self.keys);
+            return Step::Go;
+        }
+        if let Some(library) = self.library.clone().filter(|_| self.shelf.shown()) {
+            self.behind();
+            self.shelf.draw();
+            let Some(name) = self.shelf.steer(&self.keys, &library) else {
+                return Step::Go;
+            };
+            if self.keep() {
+                self.menu.close();
+                return Step::Open(name);
+            }
+            self.menu.refuse();
             return Step::Go;
         }
         if self.keys.pressed(Action::Debug) {
@@ -432,6 +616,27 @@ impl App {
             self.controls.open();
         }
         step
+    }
+
+    /// Goes to another planet, where no game is played yet.
+    async fn change(&mut self, seed: Option<u16>) {
+        (self.planet, self.chart) = make(seed).await;
+        self.game = None;
+        self.picker = Some(Picker::of(&self.planet, &self.chart, None));
+    }
+
+    /// Opens a saved game. The one that was played before is already saved.
+    async fn open(&mut self, name: String) {
+        let library = self.library.as_ref();
+        let Some((save, older)) = library.and_then(|library| library.get(&name).ok()) else {
+            return;
+        };
+        let seed = (!self.planet.real).then_some(self.planet.seed);
+        if seed != save.seed {
+            self.change(save.seed).await;
+        }
+        let ready = reopen(Arc::clone(&self.planet), save).await;
+        self.enter(Game::again(ready, name, older));
     }
 
     /// What the menus lie over, where the time stands still.
@@ -453,13 +658,18 @@ impl App {
         self.menu.draw();
         match self.menu.steer(&self.keys) {
             None => return Step::Go,
-            Some(Choice::Quit) => return Step::Quit,
+            Some(Choice::Quit | Choice::Lose) => return Step::Quit,
+            Some(Choice::Leave) => return self.quit(),
+            Some(Choice::Saved) => {
+                self.browse();
+                return Step::Go;
+            }
             Some(Choice::Controls) => {
                 self.controls.open();
                 return Step::Go;
             }
             Some(Choice::Place) => self.leave(),
-            Some(Choice::Resume) => {}
+            Some(Choice::Resume | Choice::Continue | Choice::New) => {}
         }
         self.menu.close();
         Step::Go
@@ -482,16 +692,32 @@ impl App {
         }
         picker.draw(&self.planet, self.debug, &self.keys);
         if let Some(ready) = picker.ready() {
-            self.game = Some(Game::on(ready));
-            self.picker = None;
+            // The new ground is given up if that would lose the game that waits.
+            if self.keep() {
+                let game = Game::on(ready, self.name());
+                self.enter(game);
+            } else {
+                self.menu.refuse();
+            }
             return Step::Go;
         }
         match wish {
             Some(Wish::Debug) => self.debug = false,
             Some(Wish::Back) if self.game.is_some() => self.picker = None,
-            Some(Wish::Back) => self.menu.open(false),
-            Some(Wish::Planet) => return Step::Planet(Some(self.planet.seed.wrapping_add(1))),
-            Some(Wish::Earth) => return Step::Planet(None),
+            Some(Wish::Back) => {
+                let library = self.library.as_ref();
+                let saved = library.is_some_and(|library| !library.list().is_empty());
+                self.menu.open(Over::Map { saved });
+            }
+            Some(wish @ (Wish::Planet | Wish::Earth)) => {
+                // This leaves the game that waits, if there is one.
+                if !self.keep() {
+                    self.menu.refuse();
+                    return Step::Go;
+                }
+                let next = self.planet.seed.wrapping_add(1);
+                return Step::Planet(matches!(wish, Wish::Planet).then_some(next));
+            }
             _ => {}
         }
         Step::Go
@@ -503,9 +729,12 @@ impl App {
         };
         game.view.hud.debug = self.debug;
         if is_key_pressed(KeyCode::Escape) && !game.close() {
-            self.menu.open(true);
+            self.menu.open(Over::Game);
         }
         game.frame(dt, typed, self.mouse, &self.keys);
+        if !self.smoke {
+            game.autosave(self.library.as_ref(), dt);
+        }
         if self.keys.pressed(Action::Planet) {
             self.leave();
         }
@@ -513,14 +742,59 @@ impl App {
     }
 }
 
+/// What was asked for on the command line, or in the menu that shows first.
+struct Asked {
+    /// A planet to see again, or the Earth.
+    seed: Option<u16>,
+    real: bool,
+    smoke: bool,
+}
+
+impl Asked {
+    fn read() -> Self {
+        let has = |name: &str| std::env::args_os().any(|arg| arg == name);
+        Self {
+            seed: option("--seed").and_then(|seed| seed.parse().ok()),
+            real: has("--earth"),
+            smoke: has("--smoke-test"),
+        }
+    }
+
+    /// Whether the game starts on the map, or somewhere on it, without any question.
+    fn direct(&self) -> bool {
+        self.smoke || self.real || self.seed.is_some() || option("--area").is_some()
+    }
+}
+
 #[macroquad::main(window)]
 async fn main() {
-    let smoke = std::env::args_os().any(|arg| arg == "--smoke-test");
-    let seed = option("--seed").and_then(|seed| seed.parse().ok());
-    let real = std::env::args_os().any(|arg| arg == "--earth");
-    let made = make(seed.or_else(|| (!real).then(random_seed))).await;
-    let game = begin(&made.0).await;
-    let mut app = App::new(made, game, smoke);
+    let asked = Asked::read();
+    // The game is saved before the window closes.
+    prevent_quit();
+    let mut keys = Keys::load();
+    let library = keys::folder().map(|folder| Library::new(folder.join("games")));
+    let wanted = match &library {
+        Some(library) if !asked.direct() => welcome(library, &mut keys).await,
+        _ => Wanted::New,
+    };
+    let mut app = match wanted {
+        Wanted::Quit => return,
+        Wanted::Open(name) => {
+            let save = library.as_ref().and_then(|library| library.get(&name).ok());
+            let seed = save.map_or_else(|| Some(random_seed()), |(save, _)| save.seed);
+            let mut app = App::new(make(seed).await, (library, keys), false);
+            app.open(name).await;
+            app
+        }
+        Wanted::New => {
+            let seed = asked.seed.or_else(|| (!asked.real).then(random_seed));
+            let mut app = App::new(make(seed).await, (library, keys), asked.smoke);
+            if let Some(ready) = begin(&app.planet).await {
+                app.enter(Game::on(ready, app.name()));
+            }
+            app
+        }
+    };
     loop {
         let step = app.frame();
         app.mouse = mouse_position();
@@ -528,11 +802,8 @@ async fn main() {
         match step {
             Step::Go => {}
             Step::Quit => break,
-            Step::Planet(seed) => {
-                (app.planet, app.chart) = make(seed).await;
-                app.game = None;
-                app.picker = Some(Picker::of(&app.planet, &app.chart, None));
-            }
+            Step::Open(name) => app.open(name).await,
+            Step::Planet(seed) => app.change(seed).await,
         }
     }
 }
