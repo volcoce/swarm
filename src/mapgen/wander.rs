@@ -680,12 +680,34 @@ impl Web {
     /// Where a way first crosses another river: the number of the last point before that, and the
     /// place itself.
     pub fn touch(&self, river: usize, points: &[Knot]) -> Option<(usize, Knot)> {
-        let (own, other) = self.first(river, points, &[river])?;
-        let before = side(&other.from, &other.to, &own.from);
-        let after = side(&other.from, &other.to, &own.to);
-        let knot = own.from.to(own.to, before / (before - after));
+        let (own, mut other) = self.first(river, points, &[river])?;
+        let mut knot = own.to;
+        // The closest one counts, where a long piece crosses several.
+        for _ in 0..6 {
+            let before = side(&other.from, &other.to, &own.from);
+            let after = side(&other.from, &other.to, &knot);
+            knot = own.from.to(knot, before / (before - after));
+            let Some((_, next)) = self.first(river, &[own.from, knot], &[river, other.river])
+            else {
+                break;
+            };
+            other = next;
+        }
         let level = knot.level.min(own.from.level);
         Some((own.place, Knot { level, ..knot }))
+    }
+}
+
+/// Takes away the loops where a way crosses itself.
+pub fn unlooped(points: &mut Vec<Knot>) {
+    for _ in 0..8 {
+        let mut web = Web::new(1.0);
+        web.add(0, points);
+        let Some((own, other)) = web.first(0, points, &[]) else {
+            return;
+        };
+        let (first, last) = (own.place.min(other.place), own.place.max(other.place));
+        points.drain(first.saturating_add(1)..=last);
     }
 }
 

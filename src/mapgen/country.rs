@@ -10,7 +10,7 @@ use super::{
     wander::{self, Bed},
 };
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     panic::resume_unwind,
     sync::{Arc, Mutex, OnceLock},
     thread::ScopedJoinHandle,
@@ -63,6 +63,8 @@ pub struct Tract {
     /// Mud that the rivers have laid down, in meters.
     pub laid: Grid<f32>,
     pub beds: Vec<Bed>,
+    /// The cells of these.
+    bed: Grid<bool>,
 }
 
 /// The large rivers of a country, as parts from one meeting to the next.
@@ -378,18 +380,32 @@ impl Countries {
         Arc::clone(slot.get_or_init(|| Arc::new(Block::of(planet, middle))))
     }
 
-    /// The square of ground around a tile.
-    pub fn tract(&self, planet: &Planet, tile: Cell) -> Tract {
-        let homes = planet.land.basins.close(tile, 3);
-        let blocks: Vec<_> = std::thread::scope(|scope| {
+    /// Some countries, made at the same time.
+    fn blocks<'a>(
+        &self,
+        planet: &Planet,
+        middles: impl Iterator<Item = &'a Cell>,
+    ) -> Vec<Arc<Block>> {
+        std::thread::scope(|scope| {
             let mut jobs = Vec::new();
-            for middle in &homes {
+            for middle in middles {
                 jobs.push(scope.spawn(|| self.block(planet, *middle)));
             }
             let done = jobs.into_iter().map(ScopedJoinHandle::join);
             done.map(|block| block.unwrap_or_else(|panic| resume_unwind(panic)))
                 .collect()
-        });
+        })
+    }
+
+    /// The square of ground around a tile.
+    pub fn tract(&self, planet: &Planet, tile: Cell) -> Tract {
+        // A narrow corner of a country may lie between these places.
+        let mut homes = BTreeSet::new();
+        for y in (-264..=264_i16).step_by(4) {
+            for x in (-264..=264_i16).step_by(4) {
+                homes.extend(planet.land.home(place_of(tile, (x, y))));
+            }
+        }
         let luck = anchor(tile, planet.seed);
         let mut tract = Tract {
             // Beyond the edge of the planet.
@@ -401,20 +417,33 @@ impl Countries {
             inflow: Grid::new(0.0),
             laid: Grid::new(0.0),
             beds: Vec::new(),
+            bed: Grid::new(false),
         };
-        let mut homes = Grid::new(0_u8);
-        for (block, number) in blocks.into_iter().zip(1_u8..) {
-            let own = anchor(block.middle, planet.seed);
-            let shift = |from: i32, to: i32| i16::try_from(from.saturating_sub(to)).unwrap_or(0);
-            let (east, south) = (shift(own.east, luck.east), shift(own.south, luck.south));
-            let place = |at: Cell| (at.0.saturating_add(east), at.1.saturating_add(south));
-            tract.take(&block, place);
-            for at in columns().filter(|at| block.own.of(*at)) {
-                // The rivers go over the border at the same height.
-                homes.put(place(at), if block.bed.of(at) { 0 } else { number });
+        let mut owners = Grid::new(0_u8);
+        let mut known = BTreeSet::new();
+        while known.len() < homes.len() {
+            let blocks = self.blocks(planet, homes.difference(&known));
+            for block in &blocks {
+                known.insert(block.middle);
+                let number = u8::try_from(known.len()).unwrap_or(u8::MAX);
+                let own = anchor(block.middle, planet.seed);
+                let shift =
+                    |from: i32, to: i32| i16::try_from(from.saturating_sub(to)).unwrap_or(0);
+                let (east, south) = (shift(own.east, luck.east), shift(own.south, luck.south));
+                let place = |at: Cell| (at.0.saturating_add(east), at.1.saturating_add(south));
+                tract.take(block, place);
+                for at in columns().filter(|at| block.own.of(*at)) {
+                    owners.put(place(at), number);
+                }
             }
+            let free = columns().filter(|at| owners.of(*at) == 0);
+            homes.extend(free.filter_map(|at| planet.land.home(place_of(tile, at))));
         }
-        tract.join(&homes);
+        // The rivers go over the border at the same height.
+        for bed in columns().filter(|at| tract.bed.of(*at)) {
+            owners.put(bed, 0);
+        }
+        tract.join(&owners);
         tract
     }
 }
@@ -482,6 +511,7 @@ impl Tract {
             self.sea.put(at, block.sea.of(from));
             self.lake.put(at, block.lake.of(from));
             self.laid.put(at, block.laid.of(from));
+            self.bed.put(at, block.bed.of(from));
         }
         for (to, flow) in &block.given {
             self.inflow.add(place(*to), *flow);

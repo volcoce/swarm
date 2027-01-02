@@ -5,7 +5,7 @@
 use super::{
     noise::{Anchor, Grid, columns},
     scene::REGION,
-    wander::{Bed, Knot, Near, Web, onward, tied},
+    wander::{Bed, Knot, Near, Web, onward, tied, unlooped},
     water::AROUND,
 };
 
@@ -273,28 +273,38 @@ impl Streams<'_> {
     }
 }
 
-/// A stream that touches a larger one just before its own end stops there.
+/// No stream runs over a larger one: it ends there. What lies behind that place goes on as another
+/// stream, since others may come into it. A short rest is left out.
 fn met(mut ways: Vec<Vec<Knot>>, great: &[Bed]) -> Vec<Vec<Knot>> {
     /// Cells that may be missing from its end.
     const MOST: f32 = 8.0;
     let large = |way: &[Knot]| way.iter().map(|knot| knot.flow).fold(0.0, f32::max);
-    ways.sort_by(|a, b| large(b).total_cmp(&large(a)));
+    // The largest is the last one.
+    ways.sort_by(|a, b| large(a).total_cmp(&large(b)));
     let mut web = Web::new(1.0);
     for bed in great.iter().filter(|bed| !bed.old) {
         web.add(0, &bed.points);
     }
-    for (way, number) in ways.iter_mut().zip(1_usize..) {
-        if let Some((place, end)) = web.touch(number, way) {
-            let rest = way.iter().skip(place);
-            let long: f32 = rest.clone().zip(rest.skip(1)).map(|(a, b)| a.far(*b)).sum();
-            if long < MOST {
-                way.truncate(place.saturating_add(1));
-                way.push(end);
+    let mut done = Vec::new();
+    while let Some(mut way) = ways.pop() {
+        unlooped(&mut way);
+        let number = done.len().saturating_add(1);
+        if let Some((place, end)) = web.touch(number, &way) {
+            let rest = way.split_off(place.saturating_add(1));
+            way.push(end);
+            let long: f32 = rest
+                .iter()
+                .zip(rest.iter().skip(1))
+                .map(|(a, b)| a.far(*b))
+                .sum();
+            if long >= MOST {
+                ways.push(rest);
             }
         }
-        web.add(number, way);
+        web.add(number, &way);
+        done.push(way);
     }
-    ways
+    done
 }
 
 /// Some rivers go on as a stream in the next country. That one starts where the river ends.

@@ -6,6 +6,7 @@
 use super::{
     noise::{Anchor, Grid, columns, disk, length},
     valley::{Cell, Country, SIZE, Way, around, beside, grade, key},
+    water::patch,
 };
 use std::{
     cmp::Reverse,
@@ -627,8 +628,30 @@ impl Arms {
         }
     }
 
+    /// Mud fills most of the small pools that the land has shut in.
+    fn silt(&mut self, country: &mut Country) {
+        /// Cells of the largest one.
+        const MOST: usize = 14;
+        let pools = Grid::from_fn(|x, y| self.sea.of((x, y)));
+        let mut known = Grid::new(false);
+        for at in columns().filter(|at| pools.of(*at)) {
+            let pool = patch(&pools, &mut known, at);
+            let stays = self.luck.chance(at.0, at.1, 109) < 0.2;
+            let inside = pool.iter().all(|at| self.may.of(*at));
+            if pool.is_empty() || pool.len() > MOST || stays || !inside {
+                continue;
+            }
+            for at in pool {
+                country.ground.put(at, 0.8);
+                self.laid.add(at, 3.0);
+                self.dry(country, at);
+            }
+        }
+    }
+
     /// Brings every river to the sea, and lifts the plains beside those that have laid down mud.
     pub fn close(&mut self, country: &mut Country) {
+        self.silt(country);
         for round in 0..3 {
             for at in self.line() {
                 let ends: Vec<_> = self.ends(at).collect();

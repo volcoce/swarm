@@ -83,22 +83,6 @@ impl Basins {
             mouths,
         }
     }
-
-    /// The countries that reach a square of tiles.
-    pub fn close(&self, tile: Cell, reach: i16) -> Vec<Cell> {
-        let span = reach.saturating_neg()..=reach;
-        let mut all: Vec<_> = span
-            .clone()
-            .flat_map(|dy| span.clone().map(move |dx| (dx, dy)))
-            .filter_map(|(dx, dy)| {
-                self.home
-                    .get(tile.0.saturating_add(dx), tile.1.saturating_add(dy))
-            })
-            .collect();
-        all.sort_unstable();
-        all.dedup();
-        all
-    }
 }
 
 /// A river that comes into a country or leaves it.
@@ -166,6 +150,12 @@ impl Land {
         let along = |v: f32| column(v.clamp(-256.0, 255.0)).unwrap_or(0);
         let (u, v) = (along(u), along(v));
         self.basins.home.of((u, v))
+    }
+
+    /// The country of a place, if that lies on the planet.
+    pub fn home(&self, (x, y): (f32, f32)) -> Option<Cell> {
+        let inside = (-256.5..255.5).contains(&x) && (-256.5..255.5).contains(&y);
+        inside.then(|| self.owner(x, y))
     }
 
     /// The way of the water from each tile into the next one, near a country. Rivers keep the way

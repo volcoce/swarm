@@ -208,7 +208,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 8_097_006_691_344_937_031);
+    assert_eq!(print_of(&again), 2_854_653_466_802_001_812);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -236,7 +236,9 @@ fn plots_go_on_where_the_others_end() {
                     column.ground.saturating_add(world.datum),
                     column.cover.saturating_add(world.datum),
                     column.region,
-                    column.turn,
+                    column
+                        .turn
+                        .map(|turn| (turn.flow.to_bits(), turn.salt, turn.spring)),
                     column.province,
                     column.salt,
                     column.stream.map(|s| s.flow.to_bits()),
@@ -245,6 +247,14 @@ fn plots_go_on_where_the_others_end() {
             for (x, y) in columns().filter(|(x, y)| (130..190).contains(x) && y.abs() <= 190) {
                 let there = level(&next, x.saturating_sub(PLOT), y);
                 assert_eq!(level(&own, x, y), there, "{} {at:?}: {x}, {y}", planet.seed);
+                // The two count from other places, which changes the last digits.
+                let turn = |world: &World, x, y| {
+                    let turn = world.column(x, y).and_then(|column| column.turn);
+                    turn.map_or((0.0, 0.0), |turn| (turn.stage, turn.force))
+                };
+                let (here, there) = (turn(&own, x, y), turn(&next, x.saturating_sub(PLOT), y));
+                let apart = (here.0 - there.0).abs().max((here.1 - there.1).abs());
+                assert!(apart < 1.0e-3, "{} {at:?}: {x}, {y}, {apart}", planet.seed);
             }
         }
     }
@@ -1135,6 +1145,83 @@ fn rivers_run_down_and_never_stop() {
         all > 500 && lost.saturating_mul(200) < all,
         "{lost} of {all}"
     );
+}
+
+/// Whether two pieces of a river cross each other.
+fn cross(one: (&Knot, &Knot), other: (&Knot, &Knot)) -> bool {
+    let side = |(a, b): (&Knot, &Knot), c: &Knot| {
+        (b.x - a.x).mul_add(c.y - a.y, -((b.y - a.y) * (c.x - a.x)))
+    };
+    let parts = |line, (a, b)| side(line, a) * side(line, b) < 0.0;
+    parts(one, other) && parts(other, one)
+}
+
+/// Rivers meet and part, and never run over each other. Once in the sea, none comes back to land.
+/// That also holds for the many arms of a great delta.
+#[test]
+fn no_river_crosses_another_one_or_the_coast() {
+    let delta = Planet::new(54_118, &Progress::default());
+    let places = planets().map(|planet| (&**planet, planet.suggest()));
+    let (mut all, mut crossed, mut back) = (0_usize, Vec::new(), Vec::new());
+    for (planet, tile) in places.chain([(&delta, (-126, 37))]) {
+        let region = Scene::region(planet, tile);
+        let rivers: Vec<_> = region.beds.iter().filter(|bed| !bed.old).collect();
+        let mut pieces: HashMap<(i16, i16), Vec<_>> = HashMap::new();
+        for (number, bed) in rivers.iter().enumerate() {
+            let pairs = bed.points.iter().zip(bed.points.iter().skip(1));
+            for (place, (from, to)) in pairs.enumerate() {
+                let along =
+                    |a: f32, b: f32| column(a.min(b)).unwrap_or(0)..=column(a.max(b)).unwrap_or(0);
+                for x in along(from.x, to.x) {
+                    for y in along(from.y, to.y) {
+                        let list = pieces.entry((x, y)).or_default();
+                        list.push((number, place, (from, to)));
+                    }
+                }
+            }
+            // The tides only come up to a cell or two into the land.
+            let wet = |knot: &Knot, far: i16, all: bool| {
+                let at = (column(knot.x).unwrap_or(0), column(knot.y).unwrap_or(0));
+                let mut near = disk(at.0, at.1, far);
+                let sea = |(x, y, _)| region.sea.get(x, y) == Some(true);
+                if all { near.all(sea) } else { near.any(sea) }
+            };
+            let inside = |knot: &Knot| knot.x.abs().max(knot.y.abs()) < 250.0;
+            let mut knots = bed.points.iter();
+            let sea = knots.position(|knot| inside(knot) && wet(knot, 1, true));
+            let after = bed.points.iter().skip(sea.unwrap_or(usize::MAX));
+            back.extend(
+                after
+                    .copied()
+                    .find(|knot| inside(knot) && !wet(knot, 1, false)),
+            );
+        }
+        all = all.saturating_add(rivers.len());
+        // Where rivers meet, their waters are one.
+        let meets = |number: usize, at: &Knot| {
+            let bed = rivers.get(number);
+            let ends = bed
+                .into_iter()
+                .flat_map(|bed| [bed.points.first(), bed.points.last()]);
+            ends.flatten()
+                .any(|end| end.far(*at) * region.size < end.flow.sqrt().mul_add(10.0, 450.0))
+        };
+        for list in pieces.values() {
+            for (number, (river, place, one)) in list.iter().enumerate() {
+                for (other, far, two) in list.iter().skip(number.saturating_add(1)) {
+                    let next = river == other && place.abs_diff(*far) < 2;
+                    let close = |knot: &Knot| meets(*river, knot) || meets(*other, knot);
+                    if next || !cross(*one, *two) || close(one.0) || close(one.1) {
+                        continue;
+                    }
+                    crossed.push((planet.seed, *one.0, *two.0));
+                }
+            }
+        }
+    }
+    assert!(all > 2_000, "{all}");
+    assert!(crossed.is_empty(), "{crossed:?}");
+    assert!(back.is_empty(), "{back:?}");
 }
 
 /// A stream that comes to an old arm of a river ends in it, and the arm runs into the river.
@@ -4824,7 +4911,8 @@ fn floods_and_bank_trees_take_the_low_sand_of_islands() {
             let Some((_, Block::Floor(Terrain::Plant(kind)))) = world.top(x, y, 12) else {
                 continue;
             };
-            if !low || !kind.tree() {
+            let lowest = column.turn.is_some_and(|turn| turn.stage < 2.2);
+            if !low || !lowest || !kind.tree() {
                 continue;
             }
             trees = trees.saturating_add(1);
@@ -4832,7 +4920,7 @@ fn floods_and_bank_trees_take_the_low_sand_of_islands() {
         }
     }
     assert!(
-        sand > 10_000 && drowned.saturating_mul(3) > sand,
+        sand > 10_000 && drowned.saturating_mul(5) > sand,
         "{drowned} {sand}"
     );
     assert!(

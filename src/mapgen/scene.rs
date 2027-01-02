@@ -596,6 +596,7 @@ impl Draft<'_> {
             inflow,
             laid,
             beds,
+            ..
         } = self.planet.countries.tract(self.planet, place.tile);
         let placed = |knot: Knot| {
             let (x, y) = place.frame.cell((knot.x, knot.y));
@@ -1642,9 +1643,11 @@ impl Scene {
         // some places, and the banks are dry in others.
         let patches = self.anchor.rough(u, v, 3_200.0 / self.size, 3, 79);
         let soaked = patches.mul_add(480.0, 110.0).clamp(0.0, 420.0);
+        // The tides come in far at some places, and hardly at all at others.
+        let tides = self.anchor.rough(u, v, 4_500.0 / self.size, 3, 80);
+        let tides = tides.mul_add(900.0, 260.0).clamp(0.0, 900.0) * span;
         let damp = slope < 0.03
-            && ((fresh < soaked * span && height - water < 2.5)
-                || (sea < 400.0 * span && height < 3.0));
+            && ((fresh < soaked * span && height - water < 2.5) || (sea < tides && height < 3.0));
         // Water leaves the tops, gathers in the hollows, and keeps the ground wet beside it.
         let close = (1.0 - (height - water).max(0.0) / 12.0).max(0.0)
             * (1.0 - fresh / (500.0 * span)).max(0.0);
@@ -1667,7 +1670,7 @@ impl Scene {
                 .watered(close.mul_add(0.3, gathered)),
             salt: if self.lake.get(x, y) == Some(true) {
                 self.brine.get(x, y).unwrap_or(Salt::Fresh)
-            } else if salted < 400.0 * span {
+            } else if salted < tides {
                 Salt::Salty
             } else {
                 Salt::Fresh
