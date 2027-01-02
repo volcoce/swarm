@@ -200,8 +200,9 @@ struct Game {
     journey: Journey,
     /// The name of its save.
     name: String,
-    /// Seconds of play in all, and since the last save.
-    played: f32,
+    /// Seconds of play in all, which a shorter number could no longer count after some days, and
+    /// since the last save.
+    played: f64,
     since: f32,
     /// The save that is being written on the side.
     writing: Option<JoinHandle<bool>>,
@@ -250,7 +251,7 @@ impl Game {
             player,
             view,
             journey,
-            played: seconds(save.played),
+            played: f64::from(save.played),
             ..Self::on((atlas, world), name)
         }
     }
@@ -277,7 +278,7 @@ impl Game {
 
     /// Saves the game from time to time, on the side.
     fn autosave(&mut self, library: Option<&Library>, dt: f32) {
-        self.played += dt;
+        self.played += f64::from(dt);
         self.since += dt;
         if self.writing.as_ref().is_some_and(JoinHandle::is_finished) {
             let kept = self.writing.take().and_then(|job| job.join().ok());
@@ -477,13 +478,9 @@ impl Game {
     }
 }
 
-/// Seconds of play, between the clock of the game and that of its save.
-fn seconds(whole: u32) -> f32 {
-    std::time::Duration::from_secs(u64::from(whole)).as_secs_f32()
-}
-
-fn whole(seconds: f32) -> u32 {
-    let time = std::time::Duration::try_from_secs_f32(seconds).unwrap_or_default();
+/// Whole seconds.
+fn whole(seconds: f64) -> u32 {
+    let time = std::time::Duration::try_from_secs_f64(seconds).unwrap_or_default();
     u32::try_from(time.as_secs()).unwrap_or(u32::MAX)
 }
 
