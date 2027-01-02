@@ -27,7 +27,6 @@ pub enum Action {
     Debug,
     Faster,
     Grid,
-    Corner,
     Random,
     NewPlanet,
     Earth,
@@ -42,7 +41,7 @@ pub enum Place {
 }
 
 impl Action {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 20] = [
         Self::Up,
         Self::Left,
         Self::Down,
@@ -60,7 +59,6 @@ impl Action {
         Self::Debug,
         Self::Faster,
         Self::Grid,
-        Self::Corner,
         Self::Random,
         Self::NewPlanet,
         Self::Earth,
@@ -87,7 +85,6 @@ impl Action {
             Self::Debug => ("Debug", Everywhere, KeyCode::I),
             Self::Faster => ("Time faster", Game, KeyCode::T),
             Self::Grid => ("Grid", Game, KeyCode::G),
-            Self::Corner => ("Diamond view (trial)", Game, KeyCode::L),
             Self::Random => ("Random place", Map, KeyCode::R),
             Self::NewPlanet => ("New planet", Map, KeyCode::N),
             Self::Earth => ("Earth", Map, KeyCode::T),

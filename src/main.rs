@@ -41,7 +41,6 @@ use controls::Controls;
 use growth::{Growth, PACE};
 use hud::TOLD;
 use keys::{Action, Keys};
-use lay::Lay;
 use loading::load;
 use macroquad::prelude::{
     Conf, KeyCode, MouseButton, get_char_pressed, get_frame_time, is_key_down, is_key_pressed,
@@ -172,10 +171,7 @@ impl Game {
     /// A game on ground that is already made.
     fn on((atlas, world): Ready) -> Self {
         let player = Player::at(world.start);
-        let mut view = View::of(&world, &player);
-        if std::env::args_os().any(|arg| arg == "--diamond") {
-            view.tip(Lay::Diamond);
-        }
+        let view = View::of(&world, &player);
         Self {
             atlas: Arc::new(atlas),
             ahead: None,
@@ -315,13 +311,10 @@ impl Game {
                 view.zoom = 1.0;
             }
             if keys.pressed(Action::TurnLeft) {
-                view.turn(view.facing.left());
+                view.turn_left();
             }
             if keys.pressed(Action::TurnRight) {
-                view.turn(view.facing.right());
-            }
-            if keys.pressed(Action::Corner) {
-                view.tip(view.lay.other());
+                view.turn_right();
             }
             if keys.pressed(Action::Higher) {
                 view.change_level(1);

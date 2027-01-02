@@ -25,7 +25,7 @@ use crate::{
     sun,
     tide::{Air, Ledger, Tide},
     timber::{self, DEPTH, SPREAD, Wood},
-    view::{cell_at, flank_shows, veil},
+    view::{View, cell_at, flank_shows, veil},
     world::{
         BOTTOM, Block, Cell, Column, Direction, Grade, HIGH, LOW, Ore, PLOT, Province, Region,
         Rock, SIDES, TOP, Terrain, Turn, World,
@@ -4679,4 +4679,35 @@ fn the_mouse_finds_the_diamonds() {
             }
         }
     }
+}
+
+/// Eight turns show the four sides and the four corners, always further to the same hand, and come
+/// back to the start.
+#[test]
+fn the_camera_turns_by_eighths() {
+    let Some((_, world)) = pairs().first() else {
+        return;
+    };
+    let mut view = View::of(world, &Player::at(world.start));
+    // Where the north lies on the screen.
+    let north = |view: &View| {
+        let (u, v) = view.facing.stream((0.0, -1.0));
+        let (u, v) = view.lay.flat((u, v));
+        // A diamond is twice as wide as high.
+        let high = if view.lay == Lay::Square { 1.0 } else { 2.0 };
+        (v * high).atan2(u)
+    };
+    let start = (view.facing, view.lay);
+    for _ in 0..8 {
+        let before = north(&view);
+        view.turn_right();
+        let turned = (before - north(&view)).rem_euclid(std::f32::consts::TAU);
+        assert!((turned - std::f32::consts::FRAC_PI_4).abs() < 1e-3);
+        let now = (view.facing, view.lay);
+        view.turn_left();
+        assert!((north(&view) - before).abs() < 1e-3);
+        view.turn_right();
+        assert_eq!((view.facing, view.lay), now);
+    }
+    assert_eq!((view.facing, view.lay), start);
 }

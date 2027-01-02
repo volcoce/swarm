@@ -11,13 +11,6 @@ pub enum Lay {
 }
 
 impl Lay {
-    pub const fn other(self) -> Self {
-        match self {
-            Self::Square => Self::Diamond,
-            Self::Diamond => Self::Square,
-        }
-    }
-
     /// Height of one level on the screen. Like all that follows, it is in widths of a square tile. A
     /// diamond covers as much of the screen as a square does.
     pub const fn lift(self) -> f32 {

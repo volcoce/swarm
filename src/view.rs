@@ -589,21 +589,29 @@ impl View {
         self.cut = self.cut.map(|level| level.saturating_add(z));
     }
 
-    /// Turns the camera by a quarter around the middle of the screen.
-    pub fn turn(&mut self, to: Facing) {
-        let level = f32::from(self.level);
-        let middle = self.facing.ground(self.lay.back(self.center, level));
-        let (x, y) = to.point(middle);
-        self.center = self.lay.at(x, y, level);
-        self.facing = to;
+    /// Turns the camera to the right by an eighth of a turn, from a side of the tiles to a corner or
+    /// back. The corner at the top of the screen lies to the left of the side.
+    pub fn turn_right(&mut self) {
+        match self.lay {
+            Lay::Square => self.look(self.facing.right(), Lay::Diamond),
+            Lay::Diamond => self.look(self.facing, Lay::Square),
+        }
     }
 
-    /// Looks at the same place from a side or from a corner of the tiles.
-    pub fn tip(&mut self, to: Lay) {
+    pub fn turn_left(&mut self) {
+        match self.lay {
+            Lay::Square => self.look(self.facing, Lay::Diamond),
+            Lay::Diamond => self.look(self.facing.left(), Lay::Square),
+        }
+    }
+
+    /// Looks another way at the place in the middle of the screen.
+    fn look(&mut self, facing: Facing, lay: Lay) {
         let level = f32::from(self.level);
-        let (x, y) = self.lay.back(self.center, level);
-        self.center = to.at(x, y, level);
-        self.lay = to;
+        let middle = self.facing.ground(self.lay.back(self.center, level));
+        let (x, y) = facing.point(middle);
+        self.center = lay.at(x, y, level);
+        (self.facing, self.lay) = (facing, lay);
     }
 
     fn scale(&self) -> f32 {
