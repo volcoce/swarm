@@ -5035,7 +5035,7 @@ fn the_mouse_finds_the_side_of_a_ramp_seen_from_a_corner() {
     let mut found = 0_u16;
     for (_, world) in pairs() {
         let world = Scape::north(world);
-        for (x, y, _) in crate::mapgen::disk(0, 0, 250) {
+        for (x, y) in World::columns() {
             let ramp = world.top(x, y, TOP);
             let Some((cell, Block::Ramp((1, 0)))) = ramp else {
                 continue;
