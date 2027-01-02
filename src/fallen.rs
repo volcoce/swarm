@@ -5,6 +5,7 @@
 use crate::{
     canopy::bark,
     ground::{SNOW, mix},
+    lay::Lay,
     mapgen::{column, length},
     plants::{Form, Plant},
     world::Direction,
@@ -91,7 +92,15 @@ impl Log {
     }
 
     /// Draws the piece of a tile whose middle is given.
-    pub fn draw(&self, at: Vec2, scale: f32, white: bool, color: &dyn Fn(u32) -> Color) {
+    pub fn draw(
+        &self,
+        at: Vec2,
+        (scale, lay): (f32, Lay),
+        white: bool,
+        color: &dyn Fn(u32) -> Color,
+    ) {
+        // From the ground to the screen.
+        let seen = |way: Vec2| Vec2::from(lay.flat((way.x, way.y)));
         let foot = vec2(f32::from(self.foot.0), f32::from(self.foot.1));
         let tip = vec2(f32::from(self.tip.0), f32::from(self.tip.1));
         let way = go(tip, foot, -1.0);
@@ -109,7 +118,11 @@ impl Log {
         // A point of the trunk, from its foot to its tip and from one side to the other.
         let spot = |part: f32, side: f32| {
             let wide = full * part.mul_add(-0.6, 1.0) * 0.5;
-            go(at, go(go(foot, way, part), across, side * wide), scale)
+            go(
+                at,
+                seen(go(go(foot, way, part), across, side * wide)),
+                scale,
+            )
         };
         let strip = |low: f32, high: f32, hex: u32| {
             let (a, b, c, d) = (
@@ -122,7 +135,7 @@ impl Log {
             draw_triangle(a, c, d, color(hex));
         };
         // The light comes from above, so the lower side is dark.
-        let down = if across.y > 0.0 { 1.0 } else { -1.0 };
+        let down = if seen(across).y > 0.0 { 1.0 } else { -1.0 };
         strip(-1.0, 1.0, bark);
         strip(0.25 * down, down, mix(bark, 0x1c_1a_1c, 0.35));
         strip(-0.7 * down, -0.35 * down, mix(bark, 0xf0_e8_d0, 0.14));
@@ -133,11 +146,12 @@ impl Log {
             let side = if even { 1.0 } else { -1.0 };
             let near = spot(f32::midpoint(from, to), 0.0);
             let far = go(along, across, side);
-            let far = go(near, far, full.mul_add(0.6, 0.12) * scale);
+            let far = go(near, seen(far), full.mul_add(0.6, 0.12) * scale);
             let hex = mix(bark, 0x1c_1a_1c, 0.2);
             draw_line(near.x, near.y, far.x, far.y, scale * 0.07, color(hex));
         }
         if self.foot == (0, 0) {
+            let along = seen(along).normalize_or_zero();
             self.roots(at, full.mul_add(0.9, 0.1) * scale, along, color);
         }
     }

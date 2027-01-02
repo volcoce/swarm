@@ -14,6 +14,7 @@ mod ground;
 mod growth;
 mod hud;
 mod keys;
+mod lay;
 mod layers;
 mod loading;
 mod mapgen;
@@ -312,10 +313,10 @@ impl Game {
                 view.zoom = 1.0;
             }
             if keys.pressed(Action::TurnLeft) {
-                view.turn(view.facing.left());
+                view.turn_left();
             }
             if keys.pressed(Action::TurnRight) {
-                view.turn(view.facing.right());
+                view.turn_right();
             }
             if keys.pressed(Action::Higher) {
                 view.change_level(1);
@@ -327,7 +328,7 @@ impl Game {
                 view.pan(last_mouse.0 - mouse.0, last_mouse.1 - mouse.1);
             }
             // Up means away from the eye, whatever way the camera looks.
-            let way = |seen| view.facing.way_back(seen);
+            let way = |seen| view.facing.way_back(view.lay.way(seen));
             let held = keys.way(is_key_down).map(way);
             let pressed = keys.way(is_key_pressed).map(way);
             let pressed = pressed.map(|way| held.unwrap_or(way));

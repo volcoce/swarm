@@ -3,6 +3,7 @@
 
 use crate::{
     keys::{Action, Keys},
+    lay::Lay,
     mapgen::{AREA, length},
     player::Player,
     scape::Facing,
@@ -14,6 +15,7 @@ use macroquad::prelude::{
     Color, draw_circle, draw_rectangle, draw_triangle, get_fps, get_frame_time, screen_height,
     screen_width, vec2,
 };
+use std::f32::consts::FRAC_1_SQRT_2;
 
 /// Levels listed above and below the viewed one.
 const RUNGS: i16 = 7;
@@ -101,6 +103,7 @@ pub struct Sight<'a> {
     pub words: &'a str,
     pub cell: Option<Cell>,
     pub facing: Facing,
+    pub lay: Lay,
     pub keys: &'a Keys,
 }
 
@@ -130,7 +133,7 @@ impl Hud {
 
     pub fn draw(&self, world: &World, player: &Player, sight: &Sight) {
         plate(&weather(world, player), MARGIN, MARGIN, WHITE);
-        compass(sight.facing);
+        compass(sight.facing, sight.lay);
         if self.debug {
             self.report(world, player, sight);
         }
@@ -272,7 +275,7 @@ impl Hud {
 }
 
 /// Where the north is, in the upper right corner. The letters stay, and only the needle turns.
-fn compass(facing: Facing) {
+fn compass(facing: Facing, lay: Lay) {
     let scale = dpi();
     let (x, y) = (screen_width() / scale - MARGIN - ROSE, MARGIN + ROSE);
     let back = Color::new(INK.r, INK.g, INK.b, 0.82);
@@ -288,6 +291,10 @@ fn compass(facing: Facing) {
         label(name, left, base, ink);
     }
     let (u, v) = facing.stream((0.0, -1.0));
+    let (u, v) = match lay {
+        Lay::Square => (u, v),
+        Lay::Diamond => ((u - v) * FRAC_1_SQRT_2, (u + v) * FRAC_1_SQRT_2),
+    };
     let at = |along: f32, aside: f32| {
         vec2(
             u.mul_add(along, v.mul_add(-aside, x)) * scale,
