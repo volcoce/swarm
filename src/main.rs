@@ -692,12 +692,13 @@ impl App {
         }
         picker.draw(&self.planet, self.debug, &self.keys);
         if let Some(ready) = picker.ready() {
-            let kept = self.keep();
-            let mut game = Game::on(ready, self.name());
-            if !kept {
-                game.view.hud.notice = Some(("The game before could not be saved", READ));
+            // The new ground is given up if that would lose the game that waits.
+            if self.keep() {
+                let game = Game::on(ready, self.name());
+                self.enter(game);
+            } else {
+                self.menu.refuse();
             }
-            self.enter(game);
             return Step::Go;
         }
         match wish {
