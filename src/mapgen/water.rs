@@ -126,6 +126,68 @@ pub fn drain(height: &Grid<f32>, rain: &Grid<f32>, still: &Grid<bool>) -> Drain 
 }
 
 impl Drain {
+    /// The way of water that is known already. `filled` is its height everywhere.
+    pub fn known(filled: Grid<f32>, outlet: Grid<(i16, i16)>) -> Self {
+        let mut above = Grid::new(0_u8);
+        let next = |at: (i16, i16)| Some(outlet.of(at)).filter(|to| *to != at);
+        for to in columns().filter_map(next) {
+            above.put(to, above.of(to).saturating_add(1));
+        }
+        let mut order: Vec<_> = columns().filter(|at| above.of(*at) == 0).collect();
+        let mut done = 0_usize;
+        while let Some(at) = order.get(done).copied() {
+            done = done.saturating_add(1);
+            if let Some(to) = next(at) {
+                let left = above.of(to).saturating_sub(1);
+                above.put(to, left);
+                if left == 0 {
+                    order.push(to);
+                }
+            }
+        }
+        order.reverse();
+        Self {
+            filled,
+            flow: Grid::new(0.0),
+            outlet,
+            order,
+        }
+    }
+
+    /// Every column, each one after the one it flows into.
+    pub fn order(&self) -> impl DoubleEndedIterator<Item = (i16, i16)> + '_ {
+        self.order.iter().copied()
+    }
+
+    /// Rain gathered from upstream, where some cells keep all the water that comes to them.
+    pub fn gathered(&self, rain: &Grid<f32>, keeps: &Grid<bool>) -> Grid<f32> {
+        let mut flow = Grid::new(0.0_f32);
+        for (x, y) in self.order.iter().rev().copied() {
+            let fallen = rain.get(x, y).unwrap_or(0.0) / 50.0;
+            let total = flow.get(x, y).unwrap_or(0.0) + fallen;
+            flow.set(x, y, total);
+            let to = self.outlet.get(x, y).filter(|to| *to != (x, y));
+            if let Some((u, v)) = to.filter(|_| keeps.get(x, y) != Some(true)) {
+                flow.set(u, v, flow.get(u, v).unwrap_or(0.0) + total);
+            }
+        }
+        flow
+    }
+
+    /// Water never slips through between two cells of a river that only touch at a corner.
+    pub fn held(&self, river: &Grid<bool>) -> Grid<(i16, i16)> {
+        Grid::from_fn(|x, y| {
+            let (u, v) = self.outlet.get(x, y).unwrap_or((x, y));
+            let corner = u != x && v != y && river.get(x, y) != Some(true);
+            let sides = [(u, y), (x, v)];
+            if corner && sides.iter().all(|(a, b)| river.get(*a, *b) == Some(true)) {
+                (u, y)
+            } else {
+                (u, v)
+            }
+        })
+    }
+
     /// The bed of every river, which cuts through what closes its valley instead of filling it.
     pub fn breach(&self, height: &Grid<f32>) -> Grid<f32> {
         let mut bed = height.clone();

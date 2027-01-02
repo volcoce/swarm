@@ -62,7 +62,8 @@ const fn hollowness(province: Province) -> f32 {
     }
 }
 
-pub fn hollow(world: &mut World, floors: &[i16]) {
+/// Digs the caves. They only fill some parts of the ground, unless they are wanted `everywhere`.
+pub fn hollow(world: &mut World, floors: &[i16], everywhere: bool) {
     let anchor = world.anchor;
     for floor in floors.iter().copied() {
         let high = floor.saturating_add(world.datum);
@@ -81,8 +82,8 @@ pub fn hollow(world: &mut World, floors: &[i16]) {
             let (u, v) = (f32::from(x) + shift, f32::from(y));
             // Galleries follow the zero line of the noise, and halls fill its high ground.
             let ease = hollowness(column.province);
-            let live =
-                anchor.smooth(u, v, 95.0, purpose.wrapping_add(8)) > ease.mul_add(-8.0, -0.1);
+            let live = everywhere
+                || anchor.smooth(u, v, 95.0, purpose.wrapping_add(8)) > ease.mul_add(-8.0, -0.1);
             if !live {
                 continue;
             }
@@ -218,8 +219,12 @@ const fn along(from: Cell, way: Direction, by: i16) -> Cell {
     from.offset((way.0.saturating_mul(by), way.1.saturating_mul(by)), 0)
 }
 
-/// Every place where a cave can open, the best first.
-pub fn openings(world: &World, floors: &[i16], shore: &Grid<Shore>) -> Vec<Opening> {
+/// The longest way down to a cave, in levels, and on a plain that has no other.
+pub const CLIMB: i16 = 9;
+pub const LONG: i16 = 16;
+
+/// Every place where a cave can open, the best first. No hole goes further down than `most` levels.
+pub fn openings(world: &World, floors: &[i16], shore: &Grid<Shore>, most: i16) -> Vec<Opening> {
     let anchor = world.anchor;
     let mut found = Vec::new();
     for floor in floors.iter().copied() {
@@ -249,7 +254,7 @@ pub fn openings(world: &World, floors: &[i16], shore: &Grid<Shore>) -> Vec<Openi
                         score: soft * rise.min(1.0).mul_add(0.8, 0.2) * drained(out) * seen,
                     });
                 }
-                for climb in 2..=9_i16 {
+                for climb in 2..=most {
                     let hole = Tunnel {
                         foot,
                         way,

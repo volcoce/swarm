@@ -136,6 +136,8 @@ pub fn shape(planet: &Planet, scene: &Scene) -> Relief {
         }
     });
     let mut turn = turns(scene, &level, &water, &salt);
+    let mut shore = shore;
+    sands(scene, (&level, &water, datum), &mut turn, &mut shore);
     sink(&mut turn, &fed, scene.anchor);
     Relief {
         turn,
@@ -205,6 +207,40 @@ fn rills(
         water.set(rill.at.0, rill.at.1, true);
     }
     found
+}
+
+/// Floods cover all the low sand of an island, and the plants of the banks grow on it.
+fn sands(
+    scene: &Scene,
+    (level, water, datum): (&Grid<i16>, &Grid<bool>, i16),
+    turn: &mut Grid<Option<Turn>>,
+    shore: &mut Grid<Shore>,
+) {
+    for (x, y) in columns() {
+        let get = |grid: &Grid<f32>| grid.get(x, y).unwrap_or(0.0);
+        let (low, flow) = (get(&scene.bars.low), get(&scene.bars.flow));
+        let (Some(own), Some(ground)) = (shore.get(x, y), level.get(x, y)) else {
+            continue;
+        };
+        let river = level_of(own.height).saturating_sub(datum);
+        if low < 0.3 || flow <= 0.0 || river != ground || water.get(x, y) != Some(false) {
+            continue;
+        }
+        let rise = 1.0 - low;
+        let far = own.far.min(rise.mul_add(7.0, 0.5));
+        shore.set(x, y, Shore { far, ..own });
+        if turn.get(x, y).flatten().is_none() {
+            let uneven = scene.anchor.smooth(f32::from(x), f32::from(y), 9.0, 46) * 0.4;
+            let own = Turn {
+                stage: rise.mul_add(1.6, 1.5 + uneven),
+                flow,
+                force: speed(flow, 1.0, 1.0) * 0.4,
+                salt: Salt::Fresh,
+                spring: false,
+            };
+            turn.set(x, y, Some(own));
+        }
+    }
 }
 
 /// Which columns a river leaves when it is low and covers when it is high. A flood spreads over the

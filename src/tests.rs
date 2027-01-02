@@ -10,8 +10,8 @@ use crate::{
     keys::{Action, Keys, Layout},
     lay::{DEEP, LIFT, Lay},
     mapgen::{
-        AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Stream, Summer,
-        TILE, Tile, WIDE, Year, column, columns, length, soak,
+        AREA, Anchor, Atlas, Bed, Climate, Course, Dry, Ground, INNER, Knot, LIMIT, Planet, Scene,
+        Stream, Summer, TILE, Tile, WIDE, Year, column, columns, disk, length, soak, wandering,
     },
     moist::{Drains, Lie, Soils},
     plans::{Key, Plan},
@@ -209,7 +209,7 @@ fn a_seed_always_gives_the_same_map() {
     let prints: HashSet<_> = worlds().map(print_of).collect();
     assert_eq!(prints.len(), SEEDS.len());
     // The same on every computer. Update this number when the generator changes.
-    assert_eq!(print_of(&again), 18_143_183_053_943_546_616);
+    assert_eq!(print_of(&again), 2_854_653_466_802_001_812);
 }
 
 /// Each plot is drawn with a margin that belongs to its neighbors. They must agree on it, near the
@@ -237,7 +237,9 @@ fn plots_go_on_where_the_others_end() {
                     column.ground.saturating_add(world.datum),
                     column.cover.saturating_add(world.datum),
                     column.region,
-                    column.turn,
+                    column
+                        .turn
+                        .map(|turn| (turn.flow.to_bits(), turn.salt, turn.spring)),
                     column.province,
                     column.salt,
                     column.stream.map(|s| s.flow.to_bits()),
@@ -246,6 +248,14 @@ fn plots_go_on_where_the_others_end() {
             for (x, y) in columns().filter(|(x, y)| (130..190).contains(x) && y.abs() <= 190) {
                 let there = level(&next, x.saturating_sub(PLOT), y);
                 assert_eq!(level(&own, x, y), there, "{} {at:?}: {x}, {y}", planet.seed);
+                // The two count from other places, which changes the last digits.
+                let turn = |world: &World, x, y| {
+                    let turn = world.column(x, y).and_then(|column| column.turn);
+                    turn.map_or((0.0, 0.0), |turn| (turn.stage, turn.force))
+                };
+                let (here, there) = (turn(&own, x, y), turn(&next, x.saturating_sub(PLOT), y));
+                let apart = (here.0 - there.0).abs().max((here.1 - there.1).abs());
+                assert!(apart < 1.0e-3, "{} {at:?}: {x}, {y}, {apart}", planet.seed);
             }
         }
     }
@@ -1072,7 +1082,6 @@ fn a_river_of_a_district_is_there_in_its_areas() {
         let rivers = columns().filter(|(x, y)| {
             x.abs() <= INNER
                 && y.abs() <= INNER
-                && district.river.get(*x, *y) == Some(true)
                 && district.flow.get(*x, *y).is_some_and(|f| f > 2.0)
         });
         for spot in rivers.step_by(150).take(5) {
@@ -1088,35 +1097,265 @@ fn a_river_of_a_district_is_there_in_its_areas() {
     assert!(all > 5 && share(kept, all) > 0.9, "{kept} of {all}");
 }
 
-/// Water never climbs, and every river ends in the sea, in a lake or outside.
+/// Meters from a place to the middle of a river, less half its width.
+fn ashore(scene: &Scene, bed: &Bed, at: &Knot) -> f32 {
+    let parts = bed.points.iter().zip(bed.points.iter().skip(1));
+    let away = parts.map(|(a, b)| {
+        let (east, south) = (b.x - a.x, b.y - a.y);
+        let along = (at.x - a.x).mul_add(east, (at.y - a.y) * south);
+        let long = east.mul_add(east, south * south).max(1.0e-9);
+        let close = a.to(*b, (along / long).clamp(0.0, 1.0));
+        close.flow.sqrt().mul_add(-2.5, close.far(*at) * scene.size)
+    });
+    away.fold(f32::MAX, f32::min)
+}
+
+/// Every river ends in the sea, in a lake, in another river or outside, and its water never climbs.
+/// The arms of a delta and those around an island also start in another river.
 #[test]
 fn rivers_run_down_and_never_stop() {
+    let (mut lost, mut all) = (0_usize, 0_usize);
     for planet in planets() {
         let region = Scene::region(planet, planet.suggest());
-        let district = region.closer(planet, region.suggest(planet));
-        for scene in [&region, &district] {
-            let ground = |x, y| scene.ground.get(x, y).unwrap_or(0.0).max(0.0);
-            let river = |x, y| scene.river.get(x, y) == Some(true);
-            for (x, y) in columns().filter(|(x, y)| river(*x, *y)) {
-                let Some((u, v)) = scene.outlet.get(x, y).filter(|o| *o != (x, y)) else {
-                    continue;
-                };
-                assert!(
-                    ground(u, v) <= ground(x, y) + 0.01,
-                    "{}: {x}, {y}",
-                    planet.seed
-                );
-                assert!(
-                    river(u, v)
-                        || scene.salt(u, v)
-                        || scene.lake.get(u, v) == Some(true)
-                        || scene.outlet.get(u, v) == Some((u, v)),
-                    "{}: {x}, {y}",
-                    planet.seed
-                );
+        let rivers: Vec<_> = region.beds.iter().filter(|bed| !bed.old).collect();
+        let still = |knot: &Knot| {
+            let cell = (column(knot.x).unwrap_or(0), column(knot.y).unwrap_or(0));
+            knot.x.abs().max(knot.y.abs()) > 245.0
+                || disk(cell.0, cell.1, 1)
+                    .any(|(x, y, _)| region.salt(x, y) || region.lake.get(x, y) == Some(true))
+        };
+        for (number, bed) in rivers.iter().enumerate() {
+            let inside = |knot: &&Knot| {
+                let others = rivers.iter().enumerate().filter(|(i, _)| *i != number);
+                !still(knot)
+                    && !others
+                        .into_iter()
+                        .any(|(_, b)| ashore(&region, b, knot) < 5.0)
+            };
+            all = all.saturating_add(1);
+            let end = bed.points.last().filter(inside).is_some();
+            let start = bed.points.first().filter(|knot| knot.flow > 60.0);
+            let start = start.filter(inside).is_some();
+            lost = lost.saturating_add(usize::from(end || start));
+            for (a, b) in bed.points.iter().zip(bed.points.iter().skip(1)) {
+                assert!(b.level <= a.level + 0.01, "{}: {a:?} {b:?}", planet.seed);
             }
         }
     }
+    assert!(
+        all > 500 && lost.saturating_mul(200) < all,
+        "{lost} of {all}"
+    );
+}
+
+/// Whether two pieces of a river cross each other.
+fn cross(one: (&Knot, &Knot), other: (&Knot, &Knot)) -> bool {
+    let side = |(a, b): (&Knot, &Knot), c: &Knot| {
+        (b.x - a.x).mul_add(c.y - a.y, -((b.y - a.y) * (c.x - a.x)))
+    };
+    let parts = |line, (a, b)| side(line, a) * side(line, b) < 0.0;
+    parts(one, other) && parts(other, one)
+}
+
+/// Rivers meet and part, and never run over each other. Once in the sea, none comes back to land.
+/// That also holds for the many arms of a great delta.
+#[test]
+fn no_river_crosses_another_one_or_the_coast() {
+    let delta = Planet::new(54_118, &Progress::default());
+    let places = planets().map(|planet| (&**planet, planet.suggest()));
+    let (mut all, mut crossed, mut back) = (0_usize, Vec::new(), Vec::new());
+    for (planet, tile) in places.chain([(&delta, (-126, 37))]) {
+        let region = Scene::region(planet, tile);
+        let rivers: Vec<_> = region.beds.iter().filter(|bed| !bed.old).collect();
+        let mut pieces: HashMap<(i16, i16), Vec<_>> = HashMap::new();
+        for (number, bed) in rivers.iter().enumerate() {
+            let pairs = bed.points.iter().zip(bed.points.iter().skip(1));
+            for (place, (from, to)) in pairs.enumerate() {
+                let along =
+                    |a: f32, b: f32| column(a.min(b)).unwrap_or(0)..=column(a.max(b)).unwrap_or(0);
+                for x in along(from.x, to.x) {
+                    for y in along(from.y, to.y) {
+                        let list = pieces.entry((x, y)).or_default();
+                        list.push((number, place, (from, to)));
+                    }
+                }
+            }
+            // The tides only come up to a cell or two into the land.
+            let wet = |knot: &Knot, far: i16, all: bool| {
+                let at = (column(knot.x).unwrap_or(0), column(knot.y).unwrap_or(0));
+                let mut near = disk(at.0, at.1, far);
+                let sea = |(x, y, _)| region.sea.get(x, y) == Some(true);
+                if all { near.all(sea) } else { near.any(sea) }
+            };
+            let inside = |knot: &Knot| knot.x.abs().max(knot.y.abs()) < 250.0;
+            let mut knots = bed.points.iter();
+            let sea = knots.position(|knot| inside(knot) && wet(knot, 1, true));
+            let after = bed.points.iter().skip(sea.unwrap_or(usize::MAX));
+            back.extend(
+                after
+                    .copied()
+                    .find(|knot| inside(knot) && !wet(knot, 1, false)),
+            );
+        }
+        all = all.saturating_add(rivers.len());
+        // Where rivers meet, their waters are one.
+        let meets = |number: usize, at: &Knot| {
+            let bed = rivers.get(number);
+            let ends = bed
+                .into_iter()
+                .flat_map(|bed| [bed.points.first(), bed.points.last()]);
+            ends.flatten()
+                .any(|end| end.far(*at) * region.size < end.flow.sqrt().mul_add(10.0, 450.0))
+        };
+        for list in pieces.values() {
+            for (number, (river, place, one)) in list.iter().enumerate() {
+                for (other, far, two) in list.iter().skip(number.saturating_add(1)) {
+                    let next = river == other && place.abs_diff(*far) < 2;
+                    let close = |knot: &Knot| meets(*river, knot) || meets(*other, knot);
+                    if next || !cross(*one, *two) || close(one.0) || close(one.1) {
+                        continue;
+                    }
+                    crossed.push((planet.seed, *one.0, *two.0));
+                }
+            }
+        }
+    }
+    assert!(all > 2_000, "{all}");
+    assert!(crossed.is_empty(), "{crossed:?}");
+    assert!(back.is_empty(), "{back:?}");
+}
+
+/// A stream that comes to an old arm of a river ends in it, and the arm runs into the river.
+#[test]
+fn streams_do_not_run_through_old_arms() {
+    let (mut through, mut all) = (0_usize, 0_usize);
+    for planet in planets() {
+        let region = Scene::region(planet, planet.suggest());
+        let arms: Vec<_> = region.beds.iter().filter(|bed| bed.old).collect();
+        let large = arms.iter().map(|bed| bed.flow).fold(0.0, f32::max);
+        for bed in region
+            .beds
+            .iter()
+            .filter(|b| !b.old && b.flow < large.min(300.0) * 0.1)
+        {
+            for arm in &arms {
+                let inside = |knot: &Knot| ashore(&region, arm, knot) < 0.0;
+                let Some(last) = bed.points.iter().rposition(inside) else {
+                    continue;
+                };
+                let rest = bed.points.iter().skip(last);
+                let long: f32 = rest.clone().zip(rest.skip(1)).map(|(a, b)| a.far(*b)).sum();
+                all = all.saturating_add(1);
+                through = through.saturating_add(usize::from(long > 4.0));
+            }
+        }
+    }
+    assert!(
+        all > 5 && through.saturating_mul(20) < all,
+        "{through} {all}"
+    );
+}
+
+/// The rivers of a district go on in the one beside it.
+#[test]
+fn rivers_go_on_from_one_district_to_the_next() {
+    let (mut same, mut all) = (0_usize, 0_usize);
+    for planet in planets() {
+        let region = Scene::region(planet, planet.suggest());
+        let (x, y) = region.suggest(planet);
+        let x = x.clamp(-150, 150);
+        let here = region.closer(planet, (x, y));
+        // 24 cells of a region, 384 cells of a district.
+        let next = region.closer(planet, (x.saturating_add(24), y));
+        let wet = |scene: &Scene, x, y| {
+            scene.wet.get(x, y) == Some(true) || scene.lake.get(x, y) == Some(true)
+        };
+        for (x, y) in columns().filter(|(x, y)| (140..244).contains(x) && y.abs() < 240) {
+            if here.wet.get(x, y) == Some(true) {
+                all = all.saturating_add(1);
+                let found = disk(x.saturating_sub(384), y, 1).any(|(u, v, _)| wet(&next, u, v));
+                same = same.saturating_add(usize::from(found));
+            }
+        }
+    }
+    assert!(all > 500 && share(same, all) > 0.98, "{same} of {all}");
+}
+
+/// On even ground, rivers do not follow the lines of the grid.
+#[test]
+fn rivers_do_not_run_in_straight_lines() {
+    let (mut straight, mut all) = (0_usize, 0_usize);
+    for planet in planets() {
+        let region = Scene::region(planet, planet.suggest());
+        for bed in region
+            .beds
+            .iter()
+            .filter(|bed| !bed.old && bed.flow < 300.0)
+        {
+            // Pieces of about 10 km.
+            for piece in bed.points.chunks_exact(64) {
+                let (Some(first), Some(last)) = (piece.first(), piece.last()) else {
+                    continue;
+                };
+                let steps = piece.iter().zip(piece.iter().skip(1));
+                let long: f32 = steps.map(|(a, b)| a.far(*b)).sum();
+                all = all.saturating_add(1);
+                straight = straight.saturating_add(usize::from(first.far(*last) > long * 0.97));
+            }
+        }
+    }
+    assert!(
+        all > 200 && share(straight, all) < 0.1,
+        "{straight} of {all}"
+    );
+}
+
+/// The great rivers have built land out into the sea. It is low, and a river goes through it.
+#[test]
+fn great_rivers_build_low_land_at_their_mouths() {
+    let (mut built, mut crossed) = (0_usize, 0_usize);
+    for planet in planets() {
+        for (x, y) in columns() {
+            let inside = planet.land.delta(f32::from(x), f32::from(y)) > 0.5;
+            if !inside || planet.sea.get(x, y) == Some(true) {
+                continue;
+            }
+            let spot = planet.land.at(f32::from(x), f32::from(y), 0.01);
+            if spot.sea || spot.lake {
+                continue;
+            }
+            built = built.saturating_add(1);
+            crossed = crossed.saturating_add(usize::from(planet.river.get(x, y) == Some(true)));
+            assert!(spot.height < 60.0, "{}: {x}, {y}", planet.seed);
+        }
+    }
+    assert!(built > 20 && crossed > 5, "{built} {crossed}");
+}
+
+/// The bends of a great river are the same in two regions that share some ground.
+#[test]
+fn bends_go_on_from_one_region_to_the_next() {
+    const PIECE: i16 = 384;
+    let (mut same, mut all) = (0_usize, 0_usize);
+    for planet in planets().take(3) {
+        let tile = planet.suggest();
+        let (here, next) = (
+            Scene::piece(planet, tile, (0, 0)),
+            Scene::piece(planet, tile, (1, 0)),
+        );
+        let great = |scene: &Scene, x, y| scene.flow.get(x, y).is_some_and(|f| f > 900.0);
+        for (x, y) in columns().filter(|(x, y)| (160..224).contains(x) && y.abs() < 240) {
+            if great(&here, x, y) {
+                all = all.saturating_add(1);
+                let u = x.saturating_sub(PIECE);
+                let found = (-1..=1).any(|dy| {
+                    (-1..=1).any(|dx| great(&next, u.saturating_add(dx), y.saturating_add(dy)))
+                });
+                same = same.saturating_add(usize::from(found));
+            }
+        }
+    }
+    assert!(all > 50 && share(same, all) > 0.95, "{same} of {all}");
 }
 
 /// Salt stays where the sun takes all the water, and a river that leaves a lake takes it along.
@@ -1231,21 +1470,17 @@ fn snow_stays_on_high_or_cold_ground() {
 fn rivers_keep_their_water_from_the_source() {
     for planet in planets() {
         let region = Scene::region(planet, planet.suggest());
-        let district = region.closer(planet, region.suggest(planet));
-        let river = |at: (i16, i16)| {
-            [&district.river, &district.lake]
-                .iter()
-                .any(|grid| grid.get(at.0, at.1) == Some(true))
-        };
-        let source = columns().find(|(x, y)| {
-            let around = [-1, 0, 1]
-                .iter()
-                .flat_map(|dy| [-1, 0, 1].map(|dx| (x.saturating_add(dx), y.saturating_add(*dy))));
-            let mut above = around.filter(|at| district.outlet.get(at.0, at.1) == Some((*x, *y)));
-            x.abs() <= INNER
-                && y.abs() <= INNER
-                && district.river.get(*x, *y) == Some(true)
-                && !above.any(river)
+        let place = region.suggest(planet);
+        let district = region.closer(planet, place);
+        let spot = (f32::from(place.0), f32::from(place.1));
+        let source = region.beds.iter().filter(|bed| !bed.old).find_map(|bed| {
+            let first = bed.points.first()?;
+            let (x, y) = ((first.x - spot.0) * 16.0, (first.y - spot.1) * 16.0);
+            let most = f32::from(INNER);
+            let source = (column(x)?, column(y)?);
+            let still = district.lake.get(source.0, source.1) == Some(true)
+                || district.salt(source.0, source.1);
+            (x.abs() < most && y.abs() < most && !still).then_some(source)
         });
         let Some(source) = source else {
             continue;
@@ -4488,6 +4723,32 @@ fn a_flood_breaks_the_ice_of_its_river() {
     );
 }
 
+/// Islands lie where a river leaves its sand, and below the places where rivers meet.
+#[test]
+fn islands_lie_where_rivers_leave_their_sand() {
+    let count = |flow: f32, from: f32, laid: f32| {
+        let mut beds = 0_usize;
+        for row in 0..12_u8 {
+            let y = f32::from(row).mul_add(3.0, 0.3);
+            let points = (0..=32_u8).map(|x| {
+                let x = f32::from(x) / 4.0;
+                (x, y, 10.0 - x)
+            });
+            let course = Course {
+                from,
+                ..Course::new(points.collect(), flow)
+            };
+            let all = wandering(&[&course], 5, (|_, _| 0.1, |_, _, _| true), |_, _| laid);
+            beds = beds.saturating_add(all.iter().filter(|bed| !bed.old).count());
+        }
+        beds.saturating_sub(12)
+    };
+    assert_eq!(count(4_000.0, 4_000.0, 0.0), 0);
+    let (some, many) = (count(4_000.0, 4_000.0, 0.02), count(4_000.0, 4_000.0, 1.0));
+    assert!(some > 0 && many > some.saturating_mul(2), "{some} {many}");
+    assert!(count(4_000.0, 2_000.0, 0.0) > 0);
+}
+
 /// Three weeks of rain, and then eight warm weeks without any.
 #[test]
 fn rock_slope_and_shade_decide_how_long_the_ground_stays_moist() {
@@ -4615,6 +4876,72 @@ fn the_water_table_helps_plants_through_a_drought() {
     assert!((wet.drink(lie, 0.9) - 1.2).abs() < 1e-3);
 }
 
+/// The low sand of an island lies under the floods, and the trees of the banks grow there.
+#[test]
+fn floods_and_bank_trees_take_the_low_sand_of_islands() {
+    const BANK: [&str; 6] = [
+        "Alder",
+        "Willow",
+        "Poplar",
+        "Bald cypress",
+        "Swamp tupelo",
+        "Pecan",
+    ];
+    let (mut sand, mut drowned, mut banks, mut trees) = (0_usize, 0_usize, 0_usize, 0_usize);
+    for (seed, tile) in [(25_u16, (-209_i16, -112_i16)), (7, (53, 120))] {
+        let planet = Arc::new(Planet::new(seed, &Progress::default()));
+        let region = Scene::region(&planet, tile);
+        let near = |knot: &Knot| knot.x.abs().max(knot.y.abs()) < 200.0;
+        let isle = region.beds.iter().filter(|bed| bed.isle.is_some());
+        let middle = |bed: &Bed| {
+            let heart = bed.points.get(bed.points.len().div_euclid(2)).copied()?;
+            Some((bed.flow, heart)).filter(|(_, heart)| near(heart))
+        };
+        // The widest one.
+        let widest = isle.filter_map(middle).max_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, heart)) = widest else {
+            continue;
+        };
+        let round = |v: f32| column(v.round()).unwrap_or(0);
+        let cell = (round(heart.x), round(heart.y));
+        let inside = |v: f32, cell: i16| round((v - f32::from(cell)) * 16.0);
+        let spot = (inside(heart.x, cell.0), inside(heart.y, cell.1));
+        let atlas = Atlas::found(planet, tile, Some(&cell), Some(&spot), Arc::default());
+        let world = World::new(&atlas);
+        // The heart lies less than ten columns from the middle of the plot.
+        let wide = heart.flow.sqrt() * 5.0 / 4.0;
+        for (x, y) in World::columns() {
+            let far = length(f32::from(x), f32::from(y));
+            let Some(column) = world
+                .column(x, y)
+                .filter(|c| far < wide && c.stream.is_none())
+            else {
+                continue;
+            };
+            sand = sand.saturating_add(1);
+            let low = column.turn.is_some_and(|turn| turn.stage > 0.0);
+            drowned = drowned.saturating_add(usize::from(low));
+            let Some((_, Block::Floor(Terrain::Plant(kind)))) = world.top(x, y, 12) else {
+                continue;
+            };
+            let lowest = column.turn.is_some_and(|turn| turn.stage < 2.2);
+            if !low || !lowest || !kind.tree() {
+                continue;
+            }
+            trees = trees.saturating_add(1);
+            banks = banks.saturating_add(usize::from(BANK.contains(&kind.name())));
+        }
+    }
+    assert!(
+        sand > 10_000 && drowned.saturating_mul(5) > sand,
+        "{drowned} {sand}"
+    );
+    assert!(
+        trees > 500 && banks.saturating_mul(3) > trees,
+        "{banks} {trees}"
+    );
+}
+
 /// Nothing changes its size when the camera turns: a circle on the ground keeps its width and its
 /// depth, and a height stays the same.
 #[test]
@@ -4708,7 +5035,7 @@ fn the_mouse_finds_the_side_of_a_ramp_seen_from_a_corner() {
     let mut found = 0_u16;
     for (_, world) in pairs() {
         let world = Scape::north(world);
-        for (x, y, _) in crate::mapgen::disk(0, 0, 250) {
+        for (x, y) in World::columns() {
             let ramp = world.top(x, y, TOP);
             let Some((cell, Block::Ramp((1, 0)))) = ramp else {
                 continue;

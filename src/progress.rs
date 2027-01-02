@@ -23,6 +23,8 @@ pub enum Step {
     Heat,
     Coasts,
     Rain,
+    /// A sixth of the work of the rivers on the relief of a planet.
+    Ages,
     Rivers,
     /// The ground that all maps read, and the climates and biomes on it.
     Biomes,
@@ -41,13 +43,14 @@ pub enum Step {
 }
 
 /// What a planet takes, and how many times.
-const PLANET: [(Step, u32); 9] = [
+const PLANET: [(Step, u32); 10] = [
     (Step::Shape, 1),
     (Step::Wind, 24),
     (Step::Currents, 10),
     (Step::Heat, 1),
     (Step::Coasts, 1),
     (Step::Rain, 2),
+    (Step::Ages, 6),
     (Step::Rivers, 1),
     (Step::Biomes, 1),
     (Step::Map, 1),
@@ -71,6 +74,7 @@ impl Step {
             Self::Heat => 250,
             Self::Coasts => 720,
             Self::Rain => 210,
+            Self::Ages => 65,
             Self::Rivers => 360,
             Self::Biomes => 410,
             Self::Map => 900,

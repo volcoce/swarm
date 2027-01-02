@@ -33,6 +33,8 @@ const SIDE: u16 = 512;
 const ARROWS: i16 = 30;
 /// Width of the card about the pin, of the panel for debugging and of the list of maps.
 const CARD: f32 = 292.0;
+/// What stands at the edge of the screen on the side of a pin that is out of view.
+const AWAY: &str = "Your start is this way";
 const PANEL: f32 = 350.0;
 const FILTERS: f32 = 300.0;
 /// Height of a line of that list.
@@ -475,7 +477,11 @@ impl Picker {
             draw_circle(x, y, 4.0 * dpi(), WHITE);
         }
         if let Some(pin) = &self.pin {
-            needle(self.camera.point(planet, pin.place));
+            let point = self.camera.point(planet, pin.place);
+            needle(point);
+            if let Some((x, y)) = edge(point) {
+                plate(AWAY, x, y, GOLD);
+            }
         }
         self.buttons.clear();
         self.card(planet);
@@ -522,7 +528,7 @@ impl Picker {
         let (x, mut y) = (MARGIN, MARGIN);
         let lines = self.pin.as_ref().map_or(1, |pin| pin.lines.len());
         let rows = f32::from(u8::try_from(lines).unwrap_or(0));
-        let high = if self.pin.is_some() { 120.0 } else { 62.0 };
+        let high = if self.pin.is_some() { 142.0 } else { 62.0 };
         self.card = rows.mul_add(24.0, high);
         panel(x, y, CARD, self.card);
         let title = if planet.real {
@@ -536,6 +542,15 @@ impl Picker {
             label("Click on land to start there", x + 14.0, y, WHITE);
             return;
         };
+        // It tells about the pin, which may be out of view, and not about the mouse.
+        let away = edge(self.camera.point(planet, pin.place)).is_some();
+        let title = if away {
+            "Your start, out of view"
+        } else {
+            "Your start, at the pin"
+        };
+        label(title, x + 14.0, y, Color::from_hex(0x9d_b4_b2));
+        y += 22.0;
         label(pin.name, x + 14.0, y, GOLD);
         for line in &pin.lines {
             y += 24.0;
@@ -759,6 +774,21 @@ impl Picker {
             }
         }
     }
+}
+
+/// Where to tell about a pin that is out of view: at the edge of the screen on its side.
+fn edge((x, y): Point) -> Option<Point> {
+    let d = dpi();
+    let (x, y) = (x / d, y / d);
+    let (wide, high) = (screen_width() / d, screen_height() / d);
+    let seen = (0.0..wide).contains(&x) && (0.0..high).contains(&y);
+    let most = (wide - letters(AWAY) - MARGIN, high - 110.0);
+    (!seen).then(|| {
+        (
+            x.min(most.0).max(MARGIN.mul_add(2.0, CARD)),
+            y.min(most.1).max(MARGIN),
+        )
+    })
 }
 
 /// A pin whose point touches the place.

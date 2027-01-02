@@ -66,7 +66,24 @@ impl<T: Copy> Grid<T> {
     }
 }
 
+impl<T: Copy + Default> Grid<T> {
+    /// The value of a cell, or nothing outside of the map.
+    pub fn of(&self, (x, y): (i16, i16)) -> T {
+        self.get(x, y).unwrap_or_default()
+    }
+
+    pub fn put(&mut self, (x, y): (i16, i16), value: T) {
+        self.set(x, y, value);
+    }
+}
+
 impl Grid<f32> {
+    /// Adds something to a cell.
+    pub fn add(&mut self, at: (i16, i16), more: f32) {
+        let own = self.of(at);
+        self.put(at, own + more);
+    }
+
     /// A smooth value between the points of a coarse grid. The place is given in steps, of which
     /// there are `step` from one point to the next.
     pub fn near(&self, x: i16, y: i16, step: i16) -> f32 {
@@ -106,19 +123,24 @@ fn near(x: i16, y: i16, step: i16, get: impl Fn(i16, i16) -> f32) -> f32 {
 
 /// The column that holds a place, if it is on the map.
 pub fn column(place: f32) -> Option<i16> {
-    let (mut from, mut to) = (LOW, HIGH);
     if place < f32::from(LOW) - 0.5 || place >= f32::from(HIGH) + 0.5 {
         return None;
     }
-    while from < to {
-        let middle = from.saturating_add(to).saturating_add(1).div_euclid(2);
-        if f32::from(middle) - 0.5 <= place {
-            from = middle;
-        } else {
-            to = middle.saturating_sub(1);
-        }
-    }
-    Some(from)
+    i16::try_from(whole(place)).ok()
+}
+
+/// The whole number closest to a place, up to four million on each side.
+pub fn whole(place: f32) -> i32 {
+    /// From there on, the last bits of a float count whole numbers.
+    const MIDDLE: f32 = 12_582_912.0;
+    let below = place.clamp(-4.0e6, 4.0e6).floor();
+    let near = if place - below < 0.5 {
+        below
+    } else {
+        below + 1.0
+    };
+    let bits = (near + MIDDLE).to_bits() & 0x7f_ffff;
+    i32::try_from(bits).unwrap_or(0).saturating_sub(0x40_0000)
 }
 
 /// Every column, row by row.
@@ -180,7 +202,7 @@ pub struct Anchor {
 }
 
 /// A positive number in half the room, rounded toward zero.
-fn narrow(value: f64) -> f32 {
+pub fn narrow(value: f64) -> f32 {
     // Both kinds count the exponent from another origin.
     let bits = (value.to_bits() >> 29).saturating_sub(0x1_c000_0000);
     f32::from_bits(u32::try_from(bits).unwrap_or(0))

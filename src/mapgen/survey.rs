@@ -191,10 +191,10 @@ impl Planet {
                     .any(|at| drain.outlet.get(at.0, at.1) == Some(next));
                 let ends = others || !river(next);
                 if ends || steps >= STRIDE {
+                    let points = std::mem::replace(&mut points, vec![point(next)]);
                     courses.push(Course {
-                        points: eased(&std::mem::replace(&mut points, vec![point(next)])),
-                        flow: water,
                         spring: first,
+                        ..Course::new(eased(&points), water)
                     });
                     (first, steps, water) = (false, 0, flow(next));
                 }
