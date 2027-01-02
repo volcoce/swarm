@@ -1,5 +1,5 @@
-//! The ground as the camera sees it. The camera turns by quarters, and the ground turns the other way
-//! under it, so that whatever draws only knows one direction: away from the eye is up the screen.
+//! The ground as the camera sees it. The ground turns by quarters under the
+//! camera, the other way, and `Lay` adds the eighths between them, so that whatever draws only knows one direction: away from the eye is up the screen.
 
 use crate::{
     fallen::Log,
