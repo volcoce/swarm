@@ -319,7 +319,8 @@ fn wander(
         beads = spaced(&beads, gap);
         let age = STEPS.saturating_sub(step);
         for arm in cut(&mut beads, wide, gap) {
-            if age > LASTS {
+            // Short ones are only puddles, and soon full of mud.
+            if age > LASTS || arm.len() < 12 {
                 continue;
             }
             // Mud closes both ends first, and then the rest.
@@ -945,7 +946,7 @@ const APART: u8 = 24;
 /// Places along a river over which it widens where another one comes in.
 const WIDENS: usize = 8;
 /// Islands for each place along a river that leaves all its sand.
-const MOST: f32 = 0.15;
+const MOST: f32 = 0.1;
 
 /// Islands, as in the Seine: where the current slows down, the river leaves its sand in its middle
 /// and goes around it. That is on flatter ground, and below the place where another river brings its
@@ -973,7 +974,9 @@ fn islands(
             let more = (ahead.flow / knot.flow.max(0.1) - 1.0).clamp(0.0, 0.5);
             let sand = more.mul_add(2.0, laid(knot.x, knot.y)).min(1.0);
             // Without sand there is no island. Chance only chooses the exact place.
-            if luck(86) >= sand * MOST {
+            // Small rivers carry little of it.
+            let rare = (knot.flow / 1_500.0).clamp(0.25, 1.0);
+            if luck(86) >= sand * MOST * rare {
                 continue;
             }
             let size = luck(89);
@@ -1049,9 +1052,11 @@ fn around(
     let part = form.share.mul_add(0.4, 0.28);
     let whole = first.flow.max(last.flow);
     let (wide, flow) = (width(whole) / TILE, whole * part * part);
-    let size = form.size * form.size;
-    let most = size.mul_add(1.6, part.mul_add(0.5, 0.8)) * wide;
-    let (peak, blunt) = (form.peak.mul_add(0.5, 0.25), form.blunt.mul_add(3.0, 2.2));
+    // Both rivers have to fit, and the land between them is a part of its length.
+    let most = part
+        .mul_add(0.5, 0.55)
+        .mul_add(wide, straight * form.size.mul_add(0.2, 0.1));
+    let (peak, blunt) = (form.peak.mul_add(0.5, 0.25), form.blunt.mul_add(1.6, 2.1));
     let count = f32::from(u16::try_from(points.len()).ok()?) - 1.0;
     let (across, down) = (south / straight * turn, -(east / straight) * turn);
     let (mut way, mut isle, mut left) = (Vec::new(), Vec::new(), Vec::new());

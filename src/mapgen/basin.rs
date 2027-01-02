@@ -19,6 +19,8 @@ const SIDE: i16 = 3;
 const VALLEY: i16 = 26;
 /// Meters that the cells of a river lie below its valley.
 const BED: f32 = 1.0;
+/// Cells of the largest delta. It has to stay in its country.
+const LARGEST: f32 = 12_000.0;
 /// Smallest delta, in square kilometers.
 const LEAST: f32 = 40.0;
 
@@ -562,7 +564,7 @@ fn mouths(land: &Land, middle: Cell, sea: &Grid<bool>) -> Vec<Mouth> {
         let above = dry.get(dry.len().div_euclid(2))?;
         Some(Mouth {
             above: cell_of(middle, (above.0, above.1)),
-            size: size * 1.0e6 / (SIZE * SIZE),
+            size: (size * 1.0e6 / (SIZE * SIZE)).min(LARGEST),
         })
     })
     .collect()

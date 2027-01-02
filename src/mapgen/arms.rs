@@ -19,9 +19,15 @@ pub const RIVER: f32 = 30.0;
 const CENTURIES: u16 = 80;
 /// Arms with less water than this close, and with less than this share of the largest river.
 const LEAST: f32 = 20.0;
-const SHARE: f32 = 0.025;
+const SHARE: f32 = 0.04;
 /// Height of the banks above the water.
 const BANK: f32 = 1.0;
+/// How much the mud keeps close to where the delta begins.
+const SPREAD: f32 = 2.0;
+/// Where it is this hard to build land, no mud stays.
+const WALL: f32 = 36.0;
+/// How many cells from a mouth its mud settles.
+const REACH: f32 = 14.0;
 /// No arm breaks out over ground higher than this.
 const LOW: f32 = 8.0;
 
@@ -45,6 +51,8 @@ pub struct Arms {
     /// Cells of the sea that the country may fill, and meters of water there.
     pub sea: Grid<bool>,
     may: Grid<bool>,
+    /// How hard it is to build land there. It gets harder toward the next country.
+    edge: Grid<f32>,
     /// The least water of an arm.
     least: f32,
     /// Where the deltas begin.
@@ -77,6 +85,7 @@ impl Arms {
             laid: Grid::new(0.0),
             sea: sea.clone(),
             may,
+            edge: Grid::new(0.0),
             least: LEAST,
             tops: Vec::new(),
             luck: country.luck,
@@ -158,6 +167,19 @@ impl Arms {
         let largest = mouths.iter().map(|(at, _)| self.flow.of(*at));
         self.least = (largest.fold(0.0, f32::max) * SHARE).max(LEAST);
         self.tops = mouths.iter().map(|(at, _)| *at).collect();
+        // No delta may end along the straight line where the next country begins.
+        self.edge = Grid::from_fn(|x, y| {
+            let near = [4_i16, 8, 12, 16, 20, 24].into_iter().filter(|far| {
+                let step = |v: i16| v.saturating_mul(*far);
+                let mut sides =
+                    around((0, 0)).map(|(side, _)| beside((x, y), (step(side.0), step(side.1))));
+                sides.any(|side| !self.may.of(side))
+            });
+            let near = f32::from(u8::try_from(near.count()).unwrap_or(0));
+            let luck = self.luck.rough(f32::from(x), f32::from(y), 14.0, 2, 110);
+            let wall = if near >= 5.0 { 100.0 } else { 0.0 };
+            luck.mul_add(36.0, near.mul_add(12.0, -24.0)).max(wall)
+        });
         let whole: f32 = mouths.iter().map(|(_, size)| size).sum();
         let first = self.land();
         let mut deep = 12.0_f32;
@@ -241,12 +263,15 @@ impl Arms {
         let luck = self
             .luck
             .with(self.luck.seed.wrapping_add(century.div_euclid(15)));
+        let long = self.long(&self.line());
         for at in columns() {
             let (to, share) = self.side.of(at);
             if share <= 0.0 {
                 continue;
             }
-            let grows = luck.chance(at.0, at.1, 101) < 0.55;
+            // The water falls faster on the shorter way to the sea, and digs it out.
+            let odds = (long.of(self.out.of(at)) + 4.0) / (long.of(to) + 4.0) - 1.0;
+            let grows = luck.chance(at.0, at.1, 101) < odds.mul_add(1.5, 0.45);
             let share = share * if grows { 1.02 } else { 0.965 };
             let small = share < 0.1 || self.flow.of(at) * share < self.least * 2.0;
             if !self.bed.of(at) || small || to == self.out.of(at) {
@@ -301,36 +326,70 @@ impl Arms {
         here
     }
 
-    /// The way that a river takes at a place, as a length of one. In a delta, it also keeps away
-    /// from where that begins.
-    fn ahead(&self, at: Cell) -> (f32, f32) {
-        let unit = |(east, south): (f32, f32)| {
-            let far = length(east, south).max(0.1);
-            (east / far, south / far)
-        };
-        let own = unit(between(self.above(at, 6), at));
+    /// Where the delta around a place begins.
+    fn top(&self, at: Cell) -> Option<Cell> {
         let far = |top: &&Cell| {
             let (east, south) = between(**top, at);
             length(east, south)
         };
-        let top = self.tops.iter().min_by(|a, b| far(a).total_cmp(&far(b)));
-        let out = top.map_or((0.0, 0.0), |top| unit(between(*top, at)));
+        let tops = self.tops.iter();
+        tops.min_by(|a, b| far(a).total_cmp(&far(b))).copied()
+    }
+
+    /// The way that a river takes at a place, as a length of one. In a delta, it also keeps away
+    /// from where that begins.
+    fn ahead(&self, at: Cell) -> (f32, f32) {
+        let own = unit(between(self.above(at, 6), at));
+        let out = self
+            .top(at)
+            .map_or((0.0, 0.0), |top| unit(between(top, at)));
         unit((out.0.mul_add(1.5, own.0), out.1.mul_add(1.5, own.1)))
     }
 
-    /// The mud spreads in front of a mouth, and the furthest ahead.
+    /// The mud spreads around a mouth. Waves and currents carry it along the coast, so it fills the
+    /// shallow bays close to where the delta begins before it builds land further out.
     fn lobe(&mut self, country: &mut Country, (from, to): (Cell, Cell), mud: f32, century: u16) {
         let (way, luck) = (
             self.ahead(from),
             self.luck.with(self.luck.seed.wrapping_add(century)),
         );
-        let (mut left, mut count) = (mud, 0_u16);
+        let top = self.top(from).unwrap_or(from);
+        let away = |at: Cell| {
+            let (east, south) = between(top, at);
+            length(east, south)
+        };
         let mut seen = Grid::new(false);
-        let mut front = Front::from([Reverse((0, to))]);
+        let mut list = vec![to];
         seen.put(to, true);
-        while let Some(Reverse((_, at))) = front.pop() {
-            count = count.saturating_add(1);
-            if left <= 0.0 || count > 3_000 {
+        let mut done = 0_usize;
+        while let Some(at) = list.get(done).copied() {
+            done = done.saturating_add(1);
+            for (next, _) in around(at) {
+                let (east, south) = between(to, next);
+                let close =
+                    length(east, south) < luck.chance(next.0, next.1, 111).mul_add(4.0, REACH);
+                if close && self.sea.of(next) && self.may.of(next) && !seen.of(next) {
+                    seen.put(next, true);
+                    list.push(next);
+                }
+            }
+        }
+        let cost = |at: Cell| {
+            let (east, south) = between(to, at);
+            let far = length(east, south);
+            let ahead = east.mul_add(way.0, south * way.1) / far.max(0.1);
+            let own = luck.chance(at.0, at.1, 102).mul_add(0.6, 0.7);
+            let deep = (-country.ground.of(at)).clamp(0.0, 300.0);
+            let near = far * ahead.mul_add(-0.35, 1.2) * own;
+            (away(at) - away(to)).mul_add(SPREAD, deep.mul_add(0.05, near + self.edge.of(at)))
+        };
+        let inside = list.iter().filter(|at| self.edge.of(**at) < WALL);
+        let mut order: Vec<_> = inside.map(|at| (cost(*at), *at)).collect();
+        order.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut left = mud;
+        for (cost, at) in order {
+            // Currents take the rest away.
+            if left <= 0.0 || cost > 40.0 {
                 break;
             }
             let (east, south) = between(to, at);
@@ -345,17 +404,6 @@ impl Arms {
             left = (left - more).max(0.0);
             if country.ground.of(at) > 0.05 {
                 self.dry(country, at);
-            }
-            for (next, _) in around(at) {
-                if !self.sea.of(next) || !self.may.of(next) || seen.of(next) {
-                    continue;
-                }
-                seen.put(next, true);
-                let (east, south) = between(to, next);
-                let far = length(east, south);
-                let ahead = east.mul_add(way.0, south * way.1) / far.max(0.1);
-                let own = luck.chance(next.0, next.1, 102).mul_add(0.6, 0.7);
-                front.push(Reverse((key(far * ahead.mul_add(-0.75, 1.45) * own), next)));
             }
         }
     }
@@ -394,7 +442,7 @@ impl Arms {
     /// Whether another river runs close by.
     fn crowded(&self, from: Cell, at: Cell) -> bool {
         let gap = from.0.abs_diff(at.0).max(from.1.abs_diff(at.1));
-        [2, 4].into_iter().any(|far: i16| {
+        [3, 7].into_iter().any(|far: i16| {
             let step = |v: i16| v.saturating_mul(far);
             let mut sides = around((0, 0)).map(|((x, y), _)| beside(at, (step(x), step(y))));
             gap > far.unsigned_abs() && sides.any(|side| self.bed.of(side))
@@ -410,7 +458,7 @@ impl Arms {
         century: u16,
         (joins, most, top): (bool, f32, f32),
     ) -> Option<Vec<Cell>> {
-        let way = self.ahead(from);
+        let (way, top_of) = (self.ahead(from), self.top(from));
         let luck = self
             .luck
             .with(self.luck.seed.wrapping_add(century.div_euclid(8)));
@@ -451,7 +499,12 @@ impl Arms {
                     1.0
                 };
                 let climb = high.max(0.0).mul_add(0.1, 1.0);
-                let step = far * own * climb * ahead.mul_add(-0.7, 1.7) * wet;
+                // The plain falls away from where the delta begins.
+                let back = top_of.map_or(1.0, |top| {
+                    let (out, step) = (unit(between(top, at)), unit(between(at, next)));
+                    out.0.mul_add(step.0, out.1 * step.1).mul_add(-0.8, 1.8)
+                });
+                let step = far * own * climb * ahead.mul_add(-0.3, 1.3) * wet * back;
                 if known.get(&next).is_none_or(|(best, _)| cost + step < *best) {
                     known.insert(next, (cost + step, at));
                     front.push(Reverse((key(cost + step), next)));
@@ -496,21 +549,30 @@ impl Arms {
         }
     }
 
-    /// A river breaks out of its banks where the way to the sea is much shorter.
-    fn leave(&mut self, country: &Country, century: u16) {
-        let luck = self.luck.with(self.luck.seed.wrapping_add(century));
-        if luck.chance(0, 0, 104) > 0.4 {
-            return;
-        }
-        let line = self.line();
+    /// How far it is from each cell of the beds to the sea, in cells.
+    fn long(&self, line: &[Cell]) -> Grid<f32> {
         let mut long = Grid::new(0.0_f32);
         for at in line.iter().rev() {
             let next = self.ends(*at).map(|(next, _)| long.of(next));
             long.put(*at, next.reduce(f32::min).unwrap_or(0.0) + 1.2);
         }
+        long
+    }
+
+    /// A river breaks out of its banks where the way to the sea is much shorter.
+    fn leave(&mut self, country: &Country, century: u16) {
+        let luck = self.luck.with(self.luck.seed.wrapping_add(century));
+        if luck.chance(0, 0, 104) > 0.7 {
+            return;
+        }
+        let line = self.line();
+        let long = self.long(&line);
         let may = |at: &&Cell| {
             let low = country.ground.of(**at) < LOW && self.level.of(**at) < LOW - 2.0;
-            let free = self.side.of(**at).1 <= 0.0 && self.laid.of(**at) > 0.8;
+            // Two forks are never close to each other.
+            let mut near = disk(at.0, at.1, 9);
+            let free =
+                self.laid.of(**at) > 0.8 && near.all(|(x, y, _)| self.side.of((x, y)).1 <= 0.0);
             low && free && self.flow.of(**at) > self.least * 3.0 && long.of(**at) > 6.0
         };
         let order = |at: &Cell| luck.chance(at.0, at.1, 105) / (self.laid.of(*at) + 0.3).min(3.0);
@@ -572,18 +634,12 @@ impl Arms {
             })
             .collect();
         for at in &points {
-            self.sea.put(*at, true);
-            self.bed.put(*at, false);
-            self.out.put(*at, *at);
-            self.side.put(*at, (*at, 0.0));
-            country.ground.put(*at, -4.0);
-            country.open.put(*at, false);
-            country.ends.put(*at, true);
+            self.drown(country, *at);
         }
         for at in points {
             let bay = disk(at.0, at.1, 9)
                 .map(|(x, y, _)| (x, y))
-                .filter(|to| self.sea.of(*to) && self.may.of(*to))
+                .filter(|to| self.sea.of(*to) && self.edge.of(*to) < WALL)
                 .filter(|to| country.ground.of(*to) > -25.0 && coast(self, *to, false))
                 .map(|to| (self.exposed(to), to))
                 .filter(|(share, _)| *share < 0.5)
@@ -636,7 +692,7 @@ impl Arms {
         let mut known = Grid::new(false);
         for at in columns().filter(|at| pools.of(*at)) {
             let pool = patch(&pools, &mut known, at);
-            let stays = self.luck.chance(at.0, at.1, 109) < 0.2;
+            let stays = pool.len() > 3 && self.luck.chance(at.0, at.1, 109) < 0.2;
             let inside = pool.iter().all(|at| self.may.of(*at));
             if pool.is_empty() || pool.len() > MOST || stays || !inside {
                 continue;
@@ -649,8 +705,49 @@ impl Arms {
         }
     }
 
+    /// Takes single cells of land and water off the coast that the mud has built.
+    fn smooth(&mut self, country: &mut Country) {
+        for _ in 0..3 {
+            let wet = |at: Cell| around(at).filter(|(next, _)| self.sea.of(*next)).count();
+            let odd = |at: &Cell| {
+                let mine = self.edge.of(*at) < WALL;
+                let shallow = country.ground.of(*at) > -60.0;
+                let point = !self.bed.of(*at) && self.laid.of(*at) >= 1.0 && wet(*at) >= 5;
+                let hole = shallow && wet(*at) <= 3 && self.muddy(*at);
+                mine && if self.sea.of(*at) { hole } else { point }
+            };
+            let odd: Vec<_> = columns().filter(odd).collect();
+            for at in odd {
+                if self.sea.of(at) {
+                    country.ground.put(at, 0.8);
+                    self.laid.add(at, 3.0);
+                    self.dry(country, at);
+                } else {
+                    self.drown(country, at);
+                }
+            }
+        }
+    }
+
+    /// Whether the land beside a place is made of mud.
+    fn muddy(&self, at: Cell) -> bool {
+        around(at).any(|(next, _)| self.laid.of(next) >= 1.0 && !self.sea.of(next))
+    }
+
+    /// The sea takes a cell of land.
+    fn drown(&mut self, country: &mut Country, at: Cell) {
+        self.sea.put(at, true);
+        self.bed.put(at, false);
+        self.out.put(at, at);
+        self.side.put(at, (at, 0.0));
+        country.ground.put(at, -4.0);
+        country.open.put(at, false);
+        country.ends.put(at, true);
+    }
+
     /// Brings every river to the sea, and lifts the plains beside those that have laid down mud.
     pub fn close(&mut self, country: &mut Country) {
+        self.smooth(country);
         self.silt(country);
         for round in 0..3 {
             for at in self.line() {
@@ -685,6 +782,12 @@ impl Arms {
             }
         }
     }
+}
+
+/// The same way with a length of one.
+fn unit((east, south): (f32, f32)) -> (f32, f32) {
+    let far = length(east, south).max(0.1);
+    (east / far, south / far)
 }
 
 /// The steps from a cell to another one, east and south.
