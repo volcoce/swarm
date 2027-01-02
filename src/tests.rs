@@ -8,6 +8,7 @@ use crate::{
     ground::{ground_color, region_color},
     growth::{BESIDE, Growth, Life, PACE, Site as Kind, Spot, TRUNK, stunted},
     keys::{Action, Keys, Layout},
+    lay::Lay,
     mapgen::{
         AREA, Anchor, Atlas, Climate, Dry, Ground, INNER, LIMIT, Planet, Scene, Stream, Summer,
         TILE, Tile, WIDE, Year, column, columns, length, soak,
@@ -1328,7 +1329,10 @@ fn cannot_walk_into_trees_or_cliffs() {
 fn the_mouse_finds_tiles_on_the_viewed_level() {
     let world = sample();
     let pick = |level, x, y| {
-        cell_at(&Scape::north(&world), level, (x, y), |_, _| true).map(|(cell, _)| cell)
+        cell_at(&Scape::north(&world), Lay::Square, level, (x, y), |_, _| {
+            true
+        })
+        .map(|(cell, _)| cell)
     };
     assert_eq!(pick(0, 3.2, 0.3), Some(Cell(3, 0, 0)));
     // The same column shows the surface or the cave below it.
@@ -1336,7 +1340,13 @@ fn the_mouse_finds_tiles_on_the_viewed_level() {
     assert_eq!(pick(-1, 0.0, 13.5), Some(Cell(0, 13, -1)));
     // The hill is a wall at ground level and a floor from its summit.
     assert_eq!(
-        cell_at(&Scape::north(&world), 0, (-15.0, -9.5), |_, _| true),
+        cell_at(
+            &Scape::north(&world),
+            Lay::Square,
+            0,
+            (-15.0, -9.5),
+            |_, _| true
+        ),
         Some((Cell(-15, -9, 0), Block::Solid(Rock::Limestone)))
     );
     assert_eq!(pick(TOP, -15.0, -10.0), Some(Cell(-15, -9, 2)));
@@ -1526,15 +1536,15 @@ fn a_diagonal_step_takes_longer() {
 fn high_ground_turns_transparent_only_where_it_hides_the_player() {
     let grass = Block::Floor(Terrain::Ground);
     let position = (0.0, 0.0, 0.0);
-    assert!(veil(Cell(0, 1, 1), grass, position) < 0.5);
-    assert!(veil(Cell(0, 2, 4), grass, position) < 0.5);
+    assert!(veil(Lay::Square, Cell(0, 1, 1), grass, position) < 0.5);
+    assert!(veil(Lay::Square, Cell(0, 2, 4), grass, position) < 0.5);
     for (cell, reason) in [
         (Cell(0, 1, 0), "same height"),
         (Cell(0, -1, 4), "behind the player"),
         (Cell(3, 1, 4), "aside"),
         (Cell(0, 5, 4), "too far to hide them"),
     ] {
-        assert!(veil(cell, grass, position) >= 1.0, "{reason}");
+        assert!(veil(Lay::Square, cell, grass, position) >= 1.0, "{reason}");
     }
 }
 
@@ -1544,11 +1554,16 @@ fn the_mouse_reaches_through_transparent_ground() {
     world.set(Cell(0, 1, 0), Block::Solid(Rock::Limestone));
     world.set(Cell(0, 1, 1), Block::Floor(Terrain::Ground));
     let point = (0.0, 0.2);
-    let wall = cell_at(&Scape::north(&world), TOP, point, |_, _| true).map(|(cell, _)| cell);
+    let wall =
+        cell_at(&Scape::north(&world), Lay::Square, TOP, point, |_, _| true).map(|(cell, _)| cell);
     assert_eq!(wall, Some(Cell(0, 1, 1)));
-    let through = cell_at(&Scape::north(&world), TOP, point, |cell, block| {
-        veil(cell, block, (0.0, 0.0, 0.0)) > 0.65
-    });
+    let through = cell_at(
+        &Scape::north(&world),
+        Lay::Square,
+        TOP,
+        point,
+        |cell, block| veil(Lay::Square, cell, block, (0.0, 0.0, 0.0)) > 0.65,
+    );
     assert_eq!(through.map(|(cell, _)| cell), Some(HOME));
 }
 
@@ -4600,4 +4615,68 @@ fn the_water_table_helps_plants_through_a_drought() {
     // Its own water is never taken away.
     let wet = Ledger::flood(0.0, 1.2);
     assert!((wet.drink(lie, 0.9) - 1.2).abs() < 1e-3);
+}
+
+/// A tile seen from a corner goes back to its place on the ground, and the keys follow the screen.
+#[test]
+fn a_diamond_is_a_square_seen_from_a_corner() {
+    for lay in [Lay::Square, Lay::Diamond] {
+        for (x, y, height) in [(0.0, 0.0, 0.0), (12.0, -7.0, 3.0), (-3.5, 40.25, -9.0)] {
+            let (u, v) = lay.back(lay.at(x, y, height), height);
+            assert!((u - x).abs() < 1e-3 && (v - y).abs() < 1e-3, "{lay:?}");
+        }
+        for way in [
+            (0, -1),
+            (1, -1),
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+        ] {
+            let (x, y) = lay.way(way);
+            let (u, v) = lay.flat((f32::from(x), f32::from(y)));
+            let side = |v: f32| i16::from(v > 0.0) - i16::from(v < 0.0);
+            assert_eq!((side(u), side(v)), way, "{lay:?}");
+        }
+    }
+}
+
+/// From a corner, the mouse points at the tile that is drawn there: nothing nearer covers it.
+#[test]
+fn the_mouse_finds_the_diamonds() {
+    for (_, world) in pairs() {
+        let world = Scape::north(world);
+        for (x, y) in (-40..40)
+            .step_by(3)
+            .flat_map(|x| (-40..40).step_by(3).map(move |y| (x, y)))
+        {
+            let Some((cell, block)) = world.top(x, y, TOP) else {
+                continue;
+            };
+            let rise = if matches!(block, Block::Ramp(_)) {
+                0.5
+            } else {
+                0.0
+            };
+            let point = |x: f32, y: f32| Lay::Diamond.at(x, y, f32::from(cell.2) + rise);
+            let at = point(f32::from(x), f32::from(y));
+            let found = cell_at(&world, Lay::Diamond, TOP, at, |_, _| true).map(|(cell, _)| cell);
+            // Higher ground in front may hide the tile.
+            let hidden = (1..60_i16).any(|far| {
+                [
+                    (far, far),
+                    (far.saturating_sub(1), far),
+                    (far, far.saturating_sub(1)),
+                ]
+                .into_iter()
+                .filter_map(|way| world.top(x.saturating_add(way.0), y.saturating_add(way.1), TOP))
+                .any(|(other, _)| other.2 > cell.2)
+            });
+            if !hidden {
+                assert_eq!(found, Some(cell), "{x}, {y}");
+            }
+        }
+    }
 }

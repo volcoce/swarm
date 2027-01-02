@@ -13,6 +13,7 @@ mod ground;
 mod growth;
 mod hud;
 mod keys;
+mod lay;
 mod layers;
 mod loading;
 mod mapgen;
@@ -40,6 +41,7 @@ use controls::Controls;
 use growth::{Growth, PACE};
 use hud::TOLD;
 use keys::{Action, Keys};
+use lay::Lay;
 use loading::load;
 use macroquad::prelude::{
     Conf, KeyCode, MouseButton, get_char_pressed, get_frame_time, is_key_down, is_key_pressed,
@@ -170,7 +172,10 @@ impl Game {
     /// A game on ground that is already made.
     fn on((atlas, world): Ready) -> Self {
         let player = Player::at(world.start);
-        let view = View::of(&world, &player);
+        let mut view = View::of(&world, &player);
+        if std::env::args_os().any(|arg| arg == "--diamond") {
+            view.tip(Lay::Diamond);
+        }
         Self {
             atlas: Arc::new(atlas),
             ahead: None,
@@ -315,6 +320,9 @@ impl Game {
             if keys.pressed(Action::TurnRight) {
                 view.turn(view.facing.right());
             }
+            if keys.pressed(Action::Corner) {
+                view.tip(view.lay.other());
+            }
             if keys.pressed(Action::Higher) {
                 view.change_level(1);
             }
@@ -325,7 +333,7 @@ impl Game {
                 view.pan(last_mouse.0 - mouse.0, last_mouse.1 - mouse.1);
             }
             // Up means away from the eye, whatever way the camera looks.
-            let way = |seen| view.facing.way_back(seen);
+            let way = |seen| view.facing.way_back(view.lay.way(seen));
             let held = keys.way(is_key_down).map(way);
             let pressed = keys.way(is_key_pressed).map(way);
             let pressed = pressed.map(|way| held.unwrap_or(way));

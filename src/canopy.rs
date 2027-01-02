@@ -4,6 +4,7 @@ use crate::{
     foliage::leaf_color,
     ground::{SNOW, mix},
     growth::{CROWN, light, taken},
+    lay::Lay,
     plants::{Form, Look, Plant},
     scape::{Facing, Scape},
     timber::{self, Bit, DEPTH, LOFTY, SPREAD, Tree, Wood},
@@ -41,15 +42,14 @@ pub struct Frame {
     pub player: Option<(f32, f32)>,
     /// Pixels in a tile.
     pub scale: f32,
-    /// Tiles between two levels.
-    pub lift: f32,
+    pub lay: Lay,
 }
 
 impl Frame {
     /// How much of a crown shows at a place. It opens around the player.
-    fn open(&self, x: i16, row: f32) -> f32 {
+    fn open(&self, (x, row): (f32, f32)) -> f32 {
         self.player.map_or(1.0, |(u, v)| {
-            let far = crate::mapgen::length(f32::from(x) - u, row - v);
+            let far = crate::mapgen::length(x - u, row - v);
             ((far - GAP) / EDGE).clamp(0.0, 1.0)
         })
     }
@@ -105,7 +105,7 @@ pub struct Grove {
 }
 
 /// What the trees in sight were made for.
-type Made = (((i16, i16), Facing), i16, bool);
+type Made = (((i16, i16), Facing), i16, bool, Lay);
 
 /// All the trees that were seen lately.
 #[derive(Default)]
@@ -235,7 +235,7 @@ impl Canopy {
     /// Makes the trees that come into sight. Those already there change their colors a few at a
     /// time when a day has passed.
     pub fn look(&mut self, world: &Scape, frame: &Frame) {
-        let made = (world.made(), frame.ceiling, frame.scale < FAR);
+        let made = (world.made(), frame.ceiling, frame.scale < FAR, frame.lay);
         if self.made != Some(made) {
             self.groves.clear();
             self.made = Some(made);
@@ -246,7 +246,7 @@ impl Canopy {
             let grove = self
                 .groves
                 .entry(at)
-                .or_insert_with(|| Grove::of(world, at, frame.lift));
+                .or_insert_with(|| Grove::of(world, at, frame.lay));
             if !grove.near(frame) || grove.day == Some(day) {
                 continue;
             }
@@ -266,7 +266,25 @@ impl Canopy {
         let square = |v: i16| v.clamp(LOW, HIGH).div_euclid(SIDE);
         let from = square(frame.columns.0.saturating_sub(SPREAD));
         let to = square(frame.columns.1.saturating_add(SPREAD));
-        (square(LOW)..=square(HIGH)).flat_map(move |v| (from..=to).map(move |u| (u, v)))
+        let lay = frame.lay;
+        let (from, to) = match lay {
+            Lay::Square => (from, to),
+            Lay::Diamond => (square(LOW), square(HIGH)),
+        };
+        // From a corner, the columns of the screen cross the ground aslant.
+        let edge = f32::from(SPREAD) * 2.0;
+        let screen = (
+            f32::from(frame.columns.0) - edge,
+            f32::from(frame.columns.1) + edge,
+        );
+        let side = f32::from(SIDE);
+        let crossed = move |(u, v): (i16, i16)| {
+            let middle = (f32::from(u) - f32::from(v)) * side;
+            lay == Lay::Square || middle + side > screen.0 && middle - side < screen.1
+        };
+        (square(LOW)..=square(HIGH))
+            .flat_map(move |v| (from..=to).map(move |u| (u, v)))
+            .filter(move |at| crossed(*at))
     }
 
     /// The squares whose trees may be on the screen.
@@ -279,11 +297,11 @@ impl Canopy {
 }
 
 impl Grove {
-    fn of(world: &Scape, at: (i16, i16), lift: f32) -> Self {
+    fn of(world: &Scape, at: (i16, i16), lay: Lay) -> Self {
         let mut span = (f32::MAX, f32::MIN);
         for (x, y) in square(at) {
             if let Some(column) = world.column(x, y) {
-                let row = f32::from(column.ground).mul_add(-lift, f32::from(y));
+                let (_, row) = lay.cell(Cell(x, y, column.ground));
                 span = (span.0.min(row), span.1.max(row));
             }
         }
@@ -298,7 +316,7 @@ impl Grove {
     /// Whether its trees may reach the screen.
     fn near(&self, frame: &Frame) -> bool {
         let edge = f32::from(SPREAD) + 1.0;
-        let tall = f32::from(LOFTY) * frame.lift;
+        let tall = f32::from(LOFTY) * frame.lay.lift();
         self.span.1 >= frame.rows.0 - edge && self.span.0 <= frame.rows.1 + edge + tall
     }
 
@@ -370,7 +388,9 @@ impl Grove {
                 continue;
             }
             let roof = !leaves((z.saturating_add(1), *v, *u));
-            let front = !leaves((*z, v.saturating_add(1), *u));
+            let mut fronts = frame.lay.fronts().iter();
+            let front =
+                fronts.any(|(du, dv)| !leaves((*z, v.saturating_add(*dv), u.saturating_add(*du))));
             let small = frame.scale < FAR && !roof;
             let skirt = paint.skirt.is_some() && !cut;
             // The skirts of a fir cover its branches.
@@ -385,7 +405,8 @@ impl Grove {
             if *z > 0 && ground >= cell.2 {
                 continue;
             }
-            self.rows.entry(cell.1).or_default().push(Piece {
+            let depth = frame.lay.depth(cell.0, cell.1);
+            self.rows.entry(depth).or_default().push(Piece {
                 cell,
                 foot,
                 bit: Bit { wood, ..*bit },
@@ -401,19 +422,21 @@ impl Grove {
 impl Canopy {
     /// The foot of the tree whose crown is seen at a point of the tilted plane.
     pub fn pick(&self, frame: &Frame, (x, y): (f32, f32)) -> Option<Cell> {
-        let column = crate::mapgen::column(x)?;
         let groves = self.seen(frame);
         let pieces = groves
             .iter()
             .flat_map(|grove| grove.rows.values().flatten());
         pieces
             .filter(|piece| {
-                let Cell(x, own, z) = piece.cell;
-                let row = f32::from(z).mul_add(-frame.lift, f32::from(own));
-                let near = x == column && (frame.lift.mul_add(-0.5, row) - y).abs() < 0.5;
-                near && piece.leaves && frame.open(x, row) > 0.5
+                let (own, row) = frame.lay.cell(piece.cell);
+                let middle = frame.lay.lift().mul_add(-0.5, row);
+                let near = (own - x).abs() <= 0.5 && (middle - y).abs() < 0.5;
+                near && piece.leaves && frame.open((own, row)) > 0.5
             })
-            .max_by_key(|piece| (piece.cell.1, piece.cell.2))
+            .max_by_key(|piece| {
+                let Cell(x, y, z) = piece.cell;
+                (frame.lay.depth(x, y), z)
+            })
             .map(|piece| piece.foot)
     }
 
@@ -500,28 +523,34 @@ impl Canopy {
     pub fn floor(
         &self,
         world: &Scape,
-        (x, y): (i16, i16),
-        (at, s): (Vec2, f32),
+        spot: (i16, i16),
+        (corners, scale, lay): ([Vec2; 4], f32, Lay),
         (alpha, soil): (f32, bool),
     ) {
-        let under = self.under((x, y));
-        for color in Self::cover(&under, world, (x, y), (alpha, soil))
-            .into_iter()
-            .flatten()
-        {
-            draw_rectangle(at.x, at.y, s, s, color);
+        let under = self.under(spot);
+        let [at, ..] = corners;
+        if lay == Lay::Diamond {
+            self.slope(world, spot, corners, (alpha, soil));
+        } else {
+            for color in Self::cover(&under, world, spot, (alpha, soil))
+                .into_iter()
+                .flatten()
+            {
+                draw_rectangle(at.x, at.y, scale, scale, color);
+            }
         }
         if let Some(hex) = under.litter {
-            let luck = world.luck(x, y).map(|v| f32::from(v) / 256.0);
+            let luck = world.luck(spot.0, spot.1).map(|v| f32::from(v) / 256.0);
             let color = Color {
                 a: 0.8 * alpha,
                 ..Color::from_hex(mix(hex, 0x6a_4a_30, 0.25))
             };
             for (across, down) in luck.iter().zip(luck.iter().cycle().skip(1)) {
-                let side = s * 0.13;
+                let side = scale * 0.13;
+                let (u, v) = lay.flat((across * 0.87, down * 0.87));
                 draw_rectangle(
-                    (across * 0.87).mul_add(s, at.x),
-                    (down * 0.87).mul_add(s, at.y),
+                    u.mul_add(scale, at.x),
+                    v.mul_add(scale, at.y),
                     side,
                     side,
                     color,
@@ -530,7 +559,7 @@ impl Canopy {
         }
     }
 
-    /// Draws the trees of a row. The ground gives the point of a place and its colors.
+    /// Draws the trees of a row, or of a slanted one from a corner. The ground gives the point of a place and its colors.
     pub fn row(
         groves: &[&Grove],
         y: i16,
@@ -543,16 +572,16 @@ impl Canopy {
             .filter_map(|grove| grove.rows.get(&y))
             .flatten();
         for piece in pieces {
-            let Cell(x, y, z) = piece.cell;
-            let row = f32::from(z).mul_add(-frame.lift, f32::from(y));
-            let inside = (frame.columns.0.saturating_sub(1)..=frame.columns.1.saturating_add(1))
-                .contains(&x)
+            let Cell(_, _, z) = piece.cell;
+            let (x, row) = frame.lay.cell(piece.cell);
+            let inside = x > f32::from(frame.columns.0) - 1.5
+                && x < f32::from(frame.columns.1) + 1.5
                 && row > frame.rows.0 - 1.5
                 && row < frame.rows.1 + 1.5;
             if !inside {
                 continue;
             }
-            let open = frame.open(x, row);
+            let open = frame.open((x, row));
             let low = z.saturating_sub(piece.foot.2);
             let wood = match low {
                 // The foot of a tree always shows, as it blocks the way.
@@ -585,9 +614,10 @@ impl Piece {
         place: &dyn Fn(f32, f32, f32) -> Vec2,
         color: &dyn Fn(u32) -> Color,
     ) {
-        let (s, paint) = (frame.scale, self.paint);
+        let (s, paint) = (frame.scale * frame.lay.girth(), self.paint);
         let Cell(x, y, z) = self.cell;
         let (x, y, z) = (f32::from(x), f32::from(y), f32::from(z));
+        let near = frame.lay.near();
         let dark = mix(paint.bark, 0x1c_1a_1c, 0.28);
         match self.bit.wood {
             Wood::Twig => {}
@@ -604,13 +634,14 @@ impl Piece {
                 let part = (f32::from(low) / paint.high).mul_add(-0.55, 1.0);
                 let wide = (paint.wide * part).max(0.1) * s;
                 // A broad one stands in the middle of its four columns.
-                let (x, back) = if self.paint.broad.is_some() {
-                    (x + 0.5, s * 0.5)
-                } else {
-                    (x, 0.0)
+                let (x, y, back) = match (paint.broad, frame.lay) {
+                    (None, _) => (x, y, 0.0),
+                    (Some(_), Lay::Square) => (x + 0.5, y, s * 0.5),
+                    (Some(_), Lay::Diamond) => (x + 0.5, y - 0.5, 0.0),
                 };
                 // The foot of the tree stands a little in front of the middle of its tile.
-                let (foot, top) = (place(x, y + 0.2, z), place(x, y + 0.2, z + 1.0));
+                let (x, y) = (x + near.0, y + near.1);
+                let (foot, top) = (place(x, y, z), place(x, y, z + 1.0));
                 let high = foot.y - top.y;
                 draw_rectangle(
                     wide.mul_add(-0.5, foot.x),
@@ -657,8 +688,8 @@ impl Piece {
                 let start = self.foot.offset((from.0, from.1), from.2);
                 let middle = |cell: Cell| {
                     place(
-                        f32::from(cell.0),
-                        f32::from(cell.1) + 0.2,
+                        f32::from(cell.0) + near.0,
+                        f32::from(cell.1) + near.1,
                         f32::from(cell.2) + 0.6,
                     )
                 };
@@ -741,7 +772,7 @@ impl Piece {
             draw_rectangle(corner, s.mul_add(-0.6, at.y), s * 1.2, s * 1.2, color(hex));
             return;
         }
-        let round = luck.mul_add(0.12, 0.62) * s;
+        let round = luck.mul_add(0.12, 0.62) * s * frame.lay.girth().sqrt();
         draw_poly(at.x, at.y, 11, round, f32::from(turn), color(hex));
         if self.roof && turn > 90 {
             // A few leaves catch the light.
@@ -783,9 +814,16 @@ impl Piece {
         let (s, leaf) = (frame.scale, self.paint.leaf);
         let Cell(x, y, z) = self.cell;
         let more = if self.paint.broad.is_some() { 0.5 } else { 0.0 };
-        let middle = place(f32::from(x) + more, f32::from(y) + 0.2, f32::from(z));
+        let near = frame.lay.near();
+        let back = if frame.lay == Lay::Diamond { more } else { 0.0 };
+        let middle = place(
+            f32::from(x) + more + near.0,
+            f32::from(y) - back + near.1,
+            f32::from(z),
+        );
         // Each skirt covers the foot of the one above it.
-        let (half, rise) = ((more.mul_add(0.8, wide) + 0.28) * s, s * 1.15);
+        let half = (more.mul_add(0.8, wide) + 0.28) * s * frame.lay.girth();
+        let rise = s * 2.3 * frame.lay.lift();
         let odd = z.rem_euclid(2) == 0;
         let (half, dim) = if odd {
             (half, 0.0)
@@ -801,7 +839,10 @@ impl Piece {
         };
         let (top, low) = (
             vec2(middle.x, middle.y - rise),
-            vec2(middle.x, s.mul_add(0.16, middle.y)),
+            match frame.lay {
+                Lay::Square => vec2(middle.x, s.mul_add(0.16, middle.y)),
+                Lay::Diamond => vec2(middle.x, half.mul_add(0.3, middle.y)),
+            },
         );
         draw_triangle(vec2(middle.x - half, middle.y), low, top, color(light));
         draw_triangle(low, vec2(middle.x + half, middle.y), top, color(dark));
